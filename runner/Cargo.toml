@@ -1,0 +1,11 @@
+[package]
+name = "sver-runner"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "sver"
+path = "src/main.rs"
+
+[dependencies]
+sver-vm = { path = "../vm" }
