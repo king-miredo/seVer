@@ -1,33 +1,40 @@
 # seVer - Design
 
-simple extraneous Virtual environment (retro)
+seVer (simple extraneous Virtual environment, retro) is a small virtual computer: a 1-bit windowed desktop that runs as a program on a normal OS and on small Linux boards like the Pi Zero. It has its own programs, files and display.
 
-seVer is a small virtual computer: a 1-bit windowed desktop that runs as a program on a normal OS (and on small Linux boards like the Pi Zero). It has its own programs, files and display.
+How to read this file:
 
-This file records the current decisions. Items marked **Proposed** are tentative and can still change. The working notes live in `seVer-design-doc`.
+- **Decided** items are settled. **Proposed** items are tentative and can change.
+- Working notes, history and open ideas live in `seVer-design-doc`.
+- Milestones and current status live in `ROADMAP.md`.
+- If code and this file disagree, stop and ask. Do not guess.
 
 ## Goals
 
-- **Oldschool**: 1-bit, GNU Unifont, small, boots fast, runs on a Pi Zero, simple apps, scriptable with Lua.
+- **Oldschool**: 1-bit display, GNU Unifont, small, fast boot, runs on a Pi Zero, simple apps, Lua scripting.
 - **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
 - Small and fast is the name of the game.
 
-## Three pieces
+## System pieces
 
 1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer is the real window size in physical pixels.
-2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, framebuffer, input, sound, a network and a host bridge. Everything inside sees only this.
+2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, framebuffer, input, sound, a network and a host bridge. Guest code sees only this.
 3. **Environment** - the OS inside the machine: kernel, window server, file system and built-in apps.
 
 The runner is the only part that knows the host OS. The same disk image runs on every host.
 
 ## Decided
 
-### Platform
+### Platform and ISA
 
 - **Hosted first.** seVer runs as a Rust program on a normal OS. Bare metal is far off and not a near-term goal.
-- **Pi Zero is a real target, but hosted.** It runs in a Linux desktop environment like any other host. Direct framebuffer or DRM output is not a first concern.
-- **VM ISA: RISC-V RV32 (I + M + C)**, user and supervisor mode, paging. Real toolchains exist (rustc, LLVM, GCC, Zig, TCC). A basic interpreter is a few hundred lines of Rust; a JIT can come later.
-- **Apps: Rust `no_std` SDK** as the main path. Built-in Lua scripting comes later as a system app.
+- **Pi Zero is a real target, but hosted.** It runs in a Linux desktop like any other host. Direct framebuffer or DRM output is not a first concern.
+- **VM ISA: RISC-V RV32 (I + M + C)**, supervisor and user mode, Sv32 paging. No machine mode: the runner owns the machine, and seVer will not boot other operating systems.
+- **Current VM: RV32IM.** The compressed (C) instructions are planned but not decoded yet.
+- **No F or D extension, for now.** Floats use compiler soft-float routines (libgcc or compiler-builtins). This keeps CPU state small: no 32 floating-point registers to save and restore on a process switch, and plain `ilp32` works for C and Rust. Add F later only if float-heavy code (Lua, games) is too slow. Adding F changes the C ABI to `ilp32f`, so programs must be rebuilt. That is fine before the ABI is stable.
+- **RV32M is implemented.** Multiply, divide and high-half multiplies are native. C and Rust programs need no software multiply or divide routines. Division by zero and signed overflow follow the RISC-V spec.
+- Real toolchains exist (rustc, LLVM, GCC, Zig, TCC). A basic interpreter is a few hundred lines of Rust; a JIT can come later.
+- **Apps: Rust `no_std` SDK** is the main path. Lua comes later as a system app.
 
 ### Display
 
@@ -67,7 +74,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Permissions
 
-- Every app has a manifest that lists the permissions it asks for. This list is enough for now:
+- Every app has a manifest that lists the permissions it asks for. The list is fixed for now:
   - files: read and/or write, per volume (own folder, shared host folder, disk image)
   - clipboard: read and write
   - network: host bridge access
@@ -84,13 +91,37 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Lua 5.4** comes as a system app ("Lua runtime"), compiled for the VM. It is vendor C code used as a library; apps stay Lua. The Rust side talks to Lua with the `mlua` crate. No pure-Rust Lua.
 - A Lua app is a folder with `main.lua` and a manifest (name, icon, minimum window size).
 - Lua apps are **first-class**: same permission model as native apps.
-- Comes after the Rust SDK and first apps. A REPL tab in the built-in editor is a nice extra.
+- It comes after the Rust SDK and first apps. A REPL tab in the built-in editor is a nice extra.
 - Why Lua: small, fast enough, easy to embed, and editable inside seVer without a host toolchain.
 
 ### Building apps
 
 - Rust `no_std` SDK for the VM, plus a `sver` CLI: build, pack an image, run in the emulator with a debugger (breakpoints, memory view, syscall log).
-- C is not the main path, but is not blocked. TCC or GCC can still produce VM code for experiments.
+- C is not the main path, but is not blocked. TCC or GCC can still produce VM code for experiments. A small C runtime and example live in `programs/c/`. The C flags use RV32IM and no C library, so C apps link only libgcc (for soft-float when they use floats).
+
+### Memory protection and multitasking
+
+- **Modes: supervisor (S) and user (U) only.** The VM resets in supervisor mode. It has no machine mode: the runner is the real machine owner and already does the machine-mode job. seVer is not a general RISC-V platform and will not boot other operating systems.
+- **MMU: Sv32 paging.** 4 KiB pages and 4 MiB superpages, two-level page tables. `satp` holds the root physical page number and the mode. Each process has its own page table. The interpreter walks the table on each access. There is no TLB yet, so `sfence.vma` is a no-op.
+- **Address space:** kernel RAM and devices are mapped as supervisor-only superpages at the same addresses in every address space (`0x8000_0000` and `0x1000_0000`). Apps get a private low virtual range. A process switch changes `satp`, not the kernel maps.
+- **Protection:** pages have U, R, W and X bits. W without R is reserved and faults. Supervisor mode cannot execute user pages and needs `sstatus.SUM = 1` to load or store them. User mode needs paging: a user access with `satp` in Bare mode is an access fault.
+- **Faults:** bad accesses give separate causes: instruction, load or store page fault (12, 13, 15), access fault (1, 5, 7), misaligned load or store (4, 6, also used when an unaligned access crosses a page), illegal instruction (2), breakpoint (3), and ecall from U or S (8, 9). Instruction address misaligned is cause 0.
+- **CSRs:** `sstatus` (SIE, SPIE, SPP, SUM), `sie` and `sip` (SSIE/STIE, SSIP/STIP), `stvec`, `sscratch`, `sepc`, `scause`, `stval`, `satp`. Instructions: `sret`, `ecall`, `ebreak`, `sfence.vma` and `wfi` (no-ops), and the CSR instructions. User mode access to a supervisor CSR is an illegal instruction.
+- **Trap entry:** traps go to supervisor mode at `stvec` (direct mode, or vectored for interrupts). Trap entry sets `sepc`, `scause` and `stval`, copies `SIE` to `SPIE`, clears `SIE`, sets `SPP` to the old mode, and clears `SPP` on `sret`. If the `stvec` base is 0, no handler is installed: the trap stops the VM and goes to the host.
+- **Interrupts:** supervisor software interrupt (cause 1, raised by writing `sip.SSIP`) and supervisor timer interrupt (cause 5). In user mode supervisor interrupts are always enabled; in supervisor mode they need `sstatus.SIE = 1`.
+- **Timer:** memory-mapped 64-bit `mtime` (read-only) and `mtimecmp` at `0x1000_0200`, as four 32-bit registers. `mtime` counts executed instructions, one per step, so tests are deterministic. The timer interrupt is pending while `mtime >= mtimecmp`. The kernel round-robins processes on the timer interrupt.
+- **Page table details:** the hardware sets A on any access and D on stores, so there are no A/D faults. Page table walks only read RAM. A physical address above 32 bits is an access fault.
+
+### Machine contract (current)
+
+- **RAM**: `0x8000_0000`, 16 MB by default. 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there.
+- **Console**: `0x1000_0000`. An 8-bit store writes one byte to stdout. An 8-bit load returns 0.
+- **Halt**: `0x1000_0004`. A 32-bit store stops the machine. The low byte is the exit code. A load returns 0.
+- **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write). 32-bit accesses only. A present store makes a frame ready for the runner.
+- **Framebuffer**: `0x2000_0000`. 1 bit per pixel, row-major. Pixel `(x, y)` is bit `x % 8` of byte `y * stride + x / 8`, with `stride = (width + 7) / 8`. 1 is white. 8, 16 and 32-bit loads and stores, any alignment.
+- **Bad accesses fault.** A device register accepts only its listed width at its exact address. Any other device access, or an access to an unmapped address, gives a load or store access fault.
+- **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. The VM starts with RAM zeroed.
+- **One source of truth**: the memory map constants live in the `sver-abi` crate. Both the VM and programs use it.
 
 ## Numbers that fit together
 
@@ -142,7 +173,7 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 ## Proposed (tentative)
 
-- **Machine**: 16 MB RAM default, configurable. Timer interrupt, a text console for debug, a 1-bit framebuffer, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
+- **Machine**: 16 MB RAM default, configurable. A text console for debug, a 1-bit framebuffer, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
 - **Kernel**: Rust, `no_std`, runs inside the VM. System calls by `ecall`.
 - **Font**: GNU Unifont 8x16 as the only font at first. A tiny 5x7/6x8 font can be added for 8px chrome.
 - **Chrome details**: an 8px icon-only bar is an optional later layout for 1x.
@@ -152,19 +183,6 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 - **Later host integration**: drag and drop from the host, "open with seVer". Dropped files become a host event; the system copies them to a temp folder and tells the app.
 - **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, GPU.
 
-## Milestones
-
-1. Runner window + VM core + RAM + timer. A test program writes "hello" to a text console.
-2. Framebuffer + Unifont + keyboard/mouse. A demo that draws text and responds to input. DPI-aware runner, arbitrary framebuffer size, integer scale.
-3. Kernel: processes, syscalls, preemptive multitasking, window server. Two floating windows at once.
-4. FS: folder backend, image backend + tools. Text editor and file manager as real apps.
-5. Rust SDK + CLI. Boot to shell and editor from an image. Task bar and window chrome inside the safe zone.
-6. Clipboard sync with the host + shared host folder.
-7. Sound (3 square voices + 1 noise). Networking is deferred: it comes after the first apps.
-8. Pi Zero in Raspberry Pi OS desktop. Test at 1x/2x/3x on 640x360, 1920x1080 and 1920x1200.
-9. Lua runtime + built-in REPL, with the same permission checks as native apps.
-10. Later: networking (host TCP) with an RSS/Atom feed reader as the first app, PCM/sampler audio, drag and drop, UDP/HTTP helpers, bare metal.
-
-## Next topics to brainstorm
+## Open topics to brainstorm
 
 Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.

@@ -1,0 +1,133 @@
+# AGENTS.md - How to work on seVer
+
+Read this first. Then read `DESIGN.md` for current decisions and `ROADMAP.md` for status and milestones. Working notes are in `seVer-design-doc`.
+
+## What seVer is
+
+seVer is a small virtual computer: a 1-bit windowed desktop with its own programs, files and display. A Rust runner runs a RISC-V VM on the host. The guest OS inside the VM has its own kernel and apps. Programs target seVer, not the host, so porting the runner brings the whole environment along. The same disk image should run on any host.
+
+Keep the system small and fast. A limited system is a feature. seVer programs must not become slow, fat desktop software.
+
+## Principles
+
+- **Ask before design.** Design without questions wastes work. Give options and tradeoffs, then wait for a yes.
+- **No surprises.** List a change before you make it. If it touches more than one file, or includes one design choice, wait for a yes.
+- **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
+- **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
+- **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
+- **Verify what you claim.** Say what you checked and what you did not check. A UI change you did not view is unverified.
+
+## Asking vs acting
+
+- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. Wait for a yes if it touches more than one file.
+- **New feature or design choice:** post options and tradeoffs. Wait for a yes.
+- **One-file fix with no design choice:** the list can be one or two lines. Do not wait after posting it.
+
+If unsure, ask. A wrong guess costs more than a question.
+
+## Commit rules
+
+- Commit routinely: one commit per finished, verified unit of work. Do not mix unrelated changes.
+- Never push. The user is the only one who pushes.
+- Commit author: `miredo <miredo@local>`.
+- End every commit message with:
+
+  ```
+  🤖 Generated with Codebuff
+  Co-Authored-By: Codebuff <noreply@codebuff.com>
+  ```
+
+- Do not commit code that fails its checks.
+
+## Hard limits
+
+- The user does all `sudo` work. Never run `sudo` or install system packages. Ask the user.
+- Do not add a dependency or crate without asking.
+- Do not edit the original notes at the top of `seVer-design-doc`. Add new content below them.
+- Do not mark a **Proposed** item as **Decided** without the user's agreement.
+- Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
+- Do not silently widen the scope of a task.
+
+## Definition of done
+
+- It builds.
+- Relevant tests pass for the change (`cargo test`, or the focused test).
+- Docs match the code: `DESIGN.md` for decisions, `ROADMAP.md` for status, `README.md` for usage and commands.
+- The change is committed.
+- Final message says: what changed, what you checked, what you did not check. Start with the change, not "Done".
+
+## Writing style for docs
+
+Write for agents: short sentences, plain words, active voice. Use one idea per sentence. Use the glossary terms below. Prefer short bullets and tables over long paragraphs. State rules as direct instructions. List facts and numbers exactly. Do not use vague words like "soon" or "nice" without a concrete meaning.
+
+## Repo map
+
+| Path | Crate | Role |
+| --- | --- | --- |
+| `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs`. |
+| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`minifb`), CLI in `src/cli.rs`. |
+| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants and helpers. Single source of truth. |
+| `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
+| `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
+| `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
+| `programs/c/` | - | Small C runtime and `programs/c/hello/` example. |
+| `DESIGN.md` | - | Current decisions. |
+| `ROADMAP.md` | - | Milestones and current status. |
+| `seVer-design-doc` | - | Original notes and working history. |
+
+## Commands
+
+```sh
+cargo test                                   # workspace tests (VM, CLI, ABI)
+cargo build --release -p sver-runner         # build ./target/release/sver
+./target/release/sver programs/hello/target/riscv32i-unknown-none-elf/release/hello
+./target/release/sver programs/fb/target/riscv32i-unknown-none-elf/release/fb
+make -C programs/c/hello                     # C example -> hello.bin
+./target/release/sver programs/c/hello/hello.bin
+```
+
+Build a Rust program from its own folder, so `programs/.cargo/config.toml` applies:
+
+```sh
+cd programs/<name> && cargo build --release && cd ../..
+```
+
+The RISC-V cross compiler is `riscv32-linux-gnu-gcc` (installed by the user). Link an ELF, then use `objcopy -O binary`. RISC-V `ld` cannot write a flat binary directly.
+
+Window tests on a headless host:
+
+```sh
+/usr/bin/Xvfb :99 -screen 0 1024x768x24 &
+env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>
+```
+
+## Code rules
+
+- Rust edition 2024, workspace. Guest crates (`abi`, `rt`, programs) are `no_std`.
+- Change `sver-abi` first when an address or layout changes. Never duplicate constants.
+- Device access is strict: exact register, listed width. Invalid access faults.
+- Keep the timer deterministic: `mtime` counts executed instructions, one per step.
+- Add tests in `vm/tests/machine.rs` for CPU, MMU, trap and timer behavior.
+- No `unsafe` unless needed. Explain it in a comment.
+- C code targets RV32IM, no libc, links only libgcc (soft-float). Keep the Makefile's ELF-then-`objcopy` flow.
+- Do not break small program size or speed without a reason.
+
+## ISA policy
+
+- Today: RV32IM, supervisor and user mode, Sv32 paging. No machine mode.
+- Compressed (C) instructions are planned, not decoded yet. Do not claim RVC support.
+- No F or D. Floats use soft-float. Add F only if float-heavy apps are too slow. That changes the C ABI to `ilp32f` and requires rebuilding programs.
+
+## Glossary
+
+- **Runner** - host program `sver`. Owns the host OS and runs the VM.
+- **VM** (machine) - virtual hardware in the runner: CPU, RAM, devices.
+- **Guest** - code inside the VM: kernel plus apps.
+- **Kernel** - supervisor-mode OS inside the VM.
+- **App** - an installed program in a folder or image with a manifest.
+- **Process** - one running instance of an app, with its own address space and page table.
+- **Surface** - a 1-bit pixel buffer.
+- **Frame** - a surface that has been presented to the display.
+- **Safe zone** - the 632x320 region where critical UI must fit.
+- **Logical pixel** - one UI pixel. It equals `scale` x `scale` physical pixels.
+- **Proposed** - tentative design, not yet agreed. **Decided** - agreed and safe to build on.
