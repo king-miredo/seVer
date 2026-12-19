@@ -1,0 +1,196 @@
+simple extraneous Virtual environment (retro) - seVer
+I decided I wanted something pronouncable lol
+
+seVer uses disk images, which are dynamically sized
+seVer can still operate on folders
+seVer integrates a windowing system
+seVer is multitasking
+
+seVer brings together two competing ends - something for "modern" applications and a dead simple very portable "oldschool" environment that you could theoretically run on like a Pi Zero
+
+small and fast is the name of the game
+seVer is written in Rust
+RISC-V VM architecture maybe? still, how do we easily write software for this? like, we probably could get TCC producing code for this but like, I won't like, I don't want C with its warts
+
+---
+
+initial pass:
+* font: GNU Unifont
+* 1-bit interface, windows
+* text editor (builtin)
+---
+
+the "standard" display resolution is pretty small, like 632x352 (640x360, with 8px removed to accomodate window chrome)
+there is support for bigger resolutions, and integer scaling
+UIs should be designed to fit on 632x352 and modern HD resolutions
+
+---
+
+# Fleshed-out draft
+
+Everything below the original notes is a proposal for discussion unless it is under "Decided so far".
+
+## In one sentence
+
+seVer is a small virtual computer: a 1-bit windowed desktop that runs in a window on a normal OS (and on small Linux boards like the Pi Zero), with its own programs, files and display.
+
+## Three pieces
+
+1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer given to the machine is the real window size in physical pixels.
+2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, framebuffer, input, sound, a network and a host bridge. Everything inside sees only this.
+3. **Environment** - the OS inside the machine: kernel, window server, file system and built-in apps.
+
+The runner is the only part that knows the host OS. The same disk image runs on every host.
+
+## Decided so far
+
+- **Hosted first.** seVer runs as a Rust program on a normal OS. Bare metal is far off and not a near-term goal.
+- **Pi Zero is a real target, but hosted.** For now it runs in a desktop environment (Linux) like any other host. Direct framebuffer or DRM output is not a first concern.
+- **VM ISA: RISC-V RV32 (I + M + C)**, user and supervisor mode, paging. Real toolchains exist (rustc, LLVM, GCC, Zig, TCC). A basic interpreter is a few hundred lines of Rust; a JIT can come later.
+- **Apps: Rust `no_std` SDK** as the main path. A built-in scripting language (Lua) comes later.
+- **Display: arbitrary resolution.** The framebuffer is the actual window or screen size in physical pixels. The UI uses an integer scale (1x, 2x, 3x). 640x360 is the minimum logical target, not a fixed canvas. The runner must be DPI-aware.
+- **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome must fit inside it. See "Display model and the safe zone".
+- **Chrome: 16px title row plus 16px task bar, always visible, inside the safe zone.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
+- **Windows: floating.** Drag by title bar, resize, close, click to focus. No tiling.
+- **Multitasking: several apps visible at once.** Preemptive round-robin, own address space per process.
+- **Files: custom image plus folder.** No FAT. One API, two backends.
+- **Networking: some form, via the host.** The approach is fine. It is deferred until after the first apps. A feed reader (RSS/Atom) is a good first app to aim for.
+- **Sound: 3 square-wave voices plus 1 noise voice, mono.** Registers for frequency, volume and duration. Not a clone of a real chip: the Master System chip was a reference and was rejected as a literal target, because it cannot make good low bass without periodic-noise tricks. No PCM stream in the first version. The sampler comes later.
+- **Clipboard: one shared UTF-8 text clipboard, synced both ways with the host.** Plus a shared host folder for files. Proposal below.
+- **Permissions: every app has permissions, and Lua apps are first-class.** A Lua app gets the same permission model as a native (RISC-V) app. The app asks at first launch. The user can deny a permission, and then the matching call does nothing (it is a no-op). Details below.
+- **Scripting: Lua 5.4, integrated with the Rust `mlua` crate.** No pure-Rust Lua. It comes as a system app after the Rust SDK and first apps.
+
+## Still proposed (tentative)
+
+- **Machine**: 16 MB RAM default, configurable. Timer interrupt, a text console for debug, a 1-bit framebuffer, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
+- **Kernel**: Rust, no_std, runs inside the VM. System calls by `ecall`.
+- **Font**: GNU Unifont 8x16 as the only font at first. A tiny 5x7/6x8 pixel font can be added for 8px chrome, or chrome can have no text.
+- **Chrome details**: an 8px icon-only bar (no text or a tiny font) is an optional later layout for 1x.
+- **Windows**: 1px border, drag by title bar, resize by corner, close box, click to focus. No shadows, no transparency.
+- **Files**: image format is a small custom file system (superblock, 4 KiB blocks, allocation map, directories as files). Host tools: `mkimage`, `import`, `export`, `compact`. Folder mode is a second backend.
+- **Apps**: native VM code via the Rust SDK. Built-in apps for v0: text editor, file manager, shell/terminal, settings.
+- **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, GPU.
+
+## Numbers that already fit together
+
+- 632x320 = exactly 79 x 20 Unifont cells (8x16). That is the safe zone.
+- 632x352 = 79 x 22 Unifont cells (8x16), the size from the early notes. 640x360 is 80 x 22.5 cells.
+- 1920x1080 = 640x360 x 3.
+- 1920x1200 = 640x400 x 3 = 80 x 25 cells (the classic VGA text grid). 2560x1440 = 640x360 x 4.
+- 1-bit keeps memory tiny: a 1920x1200 framebuffer is only 288 KB.
+- A Unifont row is 16px, so chrome in multiples of 16px keeps the text grid clean. An 8px bar needs no text or a second small font.
+
+## Display model and the safe zone (decided)
+
+- The framebuffer is the real size of the window or screen, in physical pixels. The runner is DPI-aware: it uses the monitor's physical size, not the OS-scaled logical size. If the OS is at 125% and the runner is not DPI-aware, a 1-bit image is stretched by 125% and turns mushy.
+- The user picks an integer UI scale (1x, 2x, 3x). The logical viewport is framebuffer size divided by the scale. The OS tells apps the logical size and the scale.
+- The OS draws in logical pixels; at 3x one logical pixel is 3x3 physical pixels. No fractional stretch.
+- Examples on a 1920x1200 panel: 1x gives 1920x1200 (240x75 cells), 2x gives 960x600 (120x37 cells), 3x gives 640x400 (80x25 cells). On 1920x1080: 3x gives 640x360 (80x22.5 cells), 2x gives 960x540.
+- 640x360 is the minimum logical target (1080p at 3x, full screen). Bigger viewports just give more room.
+- **Host decorations shrink the viewport.** A maximized window is not a full screen. The host has its own task bar, title bar and borders.
+  - Example: 1920x1080 screen, 100% OS scale, UI scale 3. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area is about 1920x1000. Logical viewport: 640 x 333.
+  - 640x333 is below 640x360, but still holds 20 Unifont rows (640x320). That is the case to design for.
+- **Safe zone: 632x320 (79x20 cells) inside the 640x360 nominal canvas.** It leaves 4px on each side and 20px top and bottom of the nominal size. It fits the 640x333 viewport with about 13px to spare.
+  - The desktop and its chrome (a 16px task bar and a 16px title row) live inside this safe zone. The task bar is always visible.
+  - The smallest guaranteed app content is about 632x288 (79x18 cells). On full-screen 1080p at 3x, the same app gets about 80x20 cells.
+  - Design rule: keep critical UI inside the safe zone. Do not pin anything to the outer 4px sides or the outer 20px top and bottom.
+  - If you prefer to think of it as cropping a 640x360 image at the edges, the safe part is the same rectangle.
+
+## Window and event model
+
+- A window server owns the screen. Apps talk to it by syscalls: create window, draw rect/text/bitmap, present, get events (key, mouse, resize, close), set title.
+- Each app draws into its own 1-bit surface. The server blits that surface into the screen with clipping. Simple and predictable.
+- Each app has one event loop. A blocking "next event" call yields the CPU when no events are ready. Timers also deliver events.
+- Global shortcuts (e.g. cycle windows) are handled by the server. All other keys go to the focused window.
+- The mouse cursor is a small 1-bit sprite drawn by the server on top. No hover effects unless an app wants them.
+- The task bar lists open apps and the clock. It sits inside the safe zone and is always visible.
+
+## Disk images and folders
+
+- An image is a single host file. It is sparse on disk and grows as the FS allocates blocks. A `compact` tool can shrink it.
+- Folder mode is for development and for users who want files in a normal place. Image mode is for shipping a self-contained "disk".
+- An app is a folder or an image with a manifest. "Install" then means "copy it in".
+
+## Networking (approach decided, API deferred)
+
+- The approach is fine, but it is not needed for the first apps. Work on it later; the first API follows the first real app.
+- No emulated network card and no TCP/IP stack inside the VM at first. The runner proxies network calls to the host. The kernel stays small, and the host does DNS and TLS.
+- Simple socket API first: `net_open(host, port)`, `net_send`, `net_recv`, `net_close`. The host resolves names and makes the TCP connection. UDP later, if needed.
+- A global network on/off switch in settings. A per-app allow flag is a possible middle ground. Single user, so per-call prompts would be annoying.
+- The host bridge can carry higher-level calls later, e.g. `http_get(url)` returning bytes, or opening a URL in the host browser.
+- First real use case to aim for: a small RSS/Atom feed reader. Its needs define the first API. It can start with a feed list, stored items and a simple reader view.
+
+## Sound (first version decided, sampler idea proposed)
+
+- Decided: a simple tone/noise generator, like old sound chips, with 3 square-wave voices plus 1 noise voice, mono. Registers for frequency, volume and duration. Small driver, no buffering, retro feel. Good for beeps and simple music. It is not a copy of a specific real chip.
+- Why not the Master System chip: it was a reference, but as a literal target it is a nonstarter. It has no good low bass tone without periodic-noise tricks.
+- Later (decided timing: after the first sound version): a sampler. An app loads PCM samples into its own audio memory area, and seVer resamples them on playback, like classic sampler chips.
+  - Each app has its own audio memory area. This fits process isolation: one app cannot read or corrupt another app's samples.
+  - A sample has a rate, a base pitch and a loop flag. Voices play samples at a chosen note, with volume and optional looping.
+  - Resampling is done by the system mixer, so the app's sample rate does not need to match the output rate.
+  - The same memory area can later carry a sample stream (PCM push) if an app wants to generate sound itself.
+- One global mixer in the system. Each app gets a voice or stream; volume and mute in settings.
+- For tests, the runner can write output to a WAV file instead of a device.
+
+## Clipboard and getting data in and out (decided)
+
+- One system clipboard, shared by all apps: `clip_get` and `clip_set`. Text (UTF-8) first. Raw bytes with a tag later, if needed.
+- The runner mirrors the clipboard with the host clipboard in both directions. Copy in host, paste in seVer, and the reverse. That is the simplest "easy in, easy out".
+- Files: a shared host folder mounted as a volume (e.g. `/host` or `/share`) covers most import and export without dialogs. Building an image from a folder and exporting a folder also works.
+- Drag and drop from the host: later. The runner can pass dropped files as a host event; the system copies them to a temp folder and tells the app.
+- "Open with seVer" host integration: later. Not first.
+
+## Permissions (decided)
+
+- One user, but apps still need limits. A buggy or hostile app must not read all files, open windows over others or use the network without a yes.
+- Same model for every app: native (Rust) apps and Lua apps. Lua apps are first-class, so a permission check cannot be skipped just because the code is a script. The check lives in the kernel and the host bridge, not in the app's language runtime.
+- Each app has a manifest that lists the permissions it asks for. This list is enough for now:
+  - files: read and/or write, per volume (own folder, shared host folder, disk image).
+  - clipboard: read and write.
+  - network: host bridge access.
+  - sound: play sound.
+  - window: open its own window (likely always allowed).
+  - input: only the focused window gets key and mouse events, so this one is not a prompt.
+- The user sees the list at first launch: "This app asks for X and Y. Allow?" The answer is stored per app. A settings page lists apps and lets the user change or revoke permissions later.
+- Deny is a real answer. If the user denies a permission, the call does nothing: it is a no-op. The syscall returns a "denied" error (or a no-op), and the app keeps running. Example: an app without network permission calls `net_open` and gets an error back; no prompt appears again.
+- Not: user accounts, login, or per-file UNIX-style permissions. Keep it simple.
+
+## Scripting language: Lua (decided approach, details proposed)
+
+- Lua 5.4 comes as a system app ("Lua runtime"), compiled for the VM. It is vendor C code used as a library. That is an exception to "no C" for app code: apps stay Lua.
+- The Rust side talks to Lua with the `mlua` crate. No pure-Rust Lua.
+- A Lua app is a folder with `main.lua` and a manifest (name, icon, minimum window size). The launcher starts the runtime with that script.
+- API surface: window (create, title, size), drawing (text, rect, line, bitmap), events (key, mouse, resize, close), files, time and timers, clipboard, sound, network. Keep it small and stable.
+- Event model: a simple loop or callbacks, e.g. `while true do local ev = win:wait_event() ... end`. Drawing calls are batched by the library.
+- Access: same permission model as native apps. Lua is a first-class app format, not a guest.
+- The Lua binding checks permissions in the same place as the native one (window server and host bridge), so both paths enforce the same rules.
+- Nice extra: a REPL tab in the built-in editor to run Lua snippets inside seVer.
+- Why Lua fits: small, fast enough, easy to embed, and it can be edited and run inside seVer without a host toolchain. That fits the "oldschool" side.
+
+## How Rust apps are built (decided)
+
+- Rust `no_std` SDK for the VM. A `sver` CLI: build, pack an image, run in the emulator with a debugger (breakpoints, memory view, syscall log).
+- Do not document C as the main path, but do not block it. TCC or GCC can still produce VM code for experiments.
+
+## Oldschool and modern
+
+- **Oldschool**: 1-bit, Unifont, small, boots fast, runs on a Pi Zero, simple apps, scriptable with Lua.
+- **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
+- The same layout must work in a 632x320 safe zone and simply gets more room on bigger viewports.
+
+## Milestones
+
+1. Runner window + VM core + RAM + timer. A test program writes "hello" to a text console.
+2. Framebuffer + Unifont + keyboard/mouse. A demo that draws text and responds to input. DPI-aware runner, arbitrary framebuffer size, integer scale.
+3. Kernel: processes, syscalls, preemptive multitasking, window server. Two floating windows at once.
+4. FS: folder backend, image backend + tools. Text editor and file manager as real apps.
+5. Rust SDK + CLI. Boot to shell and editor from an image. Task bar and window chrome inside the safe zone.
+6. Clipboard sync with the host + shared host folder.
+7. Sound (3 square voices + 1 noise). Networking is deferred: it comes after the first apps.
+8. Pi Zero in Raspberry Pi OS desktop. Test at 1x/2x/3x on 640x360, 1920x1080 and 1920x1200.
+9. Lua runtime + built-in REPL, with the same permission checks as native apps.
+10. Later: networking (host TCP) with an RSS/Atom feed reader as the first app, PCM audio, drag and drop, UDP/HTTP helpers, bare metal.
+
+## Open questions for the user
+
+None right now. Next topics to brainstorm: window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the boot splash/first-run experience.
