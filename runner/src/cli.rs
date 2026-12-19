@@ -1,0 +1,242 @@
+use std::fmt;
+
+use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE};
+
+pub const MAX_DISPLAY_SIDE: usize = 8192;
+
+pub const USAGE: &str =
+    "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub path: String,
+    pub ram_size: usize,
+    pub max_steps: u64,
+    pub width: usize,
+    pub height: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Run(Config),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliError {
+    MissingValue(&'static str),
+    BadRam(String),
+    BadSteps(String),
+    BadSize(String),
+    SizeOutOfRange(String),
+    UnknownOption(String),
+    TooManyArguments,
+    NoProgram,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CliError::MissingValue(option) => write!(f, "{option} needs a value"),
+            CliError::BadRam(value) => write!(f, "bad size: {value}"),
+            CliError::BadSteps(value) => write!(f, "bad step count: {value}"),
+            CliError::BadSize(value) => {
+                write!(f, "bad size: {value} (want WxH, for example 640x360)")
+            }
+            CliError::SizeOutOfRange(value) => {
+                write!(f, "size out of range (1..={MAX_DISPLAY_SIDE}): {value}")
+            }
+            CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
+            CliError::TooManyArguments => write!(f, "too many arguments"),
+            CliError::NoProgram => write!(f, "no program given"),
+        }
+    }
+}
+
+/// Parse the runner arguments. `args` does not include the program name.
+pub fn parse<I>(args: I) -> Result<Command, CliError>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut ram_size = DEFAULT_RAM_SIZE;
+    let mut max_steps = u64::MAX;
+    let mut width = DEFAULT_DISPLAY_WIDTH;
+    let mut height = DEFAULT_DISPLAY_HEIGHT;
+    let mut path: Option<String> = None;
+    let mut args = args.into_iter();
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--ram" => {
+                let value = args.next().ok_or(CliError::MissingValue("--ram"))?;
+                ram_size = parse_byte_size(&value)?;
+            }
+            "--max-steps" => {
+                let value = args.next().ok_or(CliError::MissingValue("--max-steps"))?;
+                max_steps = value
+                    .parse()
+                    .map_err(|_| CliError::BadSteps(value.clone()))?;
+            }
+            "--size" => {
+                let value = args.next().ok_or(CliError::MissingValue("--size"))?;
+                (width, height) = parse_display_size(&value)?;
+            }
+            _ if arg.starts_with('-') => return Err(CliError::UnknownOption(arg)),
+            _ => {
+                if path.is_some() {
+                    return Err(CliError::TooManyArguments);
+                }
+                path = Some(arg);
+            }
+        }
+    }
+
+    let path = path.ok_or(CliError::NoProgram)?;
+    Ok(Command::Run(Config {
+        path,
+        ram_size,
+        max_steps,
+        width,
+        height,
+    }))
+}
+
+/// Parse a byte count with an optional K or M suffix.
+fn parse_byte_size(text: &str) -> Result<usize, CliError> {
+    let (digits, mult) = match text.as_bytes().last() {
+        Some(b'k') | Some(b'K') => (&text[..text.len() - 1], 1024),
+        Some(b'm') | Some(b'M') => (&text[..text.len() - 1], 1024 * 1024),
+        _ => (text, 1),
+    };
+    let n: usize = digits
+        .parse()
+        .map_err(|_| CliError::BadRam(text.to_string()))?;
+    n.checked_mul(mult)
+        .ok_or_else(|| CliError::BadRam(text.to_string()))
+}
+
+/// Parse a framebuffer size such as `640x360`.
+fn parse_display_size(text: &str) -> Result<(usize, usize), CliError> {
+    let (w, h) = text
+        .split_once(['x', 'X'])
+        .ok_or_else(|| CliError::BadSize(text.to_string()))?;
+    let width: usize = w
+        .parse()
+        .map_err(|_| CliError::BadSize(text.to_string()))?;
+    let height: usize = h
+        .parse()
+        .map_err(|_| CliError::BadSize(text.to_string()))?;
+    if width == 0 || height == 0 || width > MAX_DISPLAY_SIDE || height > MAX_DISPLAY_SIDE {
+        return Err(CliError::SizeOutOfRange(text.to_string()));
+    }
+    Ok((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn run_config(list: &[&str]) -> Config {
+        match parse(args(list)) {
+            Ok(Command::Run(config)) => config,
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn defaults_apply_to_a_plain_program() {
+        let config = run_config(&["prog.bin"]);
+        assert_eq!(config.path, "prog.bin");
+        assert_eq!(config.ram_size, DEFAULT_RAM_SIZE);
+        assert_eq!(config.max_steps, u64::MAX);
+        assert_eq!(
+            (config.width, config.height),
+            (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn options_apply_in_any_order() {
+        let config = run_config(&[
+            "--size",
+            "320x200",
+            "--ram",
+            "2M",
+            "prog.bin",
+            "--max-steps",
+            "500",
+        ]);
+        assert_eq!(config.path, "prog.bin");
+        assert_eq!(config.ram_size, 2 * 1024 * 1024);
+        assert_eq!(config.max_steps, 500);
+        assert_eq!((config.width, config.height), (320, 200));
+    }
+
+    #[test]
+    fn ram_suffixes_work() {
+        assert_eq!(parse_byte_size("512").unwrap(), 512);
+        assert_eq!(parse_byte_size("8k").unwrap(), 8 * 1024);
+        assert_eq!(parse_byte_size("1K").unwrap(), 1024);
+        assert_eq!(parse_byte_size("3m").unwrap(), 3 * 1024 * 1024);
+        assert_eq!(parse_byte_size("4M").unwrap(), 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn help_stops_parsing() {
+        assert_eq!(parse(args(&["--help"])), Ok(Command::Help));
+        assert_eq!(parse(args(&["-h", "x.bin"])), Ok(Command::Help));
+    }
+
+    #[test]
+    fn bad_values_are_rejected() {
+        assert_eq!(parse(args(&[])), Err(CliError::NoProgram));
+        assert_eq!(
+            parse(args(&["--ram"])),
+            Err(CliError::MissingValue("--ram"))
+        );
+        assert_eq!(
+            parse(args(&["a.bin", "b.bin"])),
+            Err(CliError::TooManyArguments)
+        );
+        assert_eq!(
+            parse(args(&["--fast", "a.bin"])),
+            Err(CliError::UnknownOption("--fast".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--ram", "1G", "a.bin"])),
+            Err(CliError::BadRam("1G".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--max-steps", "many", "a.bin"])),
+            Err(CliError::BadSteps("many".to_string()))
+        );
+    }
+
+    #[test]
+    fn display_sizes_are_checked() {
+        assert_eq!(
+            parse(args(&["--size", "640", "a.bin"])),
+            Err(CliError::BadSize("640".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--size", "widex360", "a.bin"])),
+            Err(CliError::BadSize("widex360".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--size", "0x360", "a.bin"])),
+            Err(CliError::SizeOutOfRange("0x360".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--size", "640x9000", "a.bin"])),
+            Err(CliError::SizeOutOfRange("640x9000".to_string()))
+        );
+        // The largest allowed size is accepted.
+        let config = run_config(&["--size", "8192x8192", "a.bin"]);
+        assert_eq!((config.width, config.height), (8192, 8192));
+    }
+}

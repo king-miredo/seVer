@@ -5,6 +5,10 @@ edition = "2024"
 
 [workspace]
 
+[dependencies]
+sver-abi = { path = "../../abi" }
+sver-rt = { path = "../../rt" }
+
 [profile.release]
 opt-level = "s"
 lto = true

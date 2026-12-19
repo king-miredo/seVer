@@ -19,9 +19,12 @@ SECTIONS {
     }
 
     .bss : {
+        __bss_start = .;
+        *(.bss.stack)
         *(.bss .bss.*)
         *(.sbss .sbss.*)
         *(COMMON)
+        __bss_end = .;
     }
 
     /DISCARD/ : {

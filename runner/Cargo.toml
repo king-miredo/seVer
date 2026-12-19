@@ -9,3 +9,4 @@ path = "src/main.rs"
 
 [dependencies]
 sver-vm = { path = "../vm" }
+minifb = "0.29.1"

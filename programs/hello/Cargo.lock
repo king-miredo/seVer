@@ -5,3 +5,18 @@ version = 4
 [[package]]
 name = "hello"
 version = "0.1.0"
+dependencies = [
+ "sver-abi",
+ "sver-rt",
+]
+
+[[package]]
+name = "sver-abi"
+version = "0.1.0"
+
+[[package]]
+name = "sver-rt"
+version = "0.1.0"
+dependencies = [
+ "sver-abi",
+]
