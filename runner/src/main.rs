@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use minifb::{Window, WindowOptions};
-use sver_vm::{Console, Display, Machine, RunResult};
+use sver_vm::{Console, Display, DisplayMode, Machine, RunResult};
 
 use cli::{Command, Config, USAGE};
 
@@ -110,19 +110,41 @@ fn show_frame(
     present(win, pixels, display)
 }
 
-/// Turn the 1-bit framebuffer into 0RGB pixels and draw them in the window.
+/// Turn the framebuffer into 0RGB pixels and draw them in the window.
 fn present(window: &mut Window, pixels: &mut Vec<u32>, display: &Display) -> Result<(), String> {
     let width = display.width() as usize;
     let height = display.height() as usize;
     let stride = display.stride();
     let frame = display.frame();
     pixels.resize(width * height, 0);
-    for y in 0..height {
-        let row = &frame[y * stride..(y + 1) * stride];
-        let line = &mut pixels[y * width..(y + 1) * width];
-        for (x, pixel) in line.iter_mut().enumerate() {
-            let on = (row[x >> 3] >> (x & 7)) & 1 != 0;
-            *pixel = if on { 0x00ff_ffff } else { 0x0000_0000 };
+    match display.mode() {
+        DisplayMode::Gray => {
+            let ramp = display.ramp();
+            for y in 0..height {
+                let row = &frame[y * stride..(y + 1) * stride];
+                let line = &mut pixels[y * width..(y + 1) * width];
+                for (x, pixel) in line.iter_mut().enumerate() {
+                    let byte = row[x >> 1];
+                    let level = if x & 1 == 0 { byte & 0x0f } else { byte >> 4 };
+                    *pixel = ramp[level as usize] & 0x00ff_ffff;
+                }
+            }
+        }
+        DisplayMode::Color => {
+            for y in 0..height {
+                let row = &frame[y * stride..(y + 1) * stride];
+                let line = &mut pixels[y * width..(y + 1) * width];
+                for (x, pixel) in line.iter_mut().enumerate() {
+                    let offset = x * 4;
+                    let rgb = u32::from_le_bytes([
+                        row[offset],
+                        row[offset + 1],
+                        row[offset + 2],
+                        row[offset + 3],
+                    ]);
+                    *pixel = rgb & 0x00ff_ffff;
+                }
+            }
         }
     }
     window

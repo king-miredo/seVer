@@ -1,23 +1,27 @@
 use std::fmt;
 
-use sver_abi::display::{bit_mask, byte_offset, stride};
+use sver_abi::display::{color_byte_offset, color_stride, gray_byte_offset, gray_stride};
 use sver_abi::{
-    CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_PRESENT, DISPLAY_WIDTH, FRAMEBUFFER_BASE,
-    HALT_ADDR, RAM_BASE, TIMER_BASE, TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI,
-    TIMER_MTIME_LO,
+    CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
+    DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
+    FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, TIMER_BASE, TIMER_MTIMECMP_HI,
+    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO,
 };
 
-/// Default RAM size: 16 MB.
-pub const DEFAULT_RAM_SIZE: usize = 16 * 1024 * 1024;
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
 /// Default framebuffer height in pixels.
 pub const DEFAULT_DISPLAY_HEIGHT: usize = 360;
 
 /// End of the display register block.
-const DISPLAY_REGS_END: u32 = DISPLAY_BASE + 12;
+const DISPLAY_REGS_END: u32 = DISPLAY_RAMP + (DISPLAY_RAMP_ENTRIES as u32) * 4;
+/// End of the color ramp register block.
+const DISPLAY_RAMP_END: u32 = DISPLAY_REGS_END;
 /// End of the timer register block.
 const TIMER_REGS_END: u32 = TIMER_BASE + 16;
+
+/// Size of one RAM page in bytes. RAM is allocated page by page on first write.
+const RAM_PAGE_SIZE: usize = 4096;
 
 /// Where console bytes go. The runner prints them to stdout.
 pub trait Console {
@@ -49,22 +53,132 @@ impl fmt::Display for BusError {
 
 impl std::error::Error for BusError {}
 
-/// A 1-bit framebuffer. 1 is white, 0 is black.
+/// Sparse RAM: pages are allocated on first write. Unallocated pages read as 0.
+/// The page table has one pointer-sized slot per 4 KiB page, so a 2 GiB RAM
+/// machine reserves only a few MiB of host metadata.
+struct Ram {
+    size: usize,
+    pages: Vec<Option<Box<[u8; RAM_PAGE_SIZE]>>>,
+}
+
+impl Ram {
+    fn new(size: usize) -> Self {
+        assert!(
+            size <= MAX_RAM_SIZE,
+            "RAM size must be at most {MAX_RAM_SIZE} bytes"
+        );
+        let page_count = size.div_ceil(RAM_PAGE_SIZE);
+        Self {
+            size,
+            pages: vec![None; page_count],
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.size
+    }
+
+    fn read8(&self, offset: usize) -> u8 {
+        let page = offset / RAM_PAGE_SIZE;
+        match &self.pages[page] {
+            Some(data) => data[offset % RAM_PAGE_SIZE],
+            None => 0,
+        }
+    }
+
+    fn write8(&mut self, offset: usize, value: u8) {
+        let page = offset / RAM_PAGE_SIZE;
+        let data = self.pages[page]
+            .get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
+        data[offset % RAM_PAGE_SIZE] = value;
+    }
+
+    fn read(&self, offset: usize, len: usize) -> u32 {
+        let page = offset / RAM_PAGE_SIZE;
+        let in_page = offset % RAM_PAGE_SIZE;
+        if in_page + len <= RAM_PAGE_SIZE {
+            return match &self.pages[page] {
+                Some(data) => {
+                    let mut bytes = [0u8; 4];
+                    bytes[..len].copy_from_slice(&data[in_page..in_page + len]);
+                    u32::from_le_bytes(bytes)
+                }
+                None => 0,
+            };
+        }
+        let mut value = 0u32;
+        for i in 0..len {
+            value |= u32::from(self.read8(offset + i)) << (8 * i);
+        }
+        value
+    }
+
+    fn write(&mut self, offset: usize, bytes: &[u8]) {
+        let page = offset / RAM_PAGE_SIZE;
+        let in_page = offset % RAM_PAGE_SIZE;
+        if in_page + bytes.len() <= RAM_PAGE_SIZE {
+            let data = self.pages[page]
+                .get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
+            data[in_page..in_page + bytes.len()].copy_from_slice(bytes);
+            return;
+        }
+        for (i, byte) in bytes.iter().enumerate() {
+            self.write8(offset + i, *byte);
+        }
+    }
+}
+
+/// Screen mode. The machine boots in gray mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// 16-level gray: 4 bits per pixel, 0 dark to 15 bright.
+    Gray,
+    /// 32-bit color: one `0x00RRGGBB` word per pixel.
+    Color,
+}
+
+impl DisplayMode {
+    fn from_register(value: u32) -> Option<Self> {
+        match value {
+            DISPLAY_MODE_GRAY => Some(Self::Gray),
+            DISPLAY_MODE_COLOR => Some(Self::Color),
+            _ => None,
+        }
+    }
+
+    fn as_register(self) -> u32 {
+        match self {
+            Self::Gray => DISPLAY_MODE_GRAY,
+            Self::Color => DISPLAY_MODE_COLOR,
+        }
+    }
+}
+
+/// The screen framebuffer and its color ramp.
 #[derive(Debug, Clone)]
 pub struct Display {
     width: u32,
     height: u32,
+    mode: DisplayMode,
     frame: Vec<u8>,
     presents: u64,
+    ramp: [u32; DISPLAY_RAMP_ENTRIES],
 }
 
 impl Display {
     pub fn new(width: usize, height: usize) -> Self {
+        let mut ramp = [0u32; DISPLAY_RAMP_ENTRIES];
+        for (index, entry) in ramp.iter_mut().enumerate() {
+            let gray = (index * 255 / (DISPLAY_RAMP_ENTRIES - 1)) as u32;
+            *entry = gray | (gray << 8) | (gray << 16);
+        }
         Self {
             width: width as u32,
             height: height as u32,
-            frame: vec![0; stride(width) * height],
+            mode: DisplayMode::Gray,
+            frame: vec![0; gray_stride(width) * height],
             presents: 0,
+            ramp,
         }
     }
 
@@ -76,9 +190,25 @@ impl Display {
         self.height
     }
 
-    /// Bytes per row: `(width + 7) / 8`.
+    pub fn mode(&self) -> DisplayMode {
+        self.mode
+    }
+
+    /// Switch screen mode. A change resizes and clears the framebuffer.
+    pub fn set_mode(&mut self, mode: DisplayMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.frame = vec![0; self.stride() * self.height as usize];
+        }
+    }
+
+    /// Bytes per row for the active mode.
     pub fn stride(&self) -> usize {
-        stride(self.width as usize)
+        let width = self.width as usize;
+        match self.mode {
+            DisplayMode::Gray => gray_stride(width),
+            DisplayMode::Color => color_stride(width),
+        }
     }
 
     /// The raw framebuffer bytes.
@@ -91,13 +221,46 @@ impl Display {
         self.presents
     }
 
-    /// True when the pixel at `(x, y)` is white. Out-of-bounds pixels are black.
-    pub fn pixel(&self, x: usize, y: usize) -> bool {
-        if x >= self.width as usize || y >= self.height as usize {
-            return false;
+    /// The 16-entry color ramp (`0x00RRGGBB` per entry).
+    pub fn ramp(&self) -> &[u32; DISPLAY_RAMP_ENTRIES] {
+        &self.ramp
+    }
+
+    /// Set one color ramp entry. The top 8 bits are ignored.
+    pub fn set_ramp(&mut self, index: usize, rgb: u32) {
+        self.ramp[index] = rgb & 0x00ff_ffff;
+    }
+
+    /// Map a gray value (0–15) to its screen color through the ramp.
+    pub fn color_for_gray(&self, level: u8) -> u32 {
+        self.ramp[(level & 0x0f) as usize]
+    }
+
+    /// The gray value of pixel `(x, y)`. None in color mode or out of bounds.
+    pub fn gray_pixel(&self, x: usize, y: usize) -> Option<u8> {
+        if self.mode != DisplayMode::Gray || x >= self.width as usize || y >= self.height as usize {
+            return None;
         }
-        let offset = byte_offset(self.stride(), x, y);
-        self.frame[offset] & bit_mask(x) != 0
+        let offset = gray_byte_offset(self.stride(), x, y);
+        let byte = self.frame[offset];
+        let value = if x % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+        Some(value)
+    }
+
+    /// The color of pixel `(x, y)` as `0x00RRGGBB`. None in gray mode or out
+    /// of bounds.
+    pub fn color_pixel(&self, x: usize, y: usize) -> Option<u32> {
+        if self.mode != DisplayMode::Color || x >= self.width as usize || y >= self.height as usize {
+            return None;
+        }
+        let offset = color_byte_offset(self.stride(), x, y);
+        let word = u32::from_le_bytes([
+            self.frame[offset],
+            self.frame[offset + 1],
+            self.frame[offset + 2],
+            self.frame[offset + 3],
+        ]);
+        Some(word & 0x00ff_ffff)
     }
 }
 
@@ -123,13 +286,14 @@ impl Timer {
 /// Device rules:
 /// - Console: 8-bit access at `CONSOLE_ADDR`.
 /// - Halt and present: 32-bit access at their address.
-/// - Display width and height: 32-bit read at their address.
+/// - Display width, height and mode: 32-bit access at their address.
+/// - Display ramp: 16 32-bit entries at their addresses.
 /// - Timer registers: 32-bit access at their address. `mtime` is read-only.
 /// - Framebuffer and RAM: 8, 16 or 32-bit access at any alignment.
 /// - Any other access to a device register, or any access to an unmapped
 ///   address, is an error.
 pub struct Bus {
-    ram: Vec<u8>,
+    ram: Ram,
     console: Box<dyn Console>,
     halted: Option<u8>,
     display: Display,
@@ -158,7 +322,7 @@ impl Bus {
         height: usize,
     ) -> Self {
         Self {
-            ram: vec![0; ram_size],
+            ram: Ram::new(ram_size),
             console,
             halted: None,
             display: Display::new(width, height),
@@ -167,12 +331,8 @@ impl Bus {
         }
     }
 
-    pub fn ram(&self) -> &[u8] {
-        &self.ram
-    }
-
-    pub fn ram_mut(&mut self) -> &mut [u8] {
-        &mut self.ram
+    pub fn ram_size(&self) -> usize {
+        self.ram.len()
     }
 
     pub fn display(&self) -> &Display {
@@ -202,25 +362,20 @@ impl Bus {
     /// Copy `data` into RAM at `addr`.
     pub fn load(&mut self, addr: u32, data: &[u8]) -> Result<(), BusError> {
         let offset = self.ram_offset(addr, data.len())?;
-        self.ram[offset..offset + data.len()].copy_from_slice(data);
+        self.ram.write(offset, data);
         Ok(())
     }
 
     /// Read a 32-bit word from RAM only. Page table walks use this.
     pub fn read_ram32(&self, addr: u32) -> Result<u32, BusError> {
         let offset = self.ram_offset(addr, 4)?;
-        Ok(u32::from_le_bytes([
-            self.ram[offset],
-            self.ram[offset + 1],
-            self.ram[offset + 2],
-            self.ram[offset + 3],
-        ]))
+        Ok(self.ram.read(offset, 4))
     }
 
     /// Write a 32-bit word to RAM only. Page table walks use this.
     pub fn write_ram32(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
         let offset = self.ram_offset(addr, 4)?;
-        self.ram[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        self.ram.write(offset, &value.to_le_bytes());
         Ok(())
     }
 
@@ -254,6 +409,17 @@ impl Bus {
         (TIMER_BASE..TIMER_REGS_END).contains(&addr)
     }
 
+    fn ramp_index(addr: u32) -> Option<usize> {
+        if !(DISPLAY_RAMP..DISPLAY_RAMP_END).contains(&addr) {
+            return None;
+        }
+        let offset = addr - DISPLAY_RAMP;
+        if offset % 4 != 0 {
+            return None;
+        }
+        Some((offset / 4) as usize)
+    }
+
     fn is_device(addr: u32) -> bool {
         addr == CONSOLE_ADDR
             || addr == HALT_ADDR
@@ -273,7 +439,7 @@ impl Bus {
                     return Ok(self.display.frame[offset]);
                 }
                 let offset = self.ram_offset(addr, 1)?;
-                Ok(self.ram[offset])
+                Ok(self.ram.read8(offset))
             }
         }
     }
@@ -289,10 +455,7 @@ impl Bus {
             ]));
         }
         let offset = self.ram_offset(addr, 2)?;
-        Ok(u16::from_le_bytes([
-            self.ram[offset],
-            self.ram[offset + 1],
-        ]))
+        Ok(self.ram.read(offset, 2) as u16)
     }
 
     pub fn read32(&self, addr: u32) -> Result<u32, BusError> {
@@ -301,7 +464,11 @@ impl Bus {
             HALT_ADDR | DISPLAY_PRESENT => Ok(0),
             DISPLAY_WIDTH => Ok(self.display.width),
             DISPLAY_HEIGHT => Ok(self.display.height),
-            _ if Self::in_display_regs(addr) => Err(BusError::BadAccess { addr }),
+            DISPLAY_MODE => Ok(self.display.mode.as_register()),
+            _ if Self::in_display_regs(addr) => match Self::ramp_index(addr) {
+                Some(index) => Ok(self.display.ramp[index]),
+                None => Err(BusError::BadAccess { addr }),
+            },
             TIMER_MTIME_LO => Ok(self.timer.mtime as u32),
             TIMER_MTIME_HI => Ok((self.timer.mtime >> 32) as u32),
             TIMER_MTIMECMP_LO => Ok(self.timer.mtimecmp as u32),
@@ -317,12 +484,7 @@ impl Bus {
                     ]));
                 }
                 let offset = self.ram_offset(addr, 4)?;
-                Ok(u32::from_le_bytes([
-                    self.ram[offset],
-                    self.ram[offset + 1],
-                    self.ram[offset + 2],
-                    self.ram[offset + 3],
-                ]))
+                Ok(self.ram.read(offset, 4))
             }
         }
     }
@@ -343,7 +505,7 @@ impl Bus {
                     return Ok(());
                 }
                 let offset = self.ram_offset(addr, 1)?;
-                self.ram[offset] = value;
+                self.ram.write8(offset, value);
                 Ok(())
             }
         }
@@ -359,7 +521,7 @@ impl Bus {
             return Ok(());
         }
         let offset = self.ram_offset(addr, 2)?;
-        self.ram[offset..offset + 2].copy_from_slice(&bytes);
+        self.ram.write(offset, &bytes);
         Ok(())
     }
 
@@ -375,8 +537,21 @@ impl Bus {
                 self.frame_pending = true;
                 Ok(())
             }
+            DISPLAY_MODE => match DisplayMode::from_register(value) {
+                Some(mode) => {
+                    self.display.set_mode(mode);
+                    Ok(())
+                }
+                None => Err(BusError::BadAccess { addr }),
+            },
             DISPLAY_WIDTH | DISPLAY_HEIGHT => Err(BusError::BadAccess { addr }),
-            _ if Self::in_display_regs(addr) => Err(BusError::BadAccess { addr }),
+            _ if Self::in_display_regs(addr) => match Self::ramp_index(addr) {
+                Some(index) => {
+                    self.display.set_ramp(index, value);
+                    Ok(())
+                }
+                None => Err(BusError::BadAccess { addr }),
+            },
             TIMER_MTIME_LO | TIMER_MTIME_HI => Err(BusError::BadAccess { addr }),
             TIMER_MTIMECMP_LO => {
                 self.timer.mtimecmp =
@@ -396,7 +571,7 @@ impl Bus {
                     return Ok(());
                 }
                 let offset = self.ram_offset(addr, 4)?;
-                self.ram[offset..offset + 4].copy_from_slice(&bytes);
+                self.ram.write(offset, &bytes);
                 Ok(())
             }
         }

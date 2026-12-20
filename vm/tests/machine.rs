@@ -2,9 +2,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use sver_vm::{
-    BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_PRESENT, DISPLAY_WIDTH,
-    FRAMEBUFFER_BASE, HALT_ADDR, LoadError, Machine, Privilege, RAM_BASE, RunResult,
-    TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, cause,
+    BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
+    DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
+    HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RunResult, TIMER_MTIMECMP_HI,
+    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, cause,
 };
 
 struct SharedConsole(Rc<RefCell<Vec<u8>>>);
@@ -295,13 +296,14 @@ fn display_reports_its_size() {
     let machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 17, 5);
     assert_eq!(machine.bus.read32(DISPLAY_WIDTH).unwrap(), 17);
     assert_eq!(machine.bus.read32(DISPLAY_HEIGHT).unwrap(), 5);
-    // Stride is (17 + 7) / 8 = 3 bytes.
-    assert_eq!(machine.bus.display().stride(), 3);
-    assert_eq!(machine.bus.display().frame().len(), 3 * 5);
+    // Gray mode is the default. Stride is (17 + 1) / 2 = 9 bytes.
+    assert_eq!(machine.bus.display().mode(), DisplayMode::Gray);
+    assert_eq!(machine.bus.display().stride(), 9);
+    assert_eq!(machine.bus.display().frame().len(), 9 * 5);
 }
 
 #[test]
-fn framebuffer_is_readable_and_writable() {
+fn gray_framebuffer_is_readable_and_writable() {
     let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 32, 4);
     machine.bus.write8(FRAMEBUFFER_BASE, 0b1010_0101).unwrap();
     assert_eq!(machine.bus.read8(FRAMEBUFFER_BASE).unwrap(), 0b1010_0101);
@@ -315,16 +317,136 @@ fn framebuffer_is_readable_and_writable() {
     assert_eq!(machine.bus.read16(FRAMEBUFFER_BASE + 9).unwrap(), 0x1234);
 
     let display = machine.bus.display();
-    assert!(display.pixel(0, 0));
-    assert!(!display.pixel(1, 0));
-    assert!(display.pixel(2, 0));
-    assert!(!display.pixel(8, 0));
+    // Low nibble is the even pixel, high nibble is the odd pixel.
+    assert_eq!(display.gray_pixel(0, 0), Some(5));
+    assert_eq!(display.gray_pixel(1, 0), Some(10));
+    assert_eq!(display.gray_pixel(2, 0), Some(0));
+    assert_eq!(display.gray_pixel(8, 0), Some(15));
+    assert_eq!(display.gray_pixel(9, 0), Some(14));
+    // Bytes 9 and 10 hold 0x34 and 0x12.
+    assert_eq!(display.gray_pixel(18, 0), Some(4));
+    assert_eq!(display.gray_pixel(19, 0), Some(3));
+    assert_eq!(display.gray_pixel(20, 0), Some(2));
+    assert_eq!(display.gray_pixel(21, 0), Some(1));
+    assert_eq!(display.gray_pixel(32, 0), None);
+    // Color-only pixels are not visible in gray mode.
+    assert_eq!(display.color_pixel(0, 0), None);
 
-    // 32 pixels wide is 4 bytes per row, so 4 rows end after 16 bytes.
-    let end = FRAMEBUFFER_BASE + 16;
+    // 32 pixels wide is 16 bytes per row, so 4 rows end after 64 bytes.
+    let end = FRAMEBUFFER_BASE + 64;
     assert!(machine.bus.read8(end).is_err());
     assert!(machine.bus.write8(end, 0).is_err());
     assert!(machine.bus.read32(end - 2).is_err());
+}
+
+#[test]
+fn screen_mode_and_ramp_registers() {
+    let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 16, 4);
+    // The default ramp runs black to white.
+    assert_eq!(machine.bus.display().ramp()[0], 0x000000);
+    assert_eq!(machine.bus.display().ramp()[7], 0x0077_7777);
+    assert_eq!(machine.bus.display().ramp()[15], 0xffffff);
+    assert_eq!(machine.bus.read32(DISPLAY_MODE).unwrap(), DISPLAY_MODE_GRAY);
+    assert_eq!(machine.bus.read32(DISPLAY_RAMP).unwrap(), 0x000000);
+    assert_eq!(machine.bus.read32(DISPLAY_RAMP + 15 * 4).unwrap(), 0xffffff);
+
+    // Ramp entries are writable; the top 8 bits are ignored.
+    machine
+        .bus
+        .write32(DISPLAY_RAMP + 3 * 4, 0xff12_3456)
+        .unwrap();
+    assert_eq!(
+        machine.bus.read32(DISPLAY_RAMP + 3 * 4).unwrap(),
+        0x0012_3456
+    );
+    machine.bus.write8(FRAMEBUFFER_BASE, 0x13).unwrap();
+    assert_eq!(machine.bus.display().gray_pixel(0, 0), Some(3));
+    assert_eq!(machine.bus.display().color_for_gray(3), 0x0012_3456);
+
+    // Switch to color mode: the framebuffer is cleared and resized.
+    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    assert_eq!(
+        machine.bus.read32(DISPLAY_MODE).unwrap(),
+        DISPLAY_MODE_COLOR
+    );
+    let display = machine.bus.display();
+    assert_eq!(display.mode(), DisplayMode::Color);
+    assert_eq!(display.stride(), 16 * 4);
+    assert_eq!(display.frame().len(), 16 * 4 * 4);
+    assert!(display.frame().iter().all(|&byte| byte == 0));
+    assert_eq!(display.gray_pixel(0, 0), None);
+
+    machine.bus.write8(FRAMEBUFFER_BASE, 0xaa).unwrap();
+    machine
+        .bus
+        .write32(FRAMEBUFFER_BASE + 3 * 4, 0x0011_2233)
+        .unwrap();
+    assert_eq!(machine.bus.read8(FRAMEBUFFER_BASE).unwrap(), 0xaa);
+    let display = machine.bus.display();
+    assert_eq!(display.color_pixel(0, 0), Some(0x0000_00aa));
+    assert_eq!(display.color_pixel(3, 0), Some(0x0011_2233));
+    assert_eq!(display.color_pixel(4, 0), Some(0));
+    assert_eq!(display.color_pixel(16, 0), None);
+    let end = FRAMEBUFFER_BASE + 16 * 4 * 4;
+    assert!(machine.bus.write32(end, 0).is_err());
+    assert!(machine.bus.write32(end - 4, 0).is_ok());
+
+    // Unknown mode values are rejected and leave the mode unchanged.
+    assert_eq!(
+        machine.bus.write32(DISPLAY_MODE, 2),
+        Err(BusError::BadAccess { addr: DISPLAY_MODE })
+    );
+    assert_eq!(
+        machine.bus.read32(DISPLAY_MODE).unwrap(),
+        DISPLAY_MODE_COLOR
+    );
+
+    // Mode and ramp registers need 32-bit accesses at aligned addresses.
+    assert_eq!(
+        machine.bus.read8(DISPLAY_MODE),
+        Err(BusError::BadAccess { addr: DISPLAY_MODE })
+    );
+    assert_eq!(
+        machine.bus.write16(DISPLAY_RAMP, 1),
+        Err(BusError::BadAccess { addr: DISPLAY_RAMP })
+    );
+    assert_eq!(
+        machine.bus.read32(DISPLAY_RAMP + 1),
+        Err(BusError::BadAccess { addr: DISPLAY_RAMP + 1 })
+    );
+
+    // Switch back to gray: the buffer clears and the ramp is kept.
+    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_GRAY).unwrap();
+    let display = machine.bus.display();
+    assert_eq!(display.mode(), DisplayMode::Gray);
+    assert_eq!(display.stride(), 8);
+    assert!(display.frame().iter().all(|&byte| byte == 0));
+    assert_eq!(
+        machine.bus.read32(DISPLAY_RAMP + 3 * 4).unwrap(),
+        0x0012_3456
+    );
+}
+
+#[test]
+fn ram_is_sparse_and_supports_the_full_range() {
+    let mut machine = Machine::new(MAX_RAM_SIZE);
+    assert_eq!(machine.bus.ram_size(), MAX_RAM_SIZE);
+    // Unwritten RAM reads as zero.
+    assert_eq!(machine.bus.read32(RAM_BASE).unwrap(), 0);
+    let last = RAM_BASE + (MAX_RAM_SIZE as u32 - 4);
+    machine.bus.write32(last, 0x1234_5678).unwrap();
+    assert_eq!(machine.bus.read32(last).unwrap(), 0x1234_5678);
+    // A read or write that runs past RAM is unmapped.
+    assert!(machine.bus.read32(u32::MAX - 1).is_err());
+    assert!(machine.bus.write16(u32::MAX, 0).is_err());
+    // Accesses can cross a RAM page boundary.
+    let edge = RAM_BASE + 4094;
+    machine.bus.write32(edge, 0xaabb_ccdd).unwrap();
+    assert_eq!(machine.bus.read32(edge).unwrap(), 0xaabb_ccdd);
+    assert_eq!(machine.bus.read8(RAM_BASE + 4094).unwrap(), 0xdd);
+    assert_eq!(machine.bus.read8(RAM_BASE + 4095).unwrap(), 0xcc);
+    assert_eq!(machine.bus.read8(RAM_BASE + 4096).unwrap(), 0xbb);
+    assert_eq!(machine.bus.read8(RAM_BASE + 4097).unwrap(), 0xaa);
 }
 
 #[test]
@@ -427,9 +549,10 @@ fn cpu_can_draw_a_byte_and_present() {
     let display = machine.bus.display();
     assert_eq!(display.presents(), 1);
     assert_eq!(display.frame()[0], 0xff);
-    assert!(display.pixel(0, 0));
-    assert!(display.pixel(7, 0));
-    assert!(!display.pixel(8, 0));
+    assert_eq!(display.gray_pixel(0, 0), Some(15));
+    assert_eq!(display.gray_pixel(1, 0), Some(15));
+    assert_eq!(display.gray_pixel(2, 0), Some(0));
+    assert_eq!(display.gray_pixel(8, 0), Some(0));
 }
 
 // ---------------------------------------------------------------------------
@@ -564,8 +687,8 @@ const L0_PA: u32 = RAM_BASE + 0x5000;
 const USER_CODE_PA: u32 = RAM_BASE + 0x6000;
 const USER_DATA_PA: u32 = RAM_BASE + 0x7000;
 const SCRATCH: u32 = RAM_BASE + 0x300;
-const USER_CODE_VA: u32 = 0x0040_0000;
-const USER_DATA_VA: u32 = 0x0040_1000;
+const USER_CODE_VA: u32 = 0x4000_0000;
+const USER_DATA_VA: u32 = 0x4000_1000;
 
 const PTE_V: u32 = 0x01;
 const PTE_R: u32 = 0x02;
@@ -613,11 +736,11 @@ fn new_paged_machine() -> Machine {
     machine
 }
 
-/// Map the user region (root entry 1 -> L0 table) with the given leaf flags.
+/// Map the user region (root entry 256 -> L0 table) with the given leaf flags.
 fn map_user_region(machine: &mut Machine, code_flags: u32, data_flags: u32) {
     machine
         .bus
-        .write32(ROOT_PA + 1 * 4, pte(L0_PA, PTE_V))
+        .write32(ROOT_PA + 256 * 4, pte(L0_PA, PTE_V))
         .unwrap();
     machine
         .bus
@@ -827,7 +950,7 @@ fn invalid_page_tables_fault() {
 
     // Present bit clear.
     let mut machine = make(&|m: &mut Machine| {
-        m.bus.write32(ROOT_PA + 4, pte(L0_PA, PTE_V)).unwrap();
+        m.bus.write32(ROOT_PA + 256 * 4, pte(L0_PA, PTE_V)).unwrap();
         m.bus.write32(L0_PA + 4, pte(USER_DATA_PA, 0)).unwrap();
     });
     assert_eq!(
@@ -841,7 +964,7 @@ fn invalid_page_tables_fault() {
 
     // W without R is a reserved encoding.
     let mut machine = make(&|m: &mut Machine| {
-        m.bus.write32(ROOT_PA + 4, pte(L0_PA, PTE_V)).unwrap();
+        m.bus.write32(ROOT_PA + 256 * 4, pte(L0_PA, PTE_V)).unwrap();
         m.bus
             .write32(L0_PA + 4, pte(USER_DATA_PA, PTE_V | PTE_W))
             .unwrap();
@@ -859,7 +982,7 @@ fn invalid_page_tables_fault() {
     let mut machine = make(&|m: &mut Machine| {
         m.bus
             .write32(
-                ROOT_PA + 4,
+                ROOT_PA + 256 * 4,
                 pte(USER_DATA_PA, PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D),
             )
             .unwrap();
@@ -875,7 +998,7 @@ fn invalid_page_tables_fault() {
 
     // A valid mapping lets the load through.
     let mut machine = make(&|m: &mut Machine| {
-        m.bus.write32(ROOT_PA + 4, pte(L0_PA, PTE_V)).unwrap();
+        m.bus.write32(ROOT_PA + 256 * 4, pte(L0_PA, PTE_V)).unwrap();
         m.bus
             .write32(
                 L0_PA + 4,
@@ -926,7 +1049,7 @@ fn misaligned_access_across_a_page_faults() {
     let mut machine = new_paged_machine();
     machine
         .bus
-        .write32(ROOT_PA + 4, pte(L0_PA, PTE_V))
+        .write32(ROOT_PA + 256 * 4, pte(L0_PA, PTE_V))
         .unwrap();
     machine
         .bus
@@ -940,7 +1063,7 @@ fn misaligned_access_across_a_page_faults() {
         u_type(0x8008_0000, 3, LUI),
         i_type(4, 3, 0, 3, ADDI),
         csrrw(0, CSR_SATP, 3),
-        u_type(0x0040_1000, 4, LUI), // x4 = start of page 1
+        u_type(0x4000_1000, 4, LUI), // x4 = start of page 1
         i_type(-1, 4, 0, 4, ADDI),    // x4 = last byte of page 0
         i_type(0, 4, 5, 5, LOAD),     // lhu x5, 0(x4): crosses the page
     ];
@@ -951,7 +1074,7 @@ fn misaligned_access_across_a_page_faults() {
         Trap {
             scause: cause::LOAD_ADDRESS_MISALIGNED,
             pc: RAM_BASE + 5 * 4,
-            tval: 0x0040_0fff
+            tval: 0x4000_0fff
         }
     );
 }

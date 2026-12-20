@@ -6,10 +6,10 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (36 passed, 1 ignored).
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (42 passed, 1 ignored).
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
-- Design decisions updated: 16-level gray display (4-bit) with a 16-entry ramp, optional 32-bit color, host draw engine with draw lists and clip lists, fixed 1 GB / 1 GB / 2 GB memory map.
-- Code still uses the old 1-bit framebuffer and eager 16 MB RAM, and has no draw engine. No kernel, processes, syscalls, window server, file system, input devices, Unifont, sound or Lua yet.
+- The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
+- No draw engine, kernel, processes, syscalls, window server, file system, input devices, Unifont, sound or Lua yet.
 
 ## Milestones
 
@@ -24,9 +24,9 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 2. Display, draw engine, Unifont, keyboard and mouse - in progress
 
-- [ ] Align code with the new memory map: region constants, 2 GB RAM maximum, on-demand RAM allocation, `--ram` with a `G` suffix.
-- [~] Framebuffer display with arbitrary size. Current code is 1-bit; change to 4-bit gray (default) and 32-bit color.
-- [ ] 16-entry color ramp (default black to white).
+- [x] Align code with the new memory map: region constants, 2 GB RAM maximum, on-demand RAM allocation, `--ram` with a `G` suffix.
+- [x] Framebuffer display with arbitrary size, 4-bit gray default mode and 32-bit color mode.
+- [x] 16-entry color ramp (default black to white).
 - [ ] Draw engine in the VM: draw lists, clip lists, synchronous run, capped length.
 - [ ] Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit.
 - [ ] GNU Unifont 8x16 text drawing through the draw engine text op.
@@ -84,4 +84,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Align the code with the new decisions: memory map, 4-bit gray framebuffer and on-demand RAM. Then build the draw engine and its text op, then input, integer scale and the DPI-aware runner. Then start milestone 3 (kernel).
+Build the draw engine and its text op, then input, integer scale and the DPI-aware runner. Then start milestone 3 (kernel).

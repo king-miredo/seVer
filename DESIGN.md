@@ -144,11 +144,11 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Machine contract (current)
 
-- **RAM**: physical base `0x8000_0000`. Default 16 MB. Target 1 GB. Hard maximum 2 GB (the 32-bit address limit). 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there. The runner allocates host memory on demand, so a large `--ram` does not commit host memory up front.
+- **RAM**: physical base `0x8000_0000`. Default 16 MB. Target 1 GB. Hard maximum 2 GB (the 32-bit address limit). 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there. Host RAM is allocated in 4 KiB pages on first write, so a large `--ram` does not commit host memory up front. Unwritten RAM reads as zero.
 - **Console**: `0x1000_0000`. An 8-bit store writes one byte to stdout. An 8-bit load returns 0.
 - **Halt**: `0x1000_0004`. A 32-bit store stops the machine. The low byte is the exit code. A load returns 0.
-- **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write). 32-bit accesses only. A present store makes a frame ready for the runner.
-- **Framebuffer**: `0x2000_0000`. The format follows the active screen mode. Gray mode: 4 bits per pixel, two pixels per byte, row-major. Color mode: 32 bits per pixel, one word per pixel, 8 bits each for red, green and blue, row-major. 8, 16 and 32-bit loads and stores, any alignment. Only the window server may access the screen surface; apps use the draw engine.
+- **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write), `0x1000_010C` mode (read/write: 0 = gray, 1 = color; the machine starts in gray mode). A present store makes a frame ready for the runner. A mode change clears and resizes the framebuffer. The color ramp is 16 read/write 32-bit entries at `0x1000_0110`–`0x1000_014F`; each is `0x00RRGGBB` and the top 8 bits are ignored. Default entries run black to white: entry `i` is `i * 17` in all three channels. The ramp is kept across mode switches. All display registers need 32-bit accesses at their exact address.
+- **Framebuffer**: `0x2000_0000`. The format follows the active screen mode. Gray mode: 4 bits per pixel, two pixels per byte, low nibble first (even `x` in bits 0–3, odd `x` in bits 4–7), `stride = (width + 1) / 2`, row-major. Color mode: one 32-bit `0x00RRGGBB` word per pixel, `stride = width * 4`, row-major. 8, 16 and 32-bit loads and stores, any alignment. Only the window server may access the screen surface; apps use the draw engine.
 - **Draw engine:** a device in the device window. The guest submits a draw list and the VM runs it. The register layout and the draw list format are not set yet.
 - **Bad accesses fault.** A device register accepts only its listed width at its exact address. Any other device access, or an access to an unmapped address, gives a load or store access fault.
 - **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. The VM starts with RAM zeroed.
@@ -220,4 +220,4 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.
 
-Draw engine details: the draw list binary format, clip list rules and limits, draw engine register layout, display mode and ramp registers, and pixel byte order.
+Draw engine details: the draw list binary format, clip list rules and limits, and the draw engine register layout.

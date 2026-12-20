@@ -1,6 +1,6 @@
 use std::fmt;
 
-use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE};
+use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, MAX_RAM_SIZE};
 
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 
@@ -26,6 +26,7 @@ pub enum Command {
 pub enum CliError {
     MissingValue(&'static str),
     BadRam(String),
+    RamOutOfRange(String),
     BadSteps(String),
     BadSize(String),
     SizeOutOfRange(String),
@@ -39,6 +40,9 @@ impl fmt::Display for CliError {
         match self {
             CliError::MissingValue(option) => write!(f, "{option} needs a value"),
             CliError::BadRam(value) => write!(f, "bad size: {value}"),
+            CliError::RamOutOfRange(value) => {
+                write!(f, "RAM size out of range (max 2G): {value}")
+            }
             CliError::BadSteps(value) => write!(f, "bad step count: {value}"),
             CliError::BadSize(value) => {
                 write!(f, "bad size: {value} (want WxH, for example 640x360)")
@@ -102,18 +106,24 @@ where
     }))
 }
 
-/// Parse a byte count with an optional K or M suffix.
+/// Parse a byte count with an optional K, M or G suffix.
 fn parse_byte_size(text: &str) -> Result<usize, CliError> {
     let (digits, mult) = match text.as_bytes().last() {
         Some(b'k') | Some(b'K') => (&text[..text.len() - 1], 1024),
         Some(b'm') | Some(b'M') => (&text[..text.len() - 1], 1024 * 1024),
+        Some(b'g') | Some(b'G') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
         _ => (text, 1),
     };
     let n: usize = digits
         .parse()
         .map_err(|_| CliError::BadRam(text.to_string()))?;
-    n.checked_mul(mult)
-        .ok_or_else(|| CliError::BadRam(text.to_string()))
+    let size = n
+        .checked_mul(mult)
+        .ok_or_else(|| CliError::RamOutOfRange(text.to_string()))?;
+    if size > MAX_RAM_SIZE {
+        return Err(CliError::RamOutOfRange(text.to_string()));
+    }
+    Ok(size)
 }
 
 /// Parse a framebuffer size such as `640x360`.
@@ -184,6 +194,21 @@ mod tests {
         assert_eq!(parse_byte_size("1K").unwrap(), 1024);
         assert_eq!(parse_byte_size("3m").unwrap(), 3 * 1024 * 1024);
         assert_eq!(parse_byte_size("4M").unwrap(), 4 * 1024 * 1024);
+        assert_eq!(parse_byte_size("1g").unwrap(), 1024 * 1024 * 1024);
+        assert_eq!(parse_byte_size("2G").unwrap(), MAX_RAM_SIZE);
+        assert_eq!(
+            parse_byte_size("3G"),
+            Err(CliError::RamOutOfRange("3G".to_string()))
+        );
+        // A size just below the limit is accepted.
+        assert_eq!(
+            parse_byte_size("2048M").unwrap(),
+            2 * 1024 * 1024 * 1024
+        );
+        assert_eq!(
+            parse_byte_size("2049M"),
+            Err(CliError::RamOutOfRange("2049M".to_string()))
+        );
     }
 
     #[test]
@@ -209,7 +234,17 @@ mod tests {
         );
         assert_eq!(
             parse(args(&["--ram", "1G", "a.bin"])),
-            Err(CliError::BadRam("1G".to_string()))
+            Ok(Command::Run(Config {
+                path: "a.bin".to_string(),
+                ram_size: 1024 * 1024 * 1024,
+                max_steps: u64::MAX,
+                width: DEFAULT_DISPLAY_WIDTH,
+                height: DEFAULT_DISPLAY_HEIGHT,
+            }))
+        );
+        assert_eq!(
+            parse(args(&["--ram", "3G", "a.bin"])),
+            Err(CliError::RamOutOfRange("3G".to_string()))
         );
         assert_eq!(
             parse(args(&["--max-steps", "many", "a.bin"])),

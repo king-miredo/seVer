@@ -27,9 +27,10 @@ mode (kernel) and user mode (apps), plus Sv32 paging with a per-process page
 table. Details are in `DESIGN.md` under "Memory protection and multitasking".
 The simple sample programs run in supervisor mode with paging off (bare mode).
 
-Implementation status: the current VM still uses the old 1-bit framebuffer and
-eager 16 MB RAM, and has no draw engine yet. Where the text below states the
-design and the code still differs, it says so.
+Implementation status: the VM has the fixed memory map constants, sparse RAM
+allocated in 4 KiB pages on demand, and a framebuffer with 4-bit gray default
+mode and 32-bit color mode. There is no draw engine yet; sample programs draw
+pixels directly into the framebuffer.
 
 Design memory map:
 
@@ -47,6 +48,8 @@ Device map:
 | `0x1000_0100` | Display width in pixels | 32-bit load |
 | `0x1000_0104` | Display height in pixels | 32-bit load |
 | `0x1000_0108` | Present | 32-bit store asks the runner to show a frame; load returns 0 |
+| `0x1000_010C` | Display mode | 32-bit load/store: 0 = gray (default), 1 = color; a change clears and resizes the framebuffer |
+| `0x1000_0110`–`0x1000_014F` | Display color ramp | 16 entries of 32-bit `0x00RRGGBB`, read/write; maps gray 0–15 to screen color |
 | `0x1000_0200` | Timer `mtime` low | 32-bit load |
 | `0x1000_0204` | Timer `mtime` high | 32-bit load |
 | `0x1000_0208` | Timer `mtimecmp` low | 32-bit load/store |
@@ -65,11 +68,10 @@ Device rules:
   load or store access fault in the program.
 - Traps go to the handler at `stvec`. When `stvec` has no base address (0), the
   trap is unhandled and stops the VM with an error.
-- Design: the framebuffer follows the active screen mode. Gray mode is 4 bits
-  per pixel (two pixels per byte); color mode is 32 bits per pixel (8 bits each
-  for red, green and blue). The current code still uses the old 1-bit format:
-  pixel `(x, y)` is bit `x % 8` of the byte at `y * stride + x / 8`, where
-  `stride = (width + 7) / 8`. 1 is white and 0 is black.
+- The framebuffer follows the active screen mode. Gray mode is 4 bits per
+  pixel: two pixels per byte, low nibble first (even `x` in bits 0–3, odd `x`
+  in bits 4–7), with `stride = (width + 1) / 2`. Color mode is one 32-bit
+  `0x00RRGGBB` word per pixel, with `stride = width * 4`. Rows are in order.
 - The framebuffer size is `stride * height` bytes, with the stride of the active
   format. The window size is the framebuffer size.
 
@@ -83,7 +85,7 @@ stops the runner with exit code 0. The window is limited to 60 frames per second
 sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>
 ```
 
-- `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The design maximum is 2 GB, allocated on demand. The current code accepts only `K` and `M` and allocates all RAM up front.
+- `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
 - `--max-steps` stops the VM after the given number of instructions.
 - `--size` sets the framebuffer and window size in pixels (default `640x360`,
   each side from 1 to 8192).
@@ -108,8 +110,9 @@ pub extern "C" fn sver_main() -> ! {
 }
 ```
 
-`sver-abi` also has a small framebuffer helper for the current 1-bit demo:
-`display::Frame::new()`, `clear()`, `set_pixel(x, y, white)` and `present()`.
+`sver-abi` also has a small framebuffer helper: `display::Frame::new()`,
+`mode()`, `clear()`, `set_gray(x, y, level)`, `set_color(x, y, rgb)` and
+`present()`. `Frame::new()` reads the display size and the active mode.
 
 ### C
 
@@ -119,7 +122,7 @@ no kernel support. `programs/c/` holds a small C runtime:
 - `crt0.S` sets the stack, clears `.bss`, calls `main` and halts with the return
   value of `main` as the exit code.
 - `include/sver.h` has the device addresses and small helpers (`sver_puts`,
-  `sver_halt`, `sver_set_pixel`, `sver_present`).
+  `sver_halt`, `sver_set_gray`, `sver_set_color`, `sver_present`).
 - `support.c` has `sver_halt`, `memset`, `memcpy` and `memmove`.
 
 A C program reuses `programs/link.ld` and links directly to a flat binary. On

@@ -68,7 +68,7 @@ impl Machine {
 
     /// Load a flat binary image at `RAM_BASE`.
     pub fn load_flat(&mut self, image: &[u8]) -> Result<(), LoadError> {
-        let ram = self.bus.ram().len();
+        let ram = self.bus.ram_size();
         if image.len() > ram {
             return Err(LoadError::TooLarge {
                 size: image.len(),
