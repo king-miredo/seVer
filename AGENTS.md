@@ -131,5 +131,4 @@ env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>
 - **Draw list** - a list of draw ops with a target surface and a clip list, submitted in one syscall.
 - **Frame** - a surface that has been presented to the display.
 - **Safe zone** - the 632x320 region where critical UI must fit.
-- **Logical pixel** - one UI pixel. It equals `scale` x `scale` physical pixels.
 - **Proposed** - tentative design, not yet agreed. **Decided** - agreed and safe to build on.

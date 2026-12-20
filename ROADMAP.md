@@ -31,7 +31,6 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [ ] Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit.
 - [ ] GNU Unifont 8x16 text drawing through the draw engine text op.
 - [ ] Keyboard and mouse input devices and runner input.
-- [ ] Integer UI scale (1x, 2x, 3x) and DPI-aware runner.
 - [ ] Demo that draws text and responds to input.
 
 ### 3. Kernel: processes, syscalls, preemptive multitasking, window server - not started
@@ -84,4 +83,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Build the draw engine and its text op, then input, integer scale and the DPI-aware runner. Then start milestone 3 (kernel).
+Build the draw engine and its text op, then input. Then start milestone 3 (kernel).

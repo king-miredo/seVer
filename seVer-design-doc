@@ -48,9 +48,9 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Pi Zero is a real target, but hosted.** For now it runs in a desktop environment (Linux) like any other host. Direct framebuffer or DRM output is not a first concern.
 - **VM ISA: RISC-V RV32 (I + M + C)**, user and supervisor mode, Sv32 paging. No machine mode: the runner owns the machine, and seVer will not run other operating systems. Real toolchains exist (rustc, LLVM, GCC, Zig, TCC). A basic interpreter is a few hundred lines of Rust; a JIT can come later. RV32IM is implemented; C (compressed) is planned. No F or D: soft-float keeps the process state small; add F later only if float-heavy apps are too slow.
 - **Apps: Rust `no_std` SDK** as the main path. A built-in scripting language (Lua) comes later.
-- **Display: arbitrary resolution.** The framebuffer is the actual window or screen size in physical pixels. The UI uses an integer scale (1x, 2x, 3x). 640x360 is the minimum logical target, not a fixed canvas. The runner must be DPI-aware.
+- **Display: arbitrary resolution, 1:1 drawing.** The framebuffer is the actual window or screen size in physical pixels. One pixel is one pixel everywhere: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. The runner uses physical pixels.
 - **Display modes: 16-level gray (default) and 32-bit full color.** Gray is 4 bits per pixel, values 0–15. A 16-entry RGB ramp maps gray to screen color; default is black to white, and the user can change it. Apps trust only the order (0 dark, 15 bright). Color is 32 bits per pixel, 8 bits each for red, green and blue, and is optional and much heavier. 1-bit is not a mode.
-- **Draw engine: a basic GPU in the VM, run on the host.** Draw lists with a clip list and a capped length, run synchronously. Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit. Logical colors (ramp level or RGB). Apps never map a surface or the framebuffer; free-form pixels use an app bitmap plus image blit. One syscall per list; the kernel checks surface ownership. The window server composites with the same engine. Unifont lives in the machine. No hardware acceleration now.
+- **Draw engine: a basic GPU in the VM, run on the host.** Draw lists with a clip list and a capped length, run synchronously. Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit. Logical colors (ramp level or RGB). Apps never map a surface or the framebuffer; free-form pixels use an app bitmap plus image blit. One syscall per list; the kernel checks surface ownership. The window server composites with the same engine. Unifont lives in the machine. No hardware acceleration now. The draw list binary format and limits are decided; see `DESIGN.md`.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome must fit inside it. See "Display model and the safe zone".
 - **Chrome: 16px title row plus 16px task bar, always visible, inside the safe zone.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - **Windows: floating.** Drag by title bar, resize, close, click to focus. No tiling.
@@ -87,24 +87,21 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Display model and the safe zone (decided)
 
-- The framebuffer is the real size of the window or screen, in physical pixels. The runner is DPI-aware: it uses the monitor's physical size, not the OS-scaled logical size. If the OS is at 125% and the runner is not DPI-aware, the image is stretched by 125% and turns mushy.
-- The user picks an integer UI scale (1x, 2x, 3x). The logical viewport is framebuffer size divided by the scale. The OS tells apps the logical size and the scale.
-- The OS draws in logical pixels; at 3x one logical pixel is 3x3 physical pixels. No fractional stretch.
-- Examples on a 1920x1200 panel: 1x gives 1920x1200 (240x75 cells), 2x gives 960x600 (120x37 cells), 3x gives 640x400 (80x25 cells). On 1920x1080: 3x gives 640x360 (80x22.5 cells), 2x gives 960x540.
-- 640x360 is the minimum logical target (1080p at 3x, full screen). Bigger viewports just give more room.
+- The framebuffer is the real size of the window or screen, in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
+- Drawing is always 1:1. One surface pixel is one screen pixel. There is no UI scale.
+- 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
 - **Host decorations shrink the viewport.** A maximized window is not a full screen. The host has its own task bar, title bar and borders.
-  - Example: 1920x1080 screen, 100% OS scale, UI scale 3. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area is about 1920x1000. Logical viewport: 640 x 333.
-  - 640x333 is below 640x360, but still holds 20 Unifont rows (640x320). That is the case to design for.
-- **Safe zone: 632x320 (79x20 cells) inside the 640x360 nominal canvas.** It leaves 4px on each side and 20px top and bottom of the nominal size. It fits the 640x333 viewport with about 13px to spare.
+  - Example: a 1080p screen at 100% host scale. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area is about 1920x1000.
+- **Safe zone: 632x320 (79x20 cells) inside the 640x360 nominal canvas.** It leaves 4px on each side and 20px top and bottom of the nominal size. It fits a 640x333 viewport with about 13px to spare.
   - The desktop and its chrome (a 16px task bar and a 16px title row) live inside this safe zone. The task bar is always visible.
-  - The smallest guaranteed app content is about 632x288 (79x18 cells). On full-screen 1080p at 3x, the same app gets about 80x20 cells.
+  - The smallest guaranteed app content is about 632x288 (79x18 cells). Larger viewports give apps more room.
   - Design rule: keep critical UI inside the safe zone. Do not pin anything to the outer 4px sides or the outer 20px top and bottom.
   - If you prefer to think of it as cropping a 640x360 image at the edges, the safe part is the same rectangle.
 
 ## Window and event model
 
 - A window server owns the screen. Apps talk to it by syscalls: create window, submit draw lists, present, get events (key, mouse, resize, close), set title.
-- Each app draws into its own surface through the draw engine. The surface uses the active screen mode format. The server composites surfaces into the screen with a clip list, using the same engine.
+- Each app draws into its own surface through the draw engine. The surface uses the active screen mode format. The server composites surfaces into the screen at 1:1 with a clip list, using the same engine.
 - Each app has one event loop. A blocking "next event" call yields the CPU when no events are ready. Timers also deliver events.
 - Global shortcuts (e.g. cycle windows) are handled by the server. All other keys go to the focused window.
 - The mouse cursor is a small sprite drawn by the server on top. No hover effects unless an app wants them.
@@ -180,19 +177,19 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ## Oldschool and modern
 
 - **Oldschool**: 16-level gray display by default (UI can stay pure black and white), Unifont, small, boots fast, runs on a Pi Zero, simple apps, scriptable with Lua.
-- **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
+- **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution.
 - The same layout must work in a 632x320 safe zone and simply gets more room on bigger viewports.
 
 ## Milestones
 
 1. Runner window + VM core + RAM + timer. A test program writes "hello" to a text console.
-2. Framebuffer + Unifont + keyboard/mouse. A demo that draws text and responds to input. DPI-aware runner, arbitrary framebuffer size, integer scale.
+2. Framebuffer + Unifont + keyboard/mouse. A demo that draws text and responds to input. Arbitrary framebuffer size.
 3. Kernel: processes, syscalls, preemptive multitasking, window server. Two floating windows at once.
 4. FS: folder backend, image backend + tools. Text editor and file manager as real apps.
 5. Rust SDK + CLI. Boot to shell and editor from an image. Task bar and window chrome inside the safe zone.
 6. Clipboard sync with the host + shared host folder.
 7. Sound (3 square voices + 1 noise). Networking is deferred: it comes after the first apps.
-8. Pi Zero in Raspberry Pi OS desktop. Test at 1x/2x/3x on 640x360, 1920x1080 and 1920x1200.
+8. Pi Zero in Raspberry Pi OS desktop. Test on 640x360, 1920x1080 and 1920x1200.
 9. Lua runtime + built-in REPL, with the same permission checks as native apps.
 10. Later: networking (host TCP) with an RSS/Atom feed reader as the first app, PCM audio, drag and drop, UDP/HTTP helpers, bare metal.
 

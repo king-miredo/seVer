@@ -12,7 +12,7 @@ How to read this file:
 ## Goals
 
 - **Oldschool**: 16-level gray display by default (black to white, with a user-chosen color ramp), GNU Unifont, small, fast boot, runs on a Pi Zero, simple apps, Lua scripting. The UI can stay pure black and white on gray values 0 and 15.
-- **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
+- **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution.
 - Small and fast is the name of the game.
 
 ## System pieces
@@ -38,7 +38,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Display
 
-- **Arbitrary resolution.** The framebuffer is the actual window or screen size in physical pixels. The UI uses an integer scale (1x, 2x, 3x). 640x360 is the minimum logical target, not a fixed canvas. The runner must be DPI-aware.
+- **Arbitrary resolution, 1:1 drawing.** The framebuffer is the actual window or screen size in physical pixels. One pixel is one pixel everywhere: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner uses physical pixels, so the host OS does not stretch the image.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome fit inside it.
 - **Chrome: 16px title row plus 16px task bar, always visible.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - The task bar lists open apps and the clock.
@@ -67,6 +67,37 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Graphics are draw-list driven.** There is no direct app path to the framebuffer. Games and other free-form drawing use an app bitmap plus an image blit.
 - **The window server uses the same engine** to composite app surfaces onto the screen with a clip list.
 - Surfaces use the format of the active screen mode.
+
+#### Draw list format (version 1)
+
+- **Buffer:** one block of 32-bit words, little-endian. It holds the header, clips, ops and data. Offsets are byte offsets from the start of the buffer and are 4-byte aligned. The engine reads nothing outside the buffer.
+- **Coordinates:** origin is the top-left corner of the surface. Coordinates are signed 32-bit pixel positions; widths and heights are unsigned 32-bit pixel counts.
+- **Limits:** buffer at most 4 MiB. Clip list at most 64 rectangles.
+- **Header (4 words):** magic (`SVDL`), version (1), target surface handle, clip count.
+- **Clip list:** `clip count` rectangles follow the header. Each has four words: `x` (signed), `y` (signed), `w` (unsigned), `h` (unsigned). A clip is the union of these rectangles, cut to the surface bounds. Clip count 0 means the whole surface.
+- **Ops:** each op starts with two words: `opcode` and `words` (total words in this op, including these two). Each known opcode must use its exact size. The engine rejects an unknown opcode.
+- **Colors:** a color word is `0x0000_0000` to `0x0000_000F` for ramp level 0 to 15, or `0x8000_0000 | 0x00RRGGBB` for a direct RGB color. In gray mode, an RGB color becomes the nearest ramp level by brightness. In color mode, a ramp level maps through the ramp.
+- **Data:** strings, masks and bitmaps sit in the same buffer, after the `END` op. Ops name them by byte offset.
+- **Validation:** the engine checks the whole list before it draws: structure, sizes, offsets, colors and bounds. A bad list draws nothing and returns an error.
+- **No scale:** all coordinates and sizes are surface pixels. `COPY` and `TEXT` have no scale field.
+
+| Op | Opcode | Fields after the 2-word op header |
+| --- | --- | --- |
+| `FILL` | 1 | x, y, w, h, color |
+| `COPY` | 2 | dst x, dst y, w, h, src surface handle, src x, src y |
+| `MASK_BLIT` | 3 | x, y, w, h, color, mask offset |
+| `TEXT` | 4 | x, y, color, string offset, string byte length |
+| `LINE` | 5 | x0, y0, x1, y1, color |
+| `IMAGE_BLIT` | 6 | x, y, w, h, data offset, source format |
+| `END` | 7 | none |
+
+- `FILL` fills a rectangle with one color.
+- `COPY` copies opaque pixels from one surface to another, or within one surface. An overlapping copy in the same surface gives the result of a full copy (no smear). Pixels outside the source surface are skipped.
+- `MASK_BLIT` uses a 1-bit mask. Each row is `(w + 7) / 8` bytes. Bit `x % 8` of byte `x / 8` is the bit for column x. A 1 paints the color; a 0 leaves the pixel unchanged.
+- `TEXT` draws UTF-8 text with the Unifont ROM: one 8x16 cell per code point. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph.
+- `LINE` draws a 1-pixel line with both endpoints included.
+- `IMAGE_BLIT` copies a bitmap from the buffer in the target surface mode. Source formats: 0 = 4-bit gray (same nibble order as the gray framebuffer), 1 = 32-bit `0x00RRGGBB`.
+- `END` ends the op list and has no fields. Data after it is reached only by offsets. A list without `END` is invalid.
 
 ### Windows and multitasking
 
@@ -166,18 +197,18 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Display model and safe zone
 
-- The framebuffer is the real window or screen size in physical pixels. The runner is DPI-aware: it uses physical pixels, not OS-scaled logical pixels. A 125% OS scale on a non-DPI-aware runner would blur the pixels.
-- The user picks an integer UI scale (1x, 2x, 3x). Logical viewport = framebuffer size / scale. The OS tells apps the logical size and the scale. No fractional stretch.
-- On a 1920x1200 panel: 1x gives 1920x1200 (240x75 cells), 2x gives 960x600 (120x37 cells), 3x gives 640x400 (80x25 cells). On 1920x1080: 2x gives 960x540, 3x gives 640x360.
-- Host decorations shrink the viewport. Example: 1080p, 100% OS scale, UI scale 3, maximized window. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area ~1920x1000, logical viewport 640x333.
-- The safe zone (632x320) sits inside the 640x360 nominal canvas with 4px sides and 20px top and bottom, and fits the 640x333 viewport with about 13px to spare.
+- The framebuffer is the real window or screen size in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
+- Drawing is always 1:1. One surface pixel is one screen pixel. There is no UI scale and no logical pixel.
+- 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
+- Host decorations shrink the viewport. Example: a maximized window on a 1080p screen. Host task bar ~40-48px, title bar ~32px, borders ~8px. The client area is about 1920x1000.
+- The safe zone (632x320) sits inside the 640x360 nominal canvas with 4px sides and 20px top and bottom. It also fits a 640x333 viewport with about 13px to spare.
 - Design rule: keep critical UI inside the safe zone. Do not pin anything to the outer 4px sides or outer 20px top and bottom.
-- Inside the safe zone: 16px task bar + 16px window title row. Smallest guaranteed app content: 632x288 (79x18 cells). Full-screen 1080p at 3x gives about 80x20 cells.
+- Inside the safe zone: 16px task bar + 16px window title row. Smallest guaranteed app content: 632x288 (79x18 cells).
 
 ## Window and event model
 
 - A window server owns the screen. Apps talk to it by syscalls: create window, submit draw lists, present, get events (key, mouse, resize, close), set title.
-- Each app draws into its own surface through the draw engine. The server composites surfaces into the screen with a clip list, using the same engine.
+- Each app draws into its own surface through the draw engine. The server composites surfaces into the screen at 1:1 with a clip list, using the same engine.
 - Each app has one event loop. A blocking "next event" call yields the CPU when no events are ready. Timers also deliver events.
 - Global shortcuts (e.g. cycle windows) are handled by the server. All other keys go to the focused window.
 - The mouse cursor is a small sprite drawn by the server on top. No hover effects unless an app wants them.
@@ -220,4 +251,4 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.
 
-Draw engine details: the draw list binary format, clip list rules and limits, and the draw engine register layout.
+Draw engine details: the draw engine register layout and how surfaces are created and owned.
