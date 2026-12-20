@@ -9,6 +9,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
+- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, handles traps and timer interrupts, and writes to the console. It builds to a flat binary at `0x8000_0000`.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -235,6 +236,13 @@ Build and run the draw-engine and input demo:
 ```sh
 cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
+```
+
+Build and run the kernel skeleton. It prints boot and timer messages, then exits:
+
+```sh
+cd kernel && cargo build --release && cd ..
+./target/release/sver kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move

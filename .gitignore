@@ -1,4 +1,5 @@
 /target
+kernel/target
 programs/*/target
 programs/c/*/*.bin
 programs/c/*/*.elf

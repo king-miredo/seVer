@@ -174,6 +174,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Interrupts:** supervisor software interrupt (cause 1, raised by writing `sip.SSIP`) and supervisor timer interrupt (cause 5). In user mode supervisor interrupts are always enabled; in supervisor mode they need `sstatus.SIE = 1`.
 - **Timer:** memory-mapped 64-bit `mtime` (read-only) and `mtimecmp` at `0x1000_0200`, as four 32-bit registers. `mtime` counts executed instructions, one per step, so tests are deterministic. The timer interrupt is pending while `mtime >= mtimecmp`. The kernel round-robins processes on the timer interrupt.
 - **Page table details:** the hardware sets A on any access and D on stores, so there are no A/D faults. Page table walks only read RAM. A physical address above 32 bits is an access fault.
+- **Kernel (skeleton):** `kernel/` is a `no_std` Rust crate with its own linker script. For now it is a flat binary at `0x8000_0000`, loaded by the same runner. `_start` sets the stack and clears `.bss`. `stvec` uses direct mode, and the trap entry saves all general-purpose registers before it calls Rust. The kernel enables supervisor timer interrupts and idles with `wfi`. Processes and the image format come later.
 
 ### Machine contract (current)
 

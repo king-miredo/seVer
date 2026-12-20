@@ -11,7 +11,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- No kernel, processes, syscalls, window server, file system, sound or Lua yet.
+- Kernel skeleton boots in supervisor mode, prints to the console and handles timer interrupts. No processes, syscalls, window server, file system, sound or Lua yet.
 
 ## Milestones
 
@@ -38,7 +38,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 ### 3. Kernel: processes, syscalls, preemptive multitasking, window server - not started
 
 - [x] VM support: S/U modes, Sv32, traps, timer interrupt.
-- [ ] Kernel in `no_std` Rust inside the VM. Starts in supervisor mode.
+- [x] Kernel in `no_std` Rust inside the VM. Starts in supervisor mode (skeleton: trap handler, timer interrupt, console).
 - [ ] Process switch: own page table per process, round-robin on the timer interrupt.
 - [ ] `ecall` syscall ABI.
 - [ ] Window server. Two floating windows at once.
@@ -85,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Start milestone 3: kernel in `no_std` Rust, then processes, syscalls and the window server.
+Processes: give each process its own Sv32 page table and switch processes on the timer interrupt.
