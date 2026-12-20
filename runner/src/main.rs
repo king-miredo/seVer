@@ -1,4 +1,5 @@
 mod cli;
+mod input;
 
 use std::env;
 use std::fs;
@@ -75,6 +76,7 @@ fn run(config: Config) -> Result<u8, String> {
                 if !win.is_open() {
                     return Ok(0);
                 }
+                input::feed(&mut machine, win);
             }
             RunResult::StepLimit { steps } => {
                 total_steps += steps;
@@ -83,6 +85,7 @@ fn run(config: Config) -> Result<u8, String> {
                     if !win.is_open() {
                         return Ok(0);
                     }
+                    input::feed(&mut machine, win);
                 }
             }
         }
