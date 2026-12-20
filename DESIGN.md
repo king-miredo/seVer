@@ -38,7 +38,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Display
 
-- **Arbitrary resolution, 1:1 drawing.** The framebuffer is the actual window or screen size in physical pixels. One pixel is one pixel everywhere: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner uses physical pixels, so the host OS does not stretch the image.
+- **Arbitrary resolution, no UI scale.** The framebuffer is the actual window or screen size in physical pixels. One framebuffer pixel is one screen pixel: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner uses physical pixels, so the host OS does not stretch the image. A draw list can still scale text and images by an integer factor.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome fit inside it.
 - **Chrome: 16px title row plus 16px task bar, always visible.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - The task bar lists open apps and the clock.
@@ -79,24 +79,24 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Colors:** a color word is `0x0000_0000` to `0x0000_000F` for ramp level 0 to 15, or `0x8000_0000 | 0x00RRGGBB` for a direct RGB color. In gray mode, an RGB color becomes the nearest ramp level by brightness. In color mode, a ramp level maps through the ramp.
 - **Data:** strings, masks and bitmaps sit in the same buffer, after the `END` op. Ops name them by byte offset.
 - **Validation:** the engine checks the whole list before it draws: structure, sizes, offsets, colors and bounds. A bad list draws nothing and returns an error.
-- **No scale:** all coordinates and sizes are surface pixels. `COPY` and `TEXT` have no scale field.
+- **Scale:** all coordinates and sizes are surface pixels. There is no UI scale. `TEXT` and `IMAGE_BLIT` each take an integer scale from 1 to 16. `COPY` stays 1:1.
 
 | Op | Opcode | Fields after the 2-word op header |
 | --- | --- | --- |
 | `FILL` | 1 | x, y, w, h, color |
 | `COPY` | 2 | dst x, dst y, w, h, src surface handle, src x, src y |
 | `MASK_BLIT` | 3 | x, y, w, h, color, mask offset |
-| `TEXT` | 4 | x, y, color, string offset, string byte length |
+| `TEXT` | 4 | x, y, color, string offset, string byte length, scale |
 | `LINE` | 5 | x0, y0, x1, y1, color |
-| `IMAGE_BLIT` | 6 | x, y, w, h, data offset, source format |
+| `IMAGE_BLIT` | 6 | x, y, w, h, data offset, source format, scale |
 | `END` | 7 | none |
 
 - `FILL` fills a rectangle with one color.
 - `COPY` copies opaque pixels from one surface to another, or within one surface. An overlapping copy in the same surface gives the result of a full copy (no smear). Pixels outside the source surface are skipped.
 - `MASK_BLIT` uses a 1-bit mask. Each row is `(w + 7) / 8` bytes. Bit `x % 8` of byte `x / 8` is the bit for column x. A 1 paints the color; a 0 leaves the pixel unchanged.
-- `TEXT` draws UTF-8 text with the Unifont ROM: one 8x16 cell per code point. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph.
+- `TEXT` draws UTF-8 text with the Unifont ROM: one 8x16 cell per code point. Scale N makes each glyph pixel N x N, so one cell is (8 x N) by (16 x N) pixels. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph.
 - `LINE` draws a 1-pixel line with both endpoints included.
-- `IMAGE_BLIT` copies a bitmap from the buffer in the target surface mode. Source formats: 0 = 4-bit gray (same nibble order as the gray framebuffer), 1 = 32-bit `0x00RRGGBB`.
+- `IMAGE_BLIT` copies a bitmap from the buffer in the target surface mode. `w` and `h` are the source bitmap size. Scale N makes each source pixel an N x N block, so the drawn size is (w x N) by (h x N) pixels. Source formats: 0 = 4-bit gray (same nibble order as the gray framebuffer), 1 = 32-bit `0x00RRGGBB`.
 - `END` ends the op list and has no fields. Data after it is reached only by offsets. A list without `END` is invalid.
 
 ### Windows and multitasking
@@ -198,7 +198,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ## Display model and safe zone
 
 - The framebuffer is the real window or screen size in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
-- Drawing is always 1:1. One surface pixel is one screen pixel. There is no UI scale and no logical pixel.
+- Surfaces map 1:1 to the screen. One surface pixel is one screen pixel. There is no UI scale and no logical pixel. A draw list can still scale text and images by an integer factor.
 - 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
 - Host decorations shrink the viewport. Example: a maximized window on a 1080p screen. Host task bar ~40-48px, title bar ~32px, borders ~8px. The client area is about 1920x1000.
 - The safe zone (632x320) sits inside the 640x360 nominal canvas with 4px sides and 20px top and bottom. It also fits a 640x333 viewport with about 13px to spare.
