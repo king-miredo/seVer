@@ -1,0 +1,559 @@
+//! Kernel window server for the two-window demo.
+//!
+//! The server owns up to `MAX_WINDOWS` windows, one engine surface per window.
+//! A window handle is the engine surface handle returned when the window is
+//! created. The server handles mouse focus, title-bar dragging and the close
+//! box, and composites the desktop, windows and task bar onto screen handle 0
+//! with the draw engine.
+
+use core::cell::UnsafeCell;
+
+use sver_abi::console;
+use sver_abi::display::Frame;
+use sver_abi::draw::{self, HEADER_WORDS, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
+use sver_abi::input::{mouse_button, mouse_state};
+use sver_abi::syscall::{
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, WINDOW_EVENT_CLOSE, WINDOW_EVENT_NONE,
+    WINDOW_TITLE_MAX,
+};
+use sver_abi::halt;
+
+const MAX_WINDOWS: usize = 8;
+const TITLE_MAX: usize = 31;
+const TITLE_BAR_H: u32 = 16;
+const BORDER: u32 = 1;
+const TASKBAR_H: u32 = 16;
+/// Maximum draw list length accepted through `DRAW_SUBMIT` for now.
+const STAGE_BYTES: usize = 4096;
+/// Screen compositor list buffer: 1024 words for the list and 4 KiB for data.
+const LIST_WORDS: usize = 2048;
+const DATA_BASE: usize = 1024 * 4;
+
+#[derive(Clone, Copy)]
+struct Window {
+    open: bool,
+    owner: usize,
+    handle: u32,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    client_w: u32,
+    client_h: u32,
+    title: [u8; TITLE_MAX],
+    title_len: usize,
+    z: u32,
+    close_event: bool,
+}
+
+impl Window {
+    const fn empty() -> Self {
+        Self {
+            open: false,
+            owner: 0,
+            handle: 0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            client_w: 0,
+            client_h: 0,
+            title: [0; TITLE_MAX],
+            title_len: 0,
+            z: 0,
+            close_event: false,
+        }
+    }
+}
+
+struct Server {
+    windows: [Window; MAX_WINDOWS],
+    next_z: u32,
+    focused: u32,
+    drag_handle: u32,
+    drag_dx: i32,
+    drag_dy: i32,
+    prev_left: bool,
+    screen_w: u32,
+    screen_h: u32,
+    created: u32,
+    presents: u32,
+    close_events: u32,
+}
+
+impl Server {
+    const fn new() -> Self {
+        Self {
+            windows: [Window::empty(); MAX_WINDOWS],
+            next_z: 0,
+            focused: 0,
+            drag_handle: 0,
+            drag_dx: 0,
+            drag_dy: 0,
+            prev_left: false,
+            screen_w: 0,
+            screen_h: 0,
+            created: 0,
+            presents: 0,
+            close_events: 0,
+        }
+    }
+}
+
+struct ServerCell(UnsafeCell<Server>);
+
+// SAFETY: the kernel has one core. The server is used before interrupts are
+// enabled and in syscall/timer handlers with supervisor interrupts disabled.
+unsafe impl Sync for ServerCell {}
+
+static SERVER: ServerCell = ServerCell(UnsafeCell::new(Server::new()));
+
+struct ScreenBuffer(UnsafeCell<[u32; LIST_WORDS]>);
+
+// SAFETY: only the single kernel core writes the compositor buffer, while
+// interrupts are disabled.
+unsafe impl Sync for ScreenBuffer {}
+
+static SCREEN_BUFFER: ScreenBuffer = ScreenBuffer(UnsafeCell::new([0; LIST_WORDS]));
+
+struct StageBuffer(UnsafeCell<[u8; STAGE_BYTES]>);
+
+// SAFETY: only the single kernel core uses the staging buffer, while
+// interrupts are disabled.
+unsafe impl Sync for StageBuffer {}
+
+static STAGE: StageBuffer = StageBuffer(UnsafeCell::new([0; STAGE_BYTES]));
+
+fn server() -> *mut Server {
+    SERVER.0.get()
+}
+
+/// Reset the server state and read the current display size.
+pub fn init() {
+    let frame = Frame::new();
+    let server = unsafe { &mut *server() };
+    *server = Server::new();
+    server.screen_w = frame.width() as u32;
+    server.screen_h = frame.height() as u32;
+}
+
+pub fn poll_input() {
+    let server = unsafe { &mut *server() };
+    poll_mouse(server);
+}
+
+fn poll_mouse(server: &mut Server) {
+    let (mouse_x, mouse_y, buttons) = mouse_state();
+    let mx = mouse_x as i32;
+    let my = mouse_y as i32;
+    let left = buttons & mouse_button::LEFT != 0;
+
+    if left && !server.prev_left {
+        if let Some(index) = top_window_at(server, mx, my) {
+            let window = server.windows[index];
+            let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
+            let in_close = mx >= close_x
+                && mx < close_x + TITLE_BAR_H as i32
+                && my >= window.y
+                && my < window.y + TITLE_BAR_H as i32;
+            if in_close {
+                focus_window(server, index);
+                server.windows[index].close_event = true;
+                server.close_events = server.close_events.wrapping_add(1);
+            } else if my < window.y + TITLE_BAR_H as i32 {
+                focus_window(server, index);
+                server.drag_handle = window.handle;
+                server.drag_dx = mx - window.x;
+                server.drag_dy = my - window.y;
+            } else {
+                focus_window(server, index);
+            }
+        } else {
+            server.focused = 0;
+        }
+    }
+
+    if left {
+        let handle = server.drag_handle;
+        if handle != 0 {
+            if let Some(index) = find_window(server, handle) {
+                let dx = server.drag_dx;
+                let dy = server.drag_dy;
+                let screen_w = server.screen_w as i32;
+                let screen_h = server.screen_h as i32;
+                let window = &mut server.windows[index];
+                let max_x = (screen_w - window.w as i32).max(0);
+                let max_y = (screen_h - TASKBAR_H as i32 - window.h as i32).max(0);
+                window.x = (mx - dx).clamp(0, max_x);
+                window.y = (my - dy).clamp(0, max_y);
+            } else {
+                server.drag_handle = 0;
+            }
+        }
+    } else {
+        server.drag_handle = 0;
+    }
+    server.prev_left = left;
+}
+
+fn focus_window(server: &mut Server, index: usize) {
+    let handle = server.windows[index].handle;
+    let z = server.next_z;
+    server.next_z = z.wrapping_add(1);
+    server.windows[index].z = z;
+    server.focused = handle;
+}
+
+fn top_window_at(server: &Server, x: i32, y: i32) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for index in 0..MAX_WINDOWS {
+        let window = &server.windows[index];
+        if !window.open {
+            continue;
+        }
+        let inside = x >= window.x
+            && x < window.x + window.w as i32
+            && y >= window.y
+            && y < window.y + window.h as i32;
+        if !inside {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some(other) => window.z >= server.windows[other].z,
+        };
+        if replace {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+fn find_window(server: &Server, handle: u32) -> Option<usize> {
+    (0..MAX_WINDOWS).find(|&index| {
+        let window = &server.windows[index];
+        window.open && window.handle == handle
+    })
+}
+
+fn lookup_owned(server: &Server, owner: usize, handle: u32) -> Option<usize> {
+    (0..MAX_WINDOWS).find(|&index| {
+        let window = &server.windows[index];
+        window.open && window.owner == owner && window.handle == handle
+    })
+}
+
+fn open_count(server: &Server) -> usize {
+    (0..MAX_WINDOWS)
+        .filter(|&index| server.windows[index].open)
+        .count()
+}
+
+/// Create a window and its private client surface. Returns the surface handle
+/// used as the window handle.
+pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, title_len: u32) -> u32 {
+    let width = packed_dims & 0xffff;
+    let height = (packed_dims >> 16) & 0xffff;
+    if width == 0 || height == 0 || title_len > WINDOW_TITLE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let mut title = [0u8; TITLE_MAX];
+    if !crate::copy_user_bytes(root_pa, title_ptr, title_len, title.as_mut_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+
+    poll_input();
+    let server = unsafe { &mut *server() };
+    let outer_w = width + 2 * BORDER;
+    let outer_h = height + TITLE_BAR_H + BORDER;
+    let usable_h = server.screen_h.saturating_sub(TASKBAR_H);
+    if outer_w > server.screen_w || outer_h > usable_h {
+        return ERR_BAD_COMMAND;
+    }
+    let slot = match (0..MAX_WINDOWS).find(|&index| !server.windows[index].open) {
+        Some(slot) => slot,
+        None => return ERR_BAD_COMMAND,
+    };
+    let handle = draw::create_surface(width, height);
+    if handle == NO_SURFACE {
+        return ERR_BAD_COMMAND;
+    }
+
+    let count = open_count(server);
+    let x = (40 + count as i32 * 190).min((server.screen_w as i32 - outer_w as i32).max(0));
+    let y = (40 + count as i32 * 64).min((usable_h as i32 - outer_h as i32).max(0));
+    let z = server.next_z;
+    server.next_z = z.wrapping_add(1);
+
+    let mut window = Window::empty();
+    window.open = true;
+    window.owner = owner;
+    window.handle = handle;
+    window.x = x;
+    window.y = y;
+    window.w = outer_w;
+    window.h = outer_h;
+    window.client_w = width;
+    window.client_h = height;
+    window.title = title;
+    window.title_len = title_len as usize;
+    window.z = z;
+    server.windows[slot] = window;
+    server.focused = handle;
+    server.created = server.created.wrapping_add(1);
+    handle
+}
+
+/// Set the title of a window owned by `owner`.
+pub fn set_title(owner: usize, root_pa: u32, handle: u32, title_ptr: u32, title_len: u32) -> u32 {
+    if title_len > WINDOW_TITLE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let mut title = [0u8; TITLE_MAX];
+    if !crate::copy_user_bytes(root_pa, title_ptr, title_len, title.as_mut_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let server = unsafe { &mut *server() };
+    let index = match lookup_owned(server, owner, handle) {
+        Some(index) => index,
+        None => return ERR_BAD_WINDOW,
+    };
+    server.windows[index].title = title;
+    server.windows[index].title_len = title_len as usize;
+    0
+}
+
+/// Composite and present the screen for a window owned by `owner`.
+pub fn present(owner: usize, handle: u32) -> u32 {
+    poll_input();
+    let server = unsafe { &mut *server() };
+    if lookup_owned(server, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    composite(server);
+    Frame::new().present();
+    server.presents = server.presents.wrapping_add(1);
+    0
+}
+
+/// Pop the next event for a window owned by `owner`.
+pub fn get_event(owner: usize, handle: u32) -> u32 {
+    let server = unsafe { &mut *server() };
+    let index = match lookup_owned(server, owner, handle) {
+        Some(index) => index,
+        None => return ERR_BAD_WINDOW,
+    };
+    let window = &mut server.windows[index];
+    if window.close_event {
+        window.close_event = false;
+        WINDOW_EVENT_CLOSE
+    } else {
+        WINDOW_EVENT_NONE
+    }
+}
+
+/// Copy a user draw list into the kernel staging buffer, check that its target
+/// surface belongs to `owner`, then run it on the draw engine.
+pub fn submit_draw(owner: usize, root_pa: u32, ptr: u32, len: u32) -> u32 {
+    if len == 0 || len % 4 != 0 || len as usize > STAGE_BYTES {
+        return draw::status::BAD_BUFFER;
+    }
+    let stage = STAGE.0.get() as *mut u8;
+    if !crate::copy_user_bytes(root_pa, ptr, len, stage) {
+        return ERR_BAD_BUFFER;
+    }
+    if len < (HEADER_WORDS * 4) as u32 {
+        return draw::status::BAD_BUFFER;
+    }
+    let target = unsafe { core::ptr::read_volatile(stage.add(8) as *const u32) };
+    let server = unsafe { &mut *server() };
+    if lookup_owned(server, owner, target).is_none() {
+        return draw::status::BAD_SURFACE;
+    }
+    let words = (len / 4) as usize;
+    let list = unsafe { core::slice::from_raw_parts(stage as *const u32, words) };
+    draw::submit(list)
+}
+
+/// Remove all windows and surfaces owned by an exiting process.
+pub fn close_owned_by(owner: usize) {
+    let server = unsafe { &mut *server() };
+    for index in 0..MAX_WINDOWS {
+        if server.windows[index].open && server.windows[index].owner == owner {
+            let handle = server.windows[index].handle;
+            let _ = draw::destroy_surface(handle);
+            server.windows[index].open = false;
+            if server.focused == handle {
+                server.focused = 0;
+            }
+            if server.drag_handle == handle {
+                server.drag_handle = 0;
+            }
+        }
+    }
+}
+
+/// True when both demo windows were created, presented at least once, closed
+/// by the close box, and no window remains open.
+pub fn check_ok() -> bool {
+    let server = unsafe { &*server() };
+    server.created >= 2
+        && server.presents >= 2
+        && server.close_events >= 2
+        && open_count(server) == 0
+}
+
+struct List {
+    base: *mut u8,
+    words: usize,
+    data: usize,
+}
+
+impl List {
+    fn new() -> Self {
+        Self {
+            base: SCREEN_BUFFER.0.get() as *mut u8,
+            words: 0,
+            data: 0,
+        }
+    }
+
+    fn push_word(&mut self, word: u32) {
+        unsafe {
+            core::ptr::write_volatile(self.base.add(self.words * 4) as *mut u32, word);
+        }
+        self.words += 1;
+    }
+
+    fn begin(&mut self, target: u32) {
+        self.words = 0;
+        self.data = 0;
+        self.push_word(LIST_MAGIC);
+        self.push_word(LIST_VERSION);
+        self.push_word(target);
+        self.push_word(0);
+    }
+
+    fn push_op(&mut self, opcode: u32, fields: &[u32]) {
+        self.push_word(opcode);
+        self.push_word(fields.len() as u32 + 2);
+        for &field in fields {
+            self.push_word(field);
+        }
+    }
+
+    fn push_data(&mut self, bytes: &[u8]) -> u32 {
+        self.data = (self.data + 3) & !3;
+        let offset = DATA_BASE + self.data;
+        for (index, &byte) in bytes.iter().enumerate() {
+            unsafe {
+                core::ptr::write_volatile(self.base.add(offset + index), byte);
+            }
+        }
+        self.data += bytes.len();
+        offset as u32
+    }
+
+    fn fill(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
+        self.push_op(op::FILL, &[x as u32, y as u32, w, h, color]);
+    }
+
+    fn copy(&mut self, x: i32, y: i32, w: u32, h: u32, source: u32, source_x: i32, source_y: i32) {
+        self.push_op(
+            op::COPY,
+            &[x as u32, y as u32, w, h, source, source_x as u32, source_y as u32],
+        );
+    }
+
+    fn text(&mut self, x: i32, y: i32, color: u32, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let offset = self.push_data(bytes);
+        self.push_op(
+            op::TEXT,
+            &[x as u32, y as u32, color, offset, bytes.len() as u32, 1],
+        );
+    }
+
+    fn submit(mut self) -> u32 {
+        self.push_op(op::END, &[]);
+        let list = unsafe { core::slice::from_raw_parts(self.base as *const u32, LIST_WORDS) };
+        draw::submit(list)
+    }
+}
+
+fn draw_window(list: &mut List, window: &Window, focused: bool) {
+    if !window.open {
+        return;
+    }
+    let border = draw::gray(if focused { 15 } else { 8 });
+    let title = draw::gray(if focused { 13 } else { 7 });
+    list.fill(window.x, window.y, window.w, window.h, border);
+    list.fill(window.x, window.y, window.w, TITLE_BAR_H, title);
+
+    let max_chars = if window.w > 24 {
+        ((window.w - 24) / 8) as usize
+    } else {
+        0
+    };
+    let title_len = core::cmp::min(window.title_len, max_chars);
+    list.text(
+        window.x + 4,
+        window.y,
+        draw::gray(0),
+        &window.title[..title_len],
+    );
+
+    let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
+    list.fill(close_x, window.y, TITLE_BAR_H, TITLE_BAR_H, draw::gray(12));
+    list.text(close_x + 4, window.y, draw::gray(0), b"x");
+
+    list.copy(
+        window.x + BORDER as i32,
+        window.y + TITLE_BAR_H as i32,
+        window.client_w,
+        window.client_h,
+        window.handle,
+        0,
+        0,
+    );
+}
+
+fn composite(server: &mut Server) {
+    let width = server.screen_w as i32;
+    let height = server.screen_h as i32;
+    let mut list = List::new();
+    list.begin(SCREEN_SURFACE);
+    list.fill(0, 0, width as u32, height as u32, draw::gray(2));
+
+    let mut order = [0usize; MAX_WINDOWS];
+    let mut count = 0;
+    for index in 0..MAX_WINDOWS {
+        if server.windows[index].open {
+            order[count] = index;
+            count += 1;
+        }
+    }
+    for index in 1..count {
+        let mut cursor = index;
+        while cursor > 0 && server.windows[order[cursor - 1]].z > server.windows[order[cursor]].z {
+            order.swap(cursor - 1, cursor);
+            cursor -= 1;
+        }
+    }
+    for &index in &order[..count] {
+        let window = &server.windows[index];
+        draw_window(&mut list, window, server.focused == window.handle);
+    }
+
+    let bar_y = height - TASKBAR_H as i32;
+    list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
+    list.text(4, bar_y, draw::gray(0), b"seVer");
+
+    let status = list.submit();
+    if status != draw::status::OK {
+        console::write_str("kernel: composite failed\n");
+        halt(1);
+    }
+}

@@ -1,4 +1,4 @@
-//! seVer kernel skeleton with user-mode processes and a small syscall ABI.
+//! seVer kernel skeleton with user-mode processes, syscalls and a window server.
 //!
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
 //! mode. The kernel builds one Sv32 page table per process, maps each process
@@ -7,24 +7,35 @@
 //! `satp` to the next process in round-robin order, restores that frame, and
 //! returns with `sret`.
 //!
-//! User processes use `ecall` for `console_write`, `yield` and `exit`. Each
-//! demo process prints its own message, increments a private counter in a
-//! loop with yields, and exits. The kernel halts after every process exits.
+//! Two fixed user apps use `ecall` to create windows, submit draw lists,
+//! present, poll close events, yield and exit. The kernel window server
+//! composites the desktop, windows and task bar, and handles mouse focus,
+//! title-bar dragging and the close box.
 
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, naked_asm};
+use core::arch::{asm, global_asm, naked_asm};
 use core::cell::UnsafeCell;
 use sver_abi::console;
 use sver_abi::syscall::{
-    CONSOLE_WRITE, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, YIELD,
+    CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, WINDOW_CREATE,
+    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
     DEFAULT_RAM_SIZE, DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE,
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, USER_ROOT_ENTRIES,
     USER_SPACE_BASE, halt,
 };
+
+mod window;
+
+global_asm!(include_str!("user_app.S"));
+
+unsafe extern "C" {
+    static sver_user_app_start: u8;
+    static sver_user_app_end: u8;
+}
 
 /// Size of the boot stack in bytes.
 const BOOT_STACK_SIZE: usize = 16 * 1024;
@@ -37,6 +48,9 @@ const TRAP_FRAME_SIZE: usize = 144;
 
 /// Number of fixed demo processes.
 const MAX_PROCS: usize = 2;
+
+/// Size of one user page.
+const USER_PAGE_SIZE: usize = 4096;
 
 /// Instructions between timer interrupts.
 const TIMER_INTERVAL: u32 = 50_000;
@@ -51,10 +65,6 @@ const ECALL_FROM_U: u32 = 8;
 const USER_CODE_VA: u32 = USER_SPACE_BASE;
 const USER_STACK_TOP: u32 = USER_SPACE_BASE + 0x2000;
 
-/// Offsets inside each process's data page.
-const USER_MESSAGE_OFFSET: u32 = 0;
-const USER_COUNTER_OFFSET: u32 = 0x100;
-
 /// Page table flags.
 const PTE_V: u32 = 1 << 0;
 const PTE_R: u32 = 1 << 1;
@@ -63,79 +73,6 @@ const PTE_X: u32 = 1 << 3;
 const PTE_U: u32 = 1 << 4;
 const PTE_A: u32 = 1 << 6;
 const PTE_D: u32 = 1 << 7;
-
-/// User demo program. Each process has the same code and its own data page.
-///
-/// ```text
-/// lui  a0, 0x40001        # message at 0x4000_1000
-/// addi a1, zero, 3        # 3 bytes
-/// addi a7, zero, 2        # SYS_CONSOLE_WRITE
-/// ecall
-/// lui  t0, 0x40001
-/// addi t0, t0, 0x100      # counter at 0x4000_1100
-/// addi t2, zero, 500      # loop count
-/// loop:
-/// lw   t1, 0(t0)
-/// addi t1, t1, 1
-/// sw   t1, 0(t0)
-/// addi a7, zero, 0        # SYS_YIELD
-/// ecall
-/// addi t2, t2, -1
-/// bne  t2, zero, loop
-/// lui  a0, 0x40002        # unmapped user address
-/// addi a1, zero, 1
-/// addi a7, zero, 2        # SYS_CONSOLE_WRITE
-/// ecall
-/// addi t0, zero, -1       # ERR_BAD_BUFFER
-/// bne  a0, t0, fail
-/// addi a7, zero, 99       # unknown syscall
-/// ecall
-/// addi t0, zero, -2       # ERR_BAD_NUMBER
-/// bne  a0, t0, fail
-/// addi a0, zero, 0        # exit code 0
-/// addi a7, zero, 1        # SYS_EXIT
-/// ecall
-/// jal  zero, 0            # never reached
-/// fail:
-/// addi a0, zero, 1        # exit code 1
-/// addi a7, zero, 1        # SYS_EXIT
-/// ecall
-/// jal  zero, 0            # never reached
-/// ```
-const USER_PROGRAM: [u32; 32] = [
-    0x4000_1537, // 0:  lui a0, 0x40001
-    0x0030_0593, // 1:  addi a1, zero, 3
-    0x0020_0893, // 2:  addi a7, zero, 2
-    0x0000_0073, // 3:  ecall
-    0x4000_12b7, // 4:  lui t0, 0x40001
-    0x1002_8293, // 5:  addi t0, t0, 0x100
-    0x1f40_0393, // 6:  addi t2, zero, 500
-    0x0002_a303, // 7:  lw t1, 0(t0)
-    0x0013_0313, // 8:  addi t1, t1, 1
-    0x0062_a023, // 9:  sw t1, 0(t0)
-    0x0000_0893, // 10: addi a7, zero, 0
-    0x0000_0073, // 11: ecall
-    0xfff3_8393, // 12: addi t2, t2, -1
-    0xfe03_94e3, // 13: bne t2, zero, loop
-    0x4000_2537, // 14: lui a0, 0x40002
-    0x0010_0593, // 15: addi a1, zero, 1
-    0x0020_0893, // 16: addi a7, zero, 2
-    0x0000_0073, // 17: ecall
-    0xfff0_0293, // 18: addi t0, zero, -1
-    0x0255_1263, // 19: bne a0, t0, fail
-    0x0630_0893, // 20: addi a7, zero, 99
-    0x0000_0073, // 21: ecall
-    0xffe0_0293, // 22: addi t0, zero, -2
-    0x0055_1a63, // 23: bne a0, t0, fail
-    0x0000_0513, // 24: addi a0, zero, 0
-    0x0010_0893, // 25: addi a7, zero, 1
-    0x0000_0073, // 26: ecall
-    0x0000_006f, // 27: jal zero, 0
-    0x0010_0513, // 28: fail: addi a0, zero, 1
-    0x0010_0893, // 29: addi a7, zero, 1
-    0x0000_0073, // 30: ecall
-    0x0000_006f, // 31: jal zero, 0
-];
 
 /// Saved registers and return PC for one process.
 ///
@@ -160,7 +97,6 @@ impl TrapFrame {
 #[derive(Clone, Copy)]
 struct Process {
     satp: u32,
-    data_addr: u32,
     frame: TrapFrame,
     exited: bool,
     exit_code: u32,
@@ -170,7 +106,6 @@ impl Process {
     const fn new() -> Self {
         Self {
             satp: 0,
-            data_addr: 0,
             frame: TrapFrame::new(),
             exited: false,
             exit_code: 0,
@@ -181,9 +116,6 @@ impl Process {
 struct State {
     processes: [Process; MAX_PROCS],
     current: usize,
-    ticks: u32,
-    writes: u32,
-    yields: u32,
     exits: u32,
 }
 
@@ -192,9 +124,6 @@ impl State {
         Self {
             processes: [Process::new(), Process::new()],
             current: 0,
-            ticks: 0,
-            writes: 0,
-            yields: 0,
             exits: 0,
         }
     }
@@ -205,7 +134,7 @@ impl State {
 struct StateCell(UnsafeCell<State>);
 
 // SAFETY: the kernel has one core. Setup runs before interrupts are enabled,
-// and the trap handler runs with supervisor interrupts disabled.
+// and trap/syscall handlers run with supervisor interrupts disabled.
 unsafe impl Sync for StateCell {}
 
 static STATE: StateCell = StateCell(UnsafeCell::new(State::new()));
@@ -252,7 +181,7 @@ impl PageTable {
 struct UserPage(UnsafeCell<[u8; 4096]>);
 
 // SAFETY: user pages are set up before interrupts are enabled and then only
-// accessed by their process or read by the kernel trap handler.
+// accessed by their process or read by the kernel.
 unsafe impl Sync for UserPage {}
 
 impl UserPage {
@@ -425,6 +354,7 @@ extern "C" fn kernel_main() -> ! {
         asm!("csrw stvec, {handler}", handler = in(reg) handler, options(nomem, nostack));
     }
 
+    window::init();
     setup_processes();
     arm_timer();
     // Enable supervisor timer interrupts. Supervisor mode stays non-interruptible
@@ -434,16 +364,13 @@ extern "C" fn kernel_main() -> ! {
     start_first_process();
 }
 
-/// Build the page tables, copy the user loop and data, and create two processes.
+/// Build the page tables, copy the user app and data, and create two processes.
 fn setup_processes() {
     for index in 0..MAX_PROCS {
         setup_process(index);
     }
     let state = unsafe { &mut *STATE.0.get() };
     state.current = 0;
-    state.ticks = 0;
-    state.writes = 0;
-    state.yields = 0;
     state.exits = 0;
 }
 
@@ -493,15 +420,26 @@ fn setup_process(index: usize) {
         );
     }
 
-    for (i, word) in USER_PROGRAM.iter().enumerate() {
-        write32(code_addr + (i as u32) * 4, *word);
+    // Copy the user app from kernel rodata into the code page.
+    let start = core::ptr::addr_of!(sver_user_app_start) as u32;
+    let end = core::ptr::addr_of!(sver_user_app_end) as u32;
+    let code_len = end.wrapping_sub(start) as usize;
+    assert!(code_len <= USER_PAGE_SIZE);
+    for offset in 0..code_len {
+        write8(code_addr + offset as u32, read8(start + offset as u32));
     }
 
-    let message: &[u8] = if index == 0 { b"p0\n" } else { b"p1\n" };
-    for (i, byte) in message.iter().enumerate() {
-        write8(data_addr + USER_MESSAGE_OFFSET + i as u32, *byte);
+    // Fill the per-process strings in the data page:
+    //   0x070: content label for the app draw list
+    //   0x400: window title
+    let title: &[u8] = if index == 0 { b"Window A" } else { b"Window B" };
+    let content: &[u8] = if index == 0 { b"App A" } else { b"App B" };
+    for (i, byte) in content.iter().enumerate() {
+        write8(data_addr + 0x70 + i as u32, *byte);
     }
-    write32(data_addr + USER_COUNTER_OFFSET, 0);
+    for (i, byte) in title.iter().enumerate() {
+        write8(data_addr + 0x400 + i as u32, *byte);
+    }
 
     let mut frame = TrapFrame::new();
     frame.regs[2] = USER_STACK_TOP;
@@ -511,7 +449,6 @@ fn setup_process(index: usize) {
     let state = unsafe { &mut *STATE.0.get() };
     state.processes[index] = Process {
         satp,
-        data_addr,
         frame,
         exited: false,
         exit_code: 0,
@@ -619,23 +556,17 @@ fn handle_timer(frame: *mut TrapFrame) {
     let state = unsafe { &mut *STATE.0.get() };
     let current = state.current;
     copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
-    state.ticks = state.ticks.wrapping_add(1);
     arm_timer();
-
-    let p0 = read32(state.processes[0].data_addr + USER_COUNTER_OFFSET);
-    let p1 = read32(state.processes[1].data_addr + USER_COUNTER_OFFSET);
-    console::write_str("kernel: tick 0x");
-    write_hex(state.ticks);
-    console::write_str(" p0=0x");
-    write_hex(p0);
-    console::write_str(" p1=0x");
-    write_hex(p1);
-    console::write_str("\n");
+    window::poll_input();
 
     match next_runnable(state, current) {
         Some(next) => switch_to(state, frame, next),
         None => finish_processes(state),
     }
+}
+
+fn root_pa(state: &State, current: usize) -> u32 {
+    (state.processes[current].satp & 0x3f_ffff) << 12
 }
 
 fn handle_syscall(frame: *mut TrapFrame) {
@@ -645,49 +576,49 @@ fn handle_syscall(frame: *mut TrapFrame) {
     let number = unsafe { (*frame).regs[17] };
     let arg0 = unsafe { (*frame).regs[10] };
     let arg1 = unsafe { (*frame).regs[11] };
+    let arg2 = unsafe { (*frame).regs[12] };
 
     // Return to the instruction after the `ecall`.
     unsafe {
         (*frame).sepc = (*frame).sepc.wrapping_add(4);
     }
 
-    match number {
+    let result = match number {
         YIELD => {
             unsafe {
                 (*frame).regs[10] = 0;
             }
-            state.yields = state.yields.wrapping_add(1);
             copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => finish_processes(state),
             }
+            return;
         }
         EXIT => {
             state.processes[current].exited = true;
             state.processes[current].exit_code = arg0;
             state.exits = state.exits.wrapping_add(1);
+            window::close_owned_by(current);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => finish_processes(state),
             }
+            return;
         }
-        CONSOLE_WRITE => {
-            let satp = state.processes[current].satp;
-            let root_pa = (satp & 0x3f_ffff) << 12;
-            let result = console_write(root_pa, arg0, arg1);
-            if result == arg1 {
-                state.writes = state.writes.wrapping_add(1);
-            }
-            unsafe {
-                (*frame).regs[10] = result;
-            }
+        CONSOLE_WRITE => console_write(root_pa(state, current), arg0, arg1),
+        DRAW_SUBMIT => window::submit_draw(current, root_pa(state, current), arg0, arg1),
+        WINDOW_CREATE => window::create(current, root_pa(state, current), arg0, arg1, arg2),
+        WINDOW_SET_TITLE => {
+            window::set_title(current, root_pa(state, current), arg0, arg1, arg2)
         }
-        _ => {
-            unsafe {
-                (*frame).regs[10] = ERR_BAD_NUMBER;
-            }
-        }
+        WINDOW_PRESENT => window::present(current, arg0),
+        WINDOW_GET_EVENT => window::get_event(current, arg0),
+        _ => ERR_BAD_NUMBER,
+    };
+
+    unsafe {
+        (*frame).regs[10] = result;
     }
 }
 
@@ -697,24 +628,8 @@ fn console_write(root_pa: u32, ptr: u32, len: u32) -> u32 {
     if len == 0 {
         return 0;
     }
-    let end = match ptr.checked_add(len) {
-        Some(end) => end,
-        None => return ERR_BAD_BUFFER,
-    };
-
-    let mut page = ptr & !0xfff;
-    loop {
-        if translate_user_read_page(root_pa, page).is_none() {
-            return ERR_BAD_BUFFER;
-        }
-        let page_end = match page.checked_add(0x1000) {
-            Some(end) => end,
-            None => return ERR_BAD_BUFFER,
-        };
-        if end <= page_end {
-            break;
-        }
-        page = page_end;
+    if !user_range_readable(root_pa, ptr, len) {
+        return ERR_BAD_BUFFER;
     }
 
     let mut addr = ptr;
@@ -734,6 +649,63 @@ fn console_write(root_pa: u32, ptr: u32, len: u32) -> u32 {
         remaining -= chunk;
     }
     len
+}
+
+/// Copy user bytes from `ptr` to `dst`. All pages are checked before any byte
+/// is copied. Returns false if the range is bad or overflows.
+pub(crate) fn copy_user_bytes(root_pa: u32, ptr: u32, len: u32, dst: *mut u8) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if !user_range_readable(root_pa, ptr, len) {
+        return false;
+    }
+    let mut addr = ptr;
+    let mut copied = 0u32;
+    let mut remaining = len;
+    while remaining > 0 {
+        let page = addr & !0xfff;
+        let offset = addr & 0xfff;
+        let chunk = core::cmp::min(remaining, 0x1000 - offset);
+        let page_pa = match translate_user_read_page(root_pa, page) {
+            Some(pa) => pa,
+            None => return false,
+        };
+        for i in 0..chunk {
+            let byte = read8(page_pa + offset + i);
+            unsafe {
+                core::ptr::write_volatile(dst.add((copied + i) as usize), byte);
+            }
+        }
+        addr += chunk;
+        copied += chunk;
+        remaining -= chunk;
+    }
+    true
+}
+
+fn user_range_readable(root_pa: u32, ptr: u32, len: u32) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let end = match ptr.checked_add(len) {
+        Some(end) => end,
+        None => return false,
+    };
+    let mut page = ptr & !0xfff;
+    loop {
+        if translate_user_read_page(root_pa, page).is_none() {
+            return false;
+        }
+        let page_end = match page.checked_add(0x1000) {
+            Some(end) => end,
+            None => return false,
+        };
+        if end <= page_end {
+            return true;
+        }
+        page = page_end;
+    }
 }
 
 /// Translate an aligned user page virtual address for a read. Returns the
@@ -789,20 +761,12 @@ fn finish_processes(state: &State) -> ! {
         .processes
         .iter()
         .all(|process| process.exited && process.exit_code == 0);
-    let p0 = read32(state.processes[0].data_addr + USER_COUNTER_OFFSET);
-    let p1 = read32(state.processes[1].data_addr + USER_COUNTER_OFFSET);
     console::write_str("kernel: all processes exited\n");
-    if exit_ok
-        && state.writes >= MAX_PROCS as u32
-        && state.yields > 0
-        && state.exits == MAX_PROCS as u32
-        && p0 > 0
-        && p1 > 0
-    {
-        console::write_str("kernel: syscalls ok\n");
+    if exit_ok && state.exits == MAX_PROCS as u32 && window::check_ok() {
+        console::write_str("kernel: windows ok\n");
         halt(0);
     } else {
-        console::write_str("kernel: syscall check failed\n");
+        console::write_str("kernel: window check failed\n");
         halt(1);
     }
 }

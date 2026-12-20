@@ -9,7 +9,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
-- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, runs two user-mode processes with their own page tables, switches them on the timer interrupt, and handles `console_write`, `yield` and `exit` syscalls. It builds to a flat binary at `0x8000_0000`.
+- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, runs two user-mode window apps with their own page tables, switches them on the timer interrupt, handles draw and window syscalls, and composites two floating windows with a small window server. It builds to a flat binary at `0x8000_0000`.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -238,7 +238,7 @@ cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 ```
 
-Build and run the kernel. It runs two user processes that print, yield and exit, then exits:
+Build and run the kernel. It opens two windows, `Window A` and `Window B`, with a task bar. Drag a window by its title bar, click a client area to focus it, and click the `x` close box to close it. Close both windows to make the kernel exit:
 
 ```sh
 cd kernel && cargo build --release && cd ..

@@ -324,8 +324,17 @@ mod tests {
         assert_eq!(YIELD, 0);
         assert_eq!(EXIT, 1);
         assert_eq!(CONSOLE_WRITE, 2);
+        assert_eq!(DRAW_SUBMIT, 3);
+        assert_eq!(WINDOW_CREATE, 4);
+        assert_eq!(WINDOW_SET_TITLE, 5);
+        assert_eq!(WINDOW_PRESENT, 6);
+        assert_eq!(WINDOW_GET_EVENT, 7);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
-        assert_ne!(ERR_BAD_BUFFER, ERR_BAD_NUMBER);
+        assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);
+        assert_eq!(ERR_BAD_COMMAND, u32::MAX - 3);
+        assert_eq!(WINDOW_EVENT_NONE, 0);
+        assert_eq!(WINDOW_EVENT_CLOSE, 1);
+        assert_eq!(WINDOW_TITLE_MAX, 31);
     }
 }

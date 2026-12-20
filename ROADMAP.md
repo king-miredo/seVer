@@ -11,7 +11,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, and syscalls (`console_write`, `yield`, `exit`). No window server, file system, sound or Lua yet.
+- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. No file system, sound or Lua yet.
 
 ## Milestones
 
@@ -35,13 +35,13 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Keyboard and mouse input devices and runner input.
 - [x] Demo that draws text, Japanese glyphs, shapes, scaled sprites and responds to input (`programs/demo`).
 
-### 3. Kernel: processes, syscalls, preemptive multitasking, window server - in progress
+### 3. Kernel: processes, syscalls, preemptive multitasking, window server - done
 
 - [x] VM support: S/U modes, Sv32, traps, timer interrupt.
 - [x] Kernel in `no_std` Rust inside the VM. Starts in supervisor mode (skeleton: trap handler, timer interrupt, console).
 - [x] Process switch: own page table per process, round-robin on the timer interrupt.
 - [x] `ecall` syscall ABI.
-- [ ] Window server. Two floating windows at once.
+- [x] Window server. Two floating windows at once.
 
 ### 4. File system and first apps - not started
 
@@ -85,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Window server: two floating windows at once.
+File system: folder backend, then image backend and tools.

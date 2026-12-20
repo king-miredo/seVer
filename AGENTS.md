@@ -67,8 +67,8 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
 | `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`), CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`. |
-| `kernel/` | `kernel` | seVer kernel skeleton in `no_std` Rust: boot entry, trap handler, timer interrupt, per-process Sv32 page tables, round-robin process switch and `ecall` syscalls. Builds to a flat binary at `0x8000_0000`. |
-| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants and helpers. Single source of truth. |
+| `kernel/` | `kernel` | seVer kernel skeleton in `no_std` Rust: boot entry, trap handler, timer interrupt, per-process Sv32 page tables, round-robin process switch, `ecall` syscalls, window server (`window.rs`) and the assembly demo app (`user_app.S`). Builds to a flat binary at `0x8000_0000`. |
+| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, syscall numbers/errors and helpers. Single source of truth. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
