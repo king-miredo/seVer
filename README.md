@@ -4,12 +4,12 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 
 ## Layout
 
-- `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants and small helpers for the console, halt and framebuffer.
+- `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants, syscall numbers and errors, and small helpers for the console, halt, framebuffer and syscalls.
 - `rt/` - `sver-rt` crate: the `no_std` program runtime. Sets up the stack, clears `.bss`, calls `sver_main`, and handles panics.
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
-- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, runs two user-mode processes with their own page tables, and switches them on the timer interrupt. It builds to a flat binary at `0x8000_0000`.
+- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, runs two user-mode processes with their own page tables, switches them on the timer interrupt, and handles `console_write`, `yield` and `exit` syscalls. It builds to a flat binary at `0x8000_0000`.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -238,7 +238,7 @@ cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 ```
 
-Build and run the kernel. It runs two user processes, switches them on timer ticks, then exits:
+Build and run the kernel. It runs two user processes that print, yield and exit, then exits:
 
 ```sh
 cd kernel && cargo build --release && cd ..

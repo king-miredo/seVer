@@ -6,12 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (66 passed, 1 ignored). The runner uses SDL3 so the window stays 1:1 with physical pixels on scaled displays.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (67 passed, 1 ignored). The runner uses SDL3 so the window stays 1:1 with physical pixels on scaled displays.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs two user-mode processes with per-process Sv32 page tables and round-robin switches them on the timer interrupt. No syscalls, window server, file system, sound or Lua yet.
+- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, and syscalls (`console_write`, `yield`, `exit`). No window server, file system, sound or Lua yet.
 
 ## Milestones
 
@@ -40,7 +40,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] VM support: S/U modes, Sv32, traps, timer interrupt.
 - [x] Kernel in `no_std` Rust inside the VM. Starts in supervisor mode (skeleton: trap handler, timer interrupt, console).
 - [x] Process switch: own page table per process, round-robin on the timer interrupt.
-- [ ] `ecall` syscall ABI.
+- [x] `ecall` syscall ABI.
 - [ ] Window server. Two floating windows at once.
 
 ### 4. File system and first apps - not started
@@ -85,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Syscall ABI: add `ecall` handling, starting with console write, exit and yield.
+Window server: two floating windows at once.

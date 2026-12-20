@@ -89,6 +89,7 @@ pub fn halt(code: u8) -> ! {
 
 pub mod draw;
 pub mod input;
+pub mod syscall;
 
 pub mod console {
     use super::CONSOLE_ADDR;
@@ -315,5 +316,16 @@ mod tests {
         assert_eq!(color_byte_offset(s, 1, 0), 4);
         assert_eq!(color_byte_offset(s, 16, 0), 64);
         assert_eq!(color_byte_offset(s, 0, 1), 68);
+    }
+
+    #[test]
+    fn syscall_numbers_and_errors_are_distinct() {
+        use super::syscall::*;
+        assert_eq!(YIELD, 0);
+        assert_eq!(EXIT, 1);
+        assert_eq!(CONSOLE_WRITE, 2);
+        assert_eq!(ERR_BAD_BUFFER, u32::MAX);
+        assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
+        assert_ne!(ERR_BAD_BUFFER, ERR_BAD_NUMBER);
     }
 }

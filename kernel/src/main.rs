@@ -1,12 +1,15 @@
-//! seVer kernel skeleton with two user-mode processes.
+//! seVer kernel skeleton with user-mode processes and a small syscall ABI.
 //!
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
 //! mode. The kernel builds one Sv32 page table per process, maps each process
 //! to private code and data pages at `0x4000_0000`, and enters user mode. On
 //! each timer interrupt the kernel saves the current process frame, switches
 //! `satp` to the next process in round-robin order, restores that frame, and
-//! returns with `sret`. After four ticks it prints the per-process counters
-//! and halts.
+//! returns with `sret`.
+//!
+//! User processes use `ecall` for `console_write`, `yield` and `exit`. Each
+//! demo process prints its own message, increments a private counter in a
+//! loop with yields, and exits. The kernel halts after every process exits.
 
 #![no_std]
 #![no_main]
@@ -14,6 +17,9 @@
 use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
 use sver_abi::console;
+use sver_abi::syscall::{
+    CONSOLE_WRITE, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, YIELD,
+};
 use sver_abi::{
     DEFAULT_RAM_SIZE, DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE,
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, USER_ROOT_ENTRIES,
@@ -35,15 +41,19 @@ const MAX_PROCS: usize = 2;
 /// Instructions between timer interrupts.
 const TIMER_INTERVAL: u32 = 50_000;
 
-/// Number of timer ticks before the demo checks the processes and halts.
-const TIMER_TICKS: u32 = 4;
-
 /// Interrupt cause for a supervisor timer interrupt (`scause` code 5).
 const TIMER_INTERRUPT: u32 = (1 << 31) | 5;
+
+/// Exception cause for `ecall` from user mode (`scause` code 8).
+const ECALL_FROM_U: u32 = 8;
 
 /// User virtual addresses for the demo processes.
 const USER_CODE_VA: u32 = USER_SPACE_BASE;
 const USER_STACK_TOP: u32 = USER_SPACE_BASE + 0x2000;
+
+/// Offsets inside each process's data page.
+const USER_MESSAGE_OFFSET: u32 = 0;
+const USER_COUNTER_OFFSET: u32 = 0x100;
 
 /// Page table flags.
 const PTE_V: u32 = 1 << 0;
@@ -54,21 +64,77 @@ const PTE_U: u32 = 1 << 4;
 const PTE_A: u32 = 1 << 6;
 const PTE_D: u32 = 1 << 7;
 
-/// Five-instruction user loop: increment a counter at `0x4000_1000` forever.
-/// ```
-/// lui  x5, 0x40001     // x5 = 0x4000_1000
+/// User demo program. Each process has the same code and its own data page.
+///
+/// ```text
+/// lui  a0, 0x40001        # message at 0x4000_1000
+/// addi a1, zero, 3        # 3 bytes
+/// addi a7, zero, 2        # SYS_CONSOLE_WRITE
+/// ecall
+/// lui  t0, 0x40001
+/// addi t0, t0, 0x100      # counter at 0x4000_1100
+/// addi t2, zero, 500      # loop count
 /// loop:
-/// lw   x6, 0(x5)
-/// addi x6, x6, 1
-/// sw   x6, 0(x5)
-/// jal  x0, loop
+/// lw   t1, 0(t0)
+/// addi t1, t1, 1
+/// sw   t1, 0(t0)
+/// addi a7, zero, 0        # SYS_YIELD
+/// ecall
+/// addi t2, t2, -1
+/// bne  t2, zero, loop
+/// lui  a0, 0x40002        # unmapped user address
+/// addi a1, zero, 1
+/// addi a7, zero, 2        # SYS_CONSOLE_WRITE
+/// ecall
+/// addi t0, zero, -1       # ERR_BAD_BUFFER
+/// bne  a0, t0, fail
+/// addi a7, zero, 99       # unknown syscall
+/// ecall
+/// addi t0, zero, -2       # ERR_BAD_NUMBER
+/// bne  a0, t0, fail
+/// addi a0, zero, 0        # exit code 0
+/// addi a7, zero, 1        # SYS_EXIT
+/// ecall
+/// jal  zero, 0            # never reached
+/// fail:
+/// addi a0, zero, 1        # exit code 1
+/// addi a7, zero, 1        # SYS_EXIT
+/// ecall
+/// jal  zero, 0            # never reached
 /// ```
-const USER_PROGRAM: [u32; 5] = [
-    0x4000_12b7, // lui x5, 0x40001
-    0x0002_a303, // lw x6, 0(x5)
-    0x0013_0313, // addi x6, x6, 1
-    0x0062_a023, // sw x6, 0(x5)
-    0xff5f_f06f, // jal x0, -12
+const USER_PROGRAM: [u32; 32] = [
+    0x4000_1537, // 0:  lui a0, 0x40001
+    0x0030_0593, // 1:  addi a1, zero, 3
+    0x0020_0893, // 2:  addi a7, zero, 2
+    0x0000_0073, // 3:  ecall
+    0x4000_12b7, // 4:  lui t0, 0x40001
+    0x1002_8293, // 5:  addi t0, t0, 0x100
+    0x1f40_0393, // 6:  addi t2, zero, 500
+    0x0002_a303, // 7:  lw t1, 0(t0)
+    0x0013_0313, // 8:  addi t1, t1, 1
+    0x0062_a023, // 9:  sw t1, 0(t0)
+    0x0000_0893, // 10: addi a7, zero, 0
+    0x0000_0073, // 11: ecall
+    0xfff3_8393, // 12: addi t2, t2, -1
+    0xfe03_94e3, // 13: bne t2, zero, loop
+    0x4000_2537, // 14: lui a0, 0x40002
+    0x0010_0593, // 15: addi a1, zero, 1
+    0x0020_0893, // 16: addi a7, zero, 2
+    0x0000_0073, // 17: ecall
+    0xfff0_0293, // 18: addi t0, zero, -1
+    0x0255_1263, // 19: bne a0, t0, fail
+    0x0630_0893, // 20: addi a7, zero, 99
+    0x0000_0073, // 21: ecall
+    0xffe0_0293, // 22: addi t0, zero, -2
+    0x0055_1a63, // 23: bne a0, t0, fail
+    0x0000_0513, // 24: addi a0, zero, 0
+    0x0010_0893, // 25: addi a7, zero, 1
+    0x0000_0073, // 26: ecall
+    0x0000_006f, // 27: jal zero, 0
+    0x0010_0513, // 28: fail: addi a0, zero, 1
+    0x0010_0893, // 29: addi a7, zero, 1
+    0x0000_0073, // 30: ecall
+    0x0000_006f, // 31: jal zero, 0
 ];
 
 /// Saved registers and return PC for one process.
@@ -96,6 +162,8 @@ struct Process {
     satp: u32,
     data_addr: u32,
     frame: TrapFrame,
+    exited: bool,
+    exit_code: u32,
 }
 
 impl Process {
@@ -104,6 +172,8 @@ impl Process {
             satp: 0,
             data_addr: 0,
             frame: TrapFrame::new(),
+            exited: false,
+            exit_code: 0,
         }
     }
 }
@@ -112,6 +182,9 @@ struct State {
     processes: [Process; MAX_PROCS],
     current: usize,
     ticks: u32,
+    writes: u32,
+    yields: u32,
+    exits: u32,
 }
 
 impl State {
@@ -120,6 +193,9 @@ impl State {
             processes: [Process::new(), Process::new()],
             current: 0,
             ticks: 0,
+            writes: 0,
+            yields: 0,
+            exits: 0,
         }
     }
 }
@@ -358,7 +434,7 @@ extern "C" fn kernel_main() -> ! {
     start_first_process();
 }
 
-/// Build the page tables, copy the user loop, and create two processes.
+/// Build the page tables, copy the user loop and data, and create two processes.
 fn setup_processes() {
     for index in 0..MAX_PROCS {
         setup_process(index);
@@ -366,6 +442,9 @@ fn setup_processes() {
     let state = unsafe { &mut *STATE.0.get() };
     state.current = 0;
     state.ticks = 0;
+    state.writes = 0;
+    state.yields = 0;
+    state.exits = 0;
 }
 
 fn setup_process(index: usize) {
@@ -378,10 +457,7 @@ fn setup_process(index: usize) {
     for entry in DEVICE_ROOT_ENTRIES {
         let pa = (entry as u32) * SUPERPAGE_SIZE;
         unsafe {
-            root.write(
-                entry,
-                pte(pa, PTE_V | PTE_R | PTE_W | PTE_A | PTE_D),
-            );
+            root.write(entry, pte(pa, PTE_V | PTE_R | PTE_W | PTE_A | PTE_D));
         }
     }
 
@@ -421,6 +497,12 @@ fn setup_process(index: usize) {
         write32(code_addr + (i as u32) * 4, *word);
     }
 
+    let message: &[u8] = if index == 0 { b"p0\n" } else { b"p1\n" };
+    for (i, byte) in message.iter().enumerate() {
+        write8(data_addr + USER_MESSAGE_OFFSET + i as u32, *byte);
+    }
+    write32(data_addr + USER_COUNTER_OFFSET, 0);
+
     let mut frame = TrapFrame::new();
     frame.regs[2] = USER_STACK_TOP;
     frame.sepc = USER_CODE_VA;
@@ -431,6 +513,8 @@ fn setup_process(index: usize) {
         satp,
         data_addr,
         frame,
+        exited: false,
+        exit_code: 0,
     };
 }
 
@@ -483,46 +567,41 @@ fn arm_timer() {
     write32(TIMER_MTIMECMP_LO, new_lo);
 }
 
+/// Index of the next runnable process after `current`, or `None` if all have
+/// exited.
+fn next_runnable(state: &State, current: usize) -> Option<usize> {
+    let mut index = current;
+    for _ in 0..MAX_PROCS {
+        index += 1;
+        if index == MAX_PROCS {
+            index = 0;
+        }
+        if !state.processes[index].exited {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// Switch to process `next`: install its frame and page table.
+fn switch_to(state: &mut State, frame: *mut TrapFrame, next: usize) {
+    state.current = next;
+    copy_frame(frame, core::ptr::addr_of!(state.processes[next].frame));
+    write_csr_satp(state.processes[next].satp);
+    unsafe {
+        asm!("sfence.vma", options(nomem, nostack));
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn trap_handler(frame: *mut TrapFrame) {
     let scause = read_scause();
     if scause == TIMER_INTERRUPT {
-        let state = unsafe { &mut *STATE.0.get() };
-        let current = state.current;
-
-        // Save the interrupted process's registers and PC.
-        copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
-        state.ticks += 1;
-        arm_timer();
-
-        let p0 = read32(state.processes[0].data_addr);
-        let p1 = read32(state.processes[1].data_addr);
-        console::write_str("kernel: tick 0x");
-        write_hex(state.ticks);
-        console::write_str(" p0=0x");
-        write_hex(p0);
-        console::write_str(" p1=0x");
-        write_hex(p1);
-        console::write_str("\n");
-
-        if state.ticks >= TIMER_TICKS {
-            if p0 != 0 && p1 != 0 {
-                console::write_str("kernel: processes ok\n");
-                halt(0);
-            } else {
-                console::write_str("kernel: process check failed\n");
-                halt(1);
-            }
-        }
-
-        // Round-robin to the next process and switch its page table.
-        let next = if current + 1 == MAX_PROCS { 0 } else { current + 1 };
-        state.current = next;
-        copy_frame(frame, core::ptr::addr_of!(state.processes[next].frame));
-        write_csr_satp(state.processes[next].satp);
-        unsafe {
-            asm!("sfence.vma", options(nomem, nostack));
-        }
+        handle_timer(frame);
+        return;
+    }
+    if scause == ECALL_FROM_U {
+        handle_syscall(frame);
         return;
     }
 
@@ -534,6 +613,198 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
     write_hex(read_stval());
     console::write_str("\n");
     halt(1);
+}
+
+fn handle_timer(frame: *mut TrapFrame) {
+    let state = unsafe { &mut *STATE.0.get() };
+    let current = state.current;
+    copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
+    state.ticks = state.ticks.wrapping_add(1);
+    arm_timer();
+
+    let p0 = read32(state.processes[0].data_addr + USER_COUNTER_OFFSET);
+    let p1 = read32(state.processes[1].data_addr + USER_COUNTER_OFFSET);
+    console::write_str("kernel: tick 0x");
+    write_hex(state.ticks);
+    console::write_str(" p0=0x");
+    write_hex(p0);
+    console::write_str(" p1=0x");
+    write_hex(p1);
+    console::write_str("\n");
+
+    match next_runnable(state, current) {
+        Some(next) => switch_to(state, frame, next),
+        None => finish_processes(state),
+    }
+}
+
+fn handle_syscall(frame: *mut TrapFrame) {
+    let state = unsafe { &mut *STATE.0.get() };
+    let current = state.current;
+
+    let number = unsafe { (*frame).regs[17] };
+    let arg0 = unsafe { (*frame).regs[10] };
+    let arg1 = unsafe { (*frame).regs[11] };
+
+    // Return to the instruction after the `ecall`.
+    unsafe {
+        (*frame).sepc = (*frame).sepc.wrapping_add(4);
+    }
+
+    match number {
+        YIELD => {
+            unsafe {
+                (*frame).regs[10] = 0;
+            }
+            state.yields = state.yields.wrapping_add(1);
+            copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
+            match next_runnable(state, current) {
+                Some(next) => switch_to(state, frame, next),
+                None => finish_processes(state),
+            }
+        }
+        EXIT => {
+            state.processes[current].exited = true;
+            state.processes[current].exit_code = arg0;
+            state.exits = state.exits.wrapping_add(1);
+            match next_runnable(state, current) {
+                Some(next) => switch_to(state, frame, next),
+                None => finish_processes(state),
+            }
+        }
+        CONSOLE_WRITE => {
+            let satp = state.processes[current].satp;
+            let root_pa = (satp & 0x3f_ffff) << 12;
+            let result = console_write(root_pa, arg0, arg1);
+            if result == arg1 {
+                state.writes = state.writes.wrapping_add(1);
+            }
+            unsafe {
+                (*frame).regs[10] = result;
+            }
+        }
+        _ => {
+            unsafe {
+                (*frame).regs[10] = ERR_BAD_NUMBER;
+            }
+        }
+    }
+}
+
+/// Copy `len` bytes from the current process's readable user memory to the
+/// console. Validate every page before writing anything.
+fn console_write(root_pa: u32, ptr: u32, len: u32) -> u32 {
+    if len == 0 {
+        return 0;
+    }
+    let end = match ptr.checked_add(len) {
+        Some(end) => end,
+        None => return ERR_BAD_BUFFER,
+    };
+
+    let mut page = ptr & !0xfff;
+    loop {
+        if translate_user_read_page(root_pa, page).is_none() {
+            return ERR_BAD_BUFFER;
+        }
+        let page_end = match page.checked_add(0x1000) {
+            Some(end) => end,
+            None => return ERR_BAD_BUFFER,
+        };
+        if end <= page_end {
+            break;
+        }
+        page = page_end;
+    }
+
+    let mut addr = ptr;
+    let mut remaining = len;
+    while remaining > 0 {
+        let page = addr & !0xfff;
+        let offset = addr & 0xfff;
+        let chunk = core::cmp::min(remaining, 0x1000 - offset);
+        let page_pa = match translate_user_read_page(root_pa, page) {
+            Some(pa) => pa,
+            None => return ERR_BAD_BUFFER,
+        };
+        for i in 0..chunk {
+            console::put_byte(read8(page_pa + offset + i));
+        }
+        addr += chunk;
+        remaining -= chunk;
+    }
+    len
+}
+
+/// Translate an aligned user page virtual address for a read. Returns the
+/// physical page base if the page has user read permission.
+fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
+    let page_va = page_va & !0xfff;
+    let l1_index = (page_va >> 22) & 0x3ff;
+    let l1 = read32(root_pa + l1_index * 4);
+    let flags = l1 & 0xff;
+    if flags & PTE_V == 0 {
+        return None;
+    }
+
+    if flags & (PTE_R | PTE_W | PTE_X) != 0 {
+        // A superpage leaf. It must be aligned, user-readable and not have W
+        // without R.
+        if flags & PTE_R == 0 || flags & PTE_U == 0 || flags & PTE_W != 0 && flags & PTE_R == 0 {
+            return None;
+        }
+        let ppn = l1 >> 10;
+        if ppn & 0x3ff != 0 {
+            return None;
+        }
+        let pa = ((ppn as u64) << 12) | ((page_va & 0x3f_f000) as u64);
+        if pa > u32::MAX as u64 {
+            return None;
+        }
+        return Some(pa as u32);
+    }
+
+    // Pointer to a level-0 table.
+    let l0_ppn = l1 >> 10;
+    if l0_ppn >= 0x10_0000 {
+        return None;
+    }
+    let l0 = read32((l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4);
+    let flags = l0 & 0xff;
+    if flags & PTE_V == 0 || flags & PTE_R == 0 || flags & PTE_U == 0 {
+        return None;
+    }
+    if flags & PTE_W != 0 && flags & PTE_R == 0 {
+        return None;
+    }
+    let ppn = l0 >> 10;
+    if ppn >= 0x10_0000 {
+        return None;
+    }
+    Some(ppn << 12)
+}
+
+fn finish_processes(state: &State) -> ! {
+    let exit_ok = state
+        .processes
+        .iter()
+        .all(|process| process.exited && process.exit_code == 0);
+    let p0 = read32(state.processes[0].data_addr + USER_COUNTER_OFFSET);
+    let p1 = read32(state.processes[1].data_addr + USER_COUNTER_OFFSET);
+    console::write_str("kernel: all processes exited\n");
+    if exit_ok
+        && state.writes >= MAX_PROCS as u32
+        && state.yields > 0
+        && state.exits == MAX_PROCS as u32
+        && p0 > 0
+        && p1 > 0
+    {
+        console::write_str("kernel: syscalls ok\n");
+        halt(0);
+    } else {
+        console::write_str("kernel: syscall check failed\n");
+        halt(1);
+    }
 }
 
 #[panic_handler]
@@ -549,6 +820,16 @@ fn read32(addr: u32) -> u32 {
 fn write32(addr: u32, value: u32) {
     unsafe {
         core::ptr::write_volatile(addr as *mut u32, value);
+    }
+}
+
+fn read8(addr: u32) -> u8 {
+    unsafe { core::ptr::read_volatile(addr as *const u8) }
+}
+
+fn write8(addr: u32, value: u8) {
+    unsafe {
+        core::ptr::write_volatile(addr as *mut u8, value);
     }
 }
 
