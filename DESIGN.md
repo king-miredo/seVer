@@ -1,6 +1,6 @@
 # seVer - Design
 
-seVer (simple extraneous Virtual environment, retro) is a small virtual computer: a 1-bit windowed desktop that runs as a program on a normal OS and on small Linux boards like the Pi Zero. It has its own programs, files and display.
+seVer (simple extraneous Virtual environment, retro) is a small virtual computer: a windowed desktop with a 16-level gray display by default (and an optional full-color mode) that runs as a program on a normal OS and on small Linux boards like the Pi Zero. It has its own programs, files and display.
 
 How to read this file:
 
@@ -11,14 +11,14 @@ How to read this file:
 
 ## Goals
 
-- **Oldschool**: 1-bit display, GNU Unifont, small, fast boot, runs on a Pi Zero, simple apps, Lua scripting.
+- **Oldschool**: 16-level gray display by default (black to white, with a user-chosen color ramp), GNU Unifont, small, fast boot, runs on a Pi Zero, simple apps, Lua scripting. The UI can stay pure black and white on gray values 0 and 15.
 - **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
 - Small and fast is the name of the game.
 
 ## System pieces
 
 1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer is the real window size in physical pixels.
-2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, framebuffer, input, sound, a network and a host bridge. Guest code sees only this.
+2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, display and draw engine, input, sound, a network and a host bridge. Guest code sees only this.
 3. **Environment** - the OS inside the machine: kernel, window server, file system and built-in apps.
 
 The runner is the only part that knows the host OS. The same disk image runs on every host.
@@ -42,6 +42,31 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome fit inside it.
 - **Chrome: 16px title row plus 16px task bar, always visible.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - The task bar lists open apps and the clock.
+
+### Screen modes
+
+- **Two screen modes: 16-level gray (default) and 32-bit full color.** The user picks the mode at boot or in settings. Apps ask the OS which mode is active. Color is much heavier, so it is optional.
+- **Gray format:** 4 bits per pixel, values 0 to 15. 0 is dark and 15 is bright. A 640x360 gray screen is 115,200 bytes.
+- **Color ramp:** the display has a 16-entry ramp. Each entry is an RGB color. A gray value maps to a screen color through the ramp. Default: black to white. The user can change the ramp (for example, a green screen or sepia).
+- **Apps trust only the order of gray values:** 0 is dark, 15 is bright. They do not depend on the real colors.
+- **Color format:** 32 bits per pixel, 8 bits each for red, green and blue, 8 bits unused. A 640x360 color screen is 921,600 bytes. Use a small resolution in color mode on a Pi Zero.
+- The UI can stay pure black and white on the gray display: use gray values 0 and 15.
+- 1-bit is not a mode. The old 1-bit buffer is replaced.
+
+### Draw engine (basic GPU)
+
+- **The draw engine is a basic GPU and runs on the host** as part of the VM (native Rust in the runner). It is the only path to a surface. Hardware acceleration is not in scope now.
+- **Apps never map a surface or the framebuffer.** An app that needs free-form pixels draws into its own RAM bitmap, then sends one image blit op. The source is the app's own memory; the target is a surface handle the app owns.
+- **Draw lists:** an app builds a command list in its own memory. The header names the target surface and a clip list. The list has a capped length.
+- **Clip list:** every list carries a list of clip rectangles. The engine clips each op to those rectangles.
+- **Ops (basic set):** fill rectangle, copy rectangle, mask blit, text, line, image blit. Nothing more at first.
+- **Logical colors:** a color in a list is a ramp level (0 to 15) or an RGB value. In gray mode, RGB is reduced to the nearest ramp level. In color mode, a ramp level maps through the ramp. A gray app runs in both modes without changes.
+- **Text:** the machine holds the GNU Unifont ROM. Apps do not carry the font. A text op gives a string, a position and a color.
+- **Submission:** one syscall submits a list. The kernel checks that the target surface belongs to the calling process, then passes the list to the engine. The engine checks bounds again.
+- **Synchronous run:** the engine runs the whole list at submission and returns. The capped list length keeps the guest from stalling and keeps the timer interrupt on time.
+- **Graphics are draw-list driven.** There is no direct app path to the framebuffer. Games and other free-form drawing use an app bitmap plus an image blit.
+- **The window server uses the same engine** to composite app surfaces onto the screen with a clip list.
+- Surfaces use the format of the active screen mode.
 
 ### Windows and multitasking
 
@@ -103,7 +128,12 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 - **Modes: supervisor (S) and user (U) only.** The VM resets in supervisor mode. It has no machine mode: the runner is the real machine owner and already does the machine-mode job. seVer is not a general RISC-V platform and will not boot other operating systems.
 - **MMU: Sv32 paging.** 4 KiB pages and 4 MiB superpages, two-level page tables. `satp` holds the root physical page number and the mode. Each process has its own page table. The interpreter walks the table on each access. There is no TLB yet, so `sfence.vma` is a no-op.
-- **Address space:** kernel RAM and devices are mapped as supervisor-only superpages at the same addresses in every address space (`0x8000_0000` and `0x1000_0000`). Apps get a private low virtual range. A process switch changes `satp`, not the kernel maps.
+- **Address space:** three fixed regions, the same sizes for every RAM size:
+  - `0x0000_0000`–`0x3FFF_FFFF` (1 GB): device window. Console, timer and display registers at `0x1000_0000`, framebuffer at `0x2000_0000`, and room for input, sound, disk, the draw engine and the host bridge. Supervisor-only, the same in every space.
+  - `0x4000_0000`–`0x7FFF_FFFF` (1 GB): user space. Private per process. Pages come from RAM only as the process uses them.
+  - `0x8000_0000`–`0xFFFF_FFFF` (2 GB): kernel area. An identity map of RAM. RAM above the configured size is not mapped.
+  - A process switch changes `satp`, not the supervisor maps.
+- **Page table layout:** the Sv32 root has 1024 entries: 0–255 map the device window, 256–511 map user space, 512–1023 map the kernel area. Mappings use 4 MiB superpages; 1 GB of RAM is 256 entries. Sv32 can name physical addresses above 32 bits, but the VM uses `u32` and faults above 32 bits.
 - **Protection:** pages have U, R, W and X bits. W without R is reserved and faults. Supervisor mode cannot execute user pages and needs `sstatus.SUM = 1` to load or store them. User mode needs paging: a user access with `satp` in Bare mode is an access fault.
 - **Faults:** bad accesses give separate causes: instruction, load or store page fault (12, 13, 15), access fault (1, 5, 7), misaligned load or store (4, 6, also used when an unaligned access crosses a page), illegal instruction (2), breakpoint (3), and ecall from U or S (8, 9). Instruction address misaligned is cause 0.
 - **CSRs:** `sstatus` (SIE, SPIE, SPP, SUM), `sie` and `sip` (SSIE/STIE, SSIP/STIP), `stvec`, `sscratch`, `sepc`, `scause`, `stval`, `satp`. Instructions: `sret`, `ecall`, `ebreak`, `sfence.vma` and `wfi` (no-ops), and the CSR instructions. User mode access to a supervisor CSR is an illegal instruction.
@@ -114,11 +144,12 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Machine contract (current)
 
-- **RAM**: `0x8000_0000`, 16 MB by default. 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there.
+- **RAM**: physical base `0x8000_0000`. Default 16 MB. Target 1 GB. Hard maximum 2 GB (the 32-bit address limit). 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there. The runner allocates host memory on demand, so a large `--ram` does not commit host memory up front.
 - **Console**: `0x1000_0000`. An 8-bit store writes one byte to stdout. An 8-bit load returns 0.
 - **Halt**: `0x1000_0004`. A 32-bit store stops the machine. The low byte is the exit code. A load returns 0.
 - **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write). 32-bit accesses only. A present store makes a frame ready for the runner.
-- **Framebuffer**: `0x2000_0000`. 1 bit per pixel, row-major. Pixel `(x, y)` is bit `x % 8` of byte `y * stride + x / 8`, with `stride = (width + 7) / 8`. 1 is white. 8, 16 and 32-bit loads and stores, any alignment.
+- **Framebuffer**: `0x2000_0000`. The format follows the active screen mode. Gray mode: 4 bits per pixel, two pixels per byte, row-major. Color mode: 32 bits per pixel, one word per pixel, 8 bits each for red, green and blue, row-major. 8, 16 and 32-bit loads and stores, any alignment. Only the window server may access the screen surface; apps use the draw engine.
+- **Draw engine:** a device in the device window. The guest submits a draw list and the VM runs it. The register layout and the draw list format are not set yet.
 - **Bad accesses fault.** A device register accepts only its listed width at its exact address. Any other device access, or an access to an unmapped address, gives a load or store access fault.
 - **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. The VM starts with RAM zeroed.
 - **One source of truth**: the memory map constants live in the `sver-abi` crate. Both the VM and programs use it.
@@ -128,12 +159,14 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - 632x320 = 79 x 20 Unifont cells (8x16). That is the safe zone.
 - 640x360 = 80 x 22.5 cells. 640x333 = the viewport left by host decorations on 1080p at 3x.
 - 1920x1080 = 640x360 x 3. 1920x1200 = 640x400 x 3 = 80 x 25 cells. 2560x1440 = 640x360 x 4.
-- A 1920x1200 1-bit framebuffer is only 288 KB.
+- Screen memory at 640x360: gray (4-bit) 115,200 bytes; color (32-bit) 921,600 bytes.
+- Screen memory at 1920x1200: gray 1,152,000 bytes; color 9,216,000 bytes.
+- The old 1-bit buffer at 1920x1200 was 288 KB. Gray mode is 4x that; color mode is 32x.
 - A Unifont row is 16px, so chrome in multiples of 16px keeps the text grid clean.
 
 ## Display model and safe zone
 
-- The framebuffer is the real window or screen size in physical pixels. The runner is DPI-aware: it uses physical pixels, not OS-scaled logical pixels. A 125% OS scale on a non-DPI-aware runner would blur a 1-bit image.
+- The framebuffer is the real window or screen size in physical pixels. The runner is DPI-aware: it uses physical pixels, not OS-scaled logical pixels. A 125% OS scale on a non-DPI-aware runner would blur the pixels.
 - The user picks an integer UI scale (1x, 2x, 3x). Logical viewport = framebuffer size / scale. The OS tells apps the logical size and the scale. No fractional stretch.
 - On a 1920x1200 panel: 1x gives 1920x1200 (240x75 cells), 2x gives 960x600 (120x37 cells), 3x gives 640x400 (80x25 cells). On 1920x1080: 2x gives 960x540, 3x gives 640x360.
 - Host decorations shrink the viewport. Example: 1080p, 100% OS scale, UI scale 3, maximized window. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area ~1920x1000, logical viewport 640x333.
@@ -143,11 +176,11 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Window and event model
 
-- A window server owns the screen. Apps talk to it by syscalls: create window, draw rect/text/bitmap, present, get events (key, mouse, resize, close), set title.
-- Each app draws into its own 1-bit surface. The server blits it into the screen with clipping.
+- A window server owns the screen. Apps talk to it by syscalls: create window, submit draw lists, present, get events (key, mouse, resize, close), set title.
+- Each app draws into its own surface through the draw engine. The server composites surfaces into the screen with a clip list, using the same engine.
 - Each app has one event loop. A blocking "next event" call yields the CPU when no events are ready. Timers also deliver events.
 - Global shortcuts (e.g. cycle windows) are handled by the server. All other keys go to the focused window.
-- The mouse cursor is a small 1-bit sprite drawn by the server on top. No hover effects unless an app wants them.
+- The mouse cursor is a small sprite drawn by the server on top. No hover effects unless an app wants them.
 
 ## Networking details
 
@@ -173,7 +206,7 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 ## Proposed (tentative)
 
-- **Machine**: 16 MB RAM default, configurable. A text console for debug, a 1-bit framebuffer, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
+- **Machine**: 16 MB RAM default, configurable. A text console for debug, a framebuffer in the active screen mode, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
 - **Kernel**: Rust, `no_std`, runs inside the VM. System calls by `ecall`.
 - **Font**: GNU Unifont 8x16 as the only font at first. A tiny 5x7/6x8 font can be added for 8px chrome.
 - **Chrome details**: an 8px icon-only bar is an optional later layout for 1x.
@@ -181,8 +214,10 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 - **File system format**: small custom FS (superblock, 4 KiB blocks, allocation map, directories as files). Host tools: `mkimage`, `import`, `export`, `compact`.
 - **Built-in apps for v0**: text editor, file manager, shell/terminal, settings.
 - **Later host integration**: drag and drop from the host, "open with seVer". Dropped files become a host event; the system copies them to a temp folder and tells the app.
-- **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, GPU.
+- **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, hardware acceleration for the draw engine, 3D.
 
 ## Open topics to brainstorm
 
 Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.
+
+Draw engine details: the draw list binary format, clip list rules and limits, draw engine register layout, display mode and ramp registers, and pixel byte order.
