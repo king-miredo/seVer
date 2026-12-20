@@ -32,7 +32,7 @@ Everything below the original notes is a proposal for discussion unless it is un
 
 ## In one sentence
 
-seVer is a small virtual computer: a 1-bit windowed desktop that runs in a window on a normal OS (and on small Linux boards like the Pi Zero), with its own programs, files and display.
+seVer is a small virtual computer: a windowed desktop with a 16-level gray display by default (optional 32-bit color) that runs in a window on a normal OS (and on small Linux boards like the Pi Zero), with its own programs, files and display.
 
 ## Three pieces
 
@@ -49,11 +49,13 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **VM ISA: RISC-V RV32 (I + M + C)**, user and supervisor mode, Sv32 paging. No machine mode: the runner owns the machine, and seVer will not run other operating systems. Real toolchains exist (rustc, LLVM, GCC, Zig, TCC). A basic interpreter is a few hundred lines of Rust; a JIT can come later. RV32IM is implemented; C (compressed) is planned. No F or D: soft-float keeps the process state small; add F later only if float-heavy apps are too slow.
 - **Apps: Rust `no_std` SDK** as the main path. A built-in scripting language (Lua) comes later.
 - **Display: arbitrary resolution.** The framebuffer is the actual window or screen size in physical pixels. The UI uses an integer scale (1x, 2x, 3x). 640x360 is the minimum logical target, not a fixed canvas. The runner must be DPI-aware.
+- **Display modes: 16-level gray (default) and 32-bit full color.** Gray is 4 bits per pixel, values 0–15. A 16-entry RGB ramp maps gray to screen color; default is black to white, and the user can change it. Apps trust only the order (0 dark, 15 bright). Color is 32 bits per pixel, 8 bits each for red, green and blue, and is optional and much heavier. 1-bit is not a mode.
+- **Draw engine: a basic GPU in the VM, run on the host.** Draw lists with a clip list and a capped length, run synchronously. Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit. Logical colors (ramp level or RGB). Apps never map a surface or the framebuffer; free-form pixels use an app bitmap plus image blit. One syscall per list; the kernel checks surface ownership. The window server composites with the same engine. Unifont lives in the machine. No hardware acceleration now.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome must fit inside it. See "Display model and the safe zone".
 - **Chrome: 16px title row plus 16px task bar, always visible, inside the safe zone.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - **Windows: floating.** Drag by title bar, resize, close, click to focus. No tiling.
 - **Multitasking: several apps visible at once.** Preemptive round-robin, own address space per process.
-- **Memory protection: supervisor and user modes only, Sv32 paging.** Two-level page tables, 4 KiB pages and 4 MiB superpages. `satp` holds the root page number and mode; each process has its own table. Kernel RAM (`0x8000_0000`) and devices (`0x1000_0000`) are supervisor-only superpages mapped the same way in every address space; apps get a private low virtual range. Pages have U/R/W/X bits; W without R is invalid; the kernel cannot touch user pages unless `sstatus.SUM = 1`; user mode needs paging on. Bad accesses give separate page-fault and access-fault causes. Hardware sets A and D; unaligned access may not cross a page.
+- **Memory protection: supervisor and user modes only, Sv32 paging.** Two-level page tables, 4 KiB pages and 4 MiB superpages. `satp` holds the root page number and mode; each process has its own table. Three fixed regions: device window `0x0000_0000`–`0x3FFF_FFFF` (1 GB, supervisor-only, same in every space), user space `0x4000_0000`–`0x7FFF_FFFF` (1 GB, private per process), kernel area `0x8000_0000`–`0xFFFF_FFFF` (2 GB, identity map of RAM). Sv32 root entries 0–255 map devices, 256–511 user, 512–1023 kernel. RAM base `0x8000_0000`, default 16 MB, target 1 GB, hard max 2 GB; host RAM is allocated on demand. Pages have U/R/W/X bits; W without R is invalid; the kernel cannot touch user pages unless `sstatus.SUM = 1`; user mode needs paging on. Bad accesses give separate page-fault and access-fault causes. Hardware sets A and D; unaligned access may not cross a page.
 - **Traps and timer.** Supervisor CSRs (`sstatus`, `sie`, `sip`, `stvec`, `sscratch`, `sepc`, `scause`, `stval`, `satp`), `sret`, `ecall`, `ebreak`, CSR instructions, `sfence.vma` and `wfi` as no-ops. Traps go to the handler at `stvec`; a zero `stvec` base means no handler and stops the VM. Timer at `0x1000_0200`: 64-bit `mtime` (counts instructions) and `mtimecmp`, four 32-bit registers. Supervisor timer interrupt (cause 5) preempts user code on a time slice; supervisor software interrupt (cause 1) via `sip.SSIP`.
 - **Files: custom image plus folder.** No FAT. One API, two backends.
 - **Networking: some form, via the host.** The approach is fine. It is deferred until after the first apps. A feed reader (RSS/Atom) is a good first app to aim for.
@@ -64,14 +66,14 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Still proposed (tentative)
 
-- **Machine**: 16 MB RAM default, configurable. Timer interrupt, a text console for debug, a 1-bit framebuffer, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
+- **Machine**: 16 MB RAM default, configurable. Timer interrupt, a text console for debug, a framebuffer in the active screen mode, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
 - **Kernel**: Rust, no_std, runs inside the VM. System calls by `ecall`.
 - **Font**: GNU Unifont 8x16 as the only font at first. A tiny 5x7/6x8 pixel font can be added for 8px chrome, or chrome can have no text.
 - **Chrome details**: an 8px icon-only bar (no text or a tiny font) is an optional later layout for 1x.
 - **Windows**: 1px border, drag by title bar, resize by corner, close box, click to focus. No shadows, no transparency.
 - **Files**: image format is a small custom file system (superblock, 4 KiB blocks, allocation map, directories as files). Host tools: `mkimage`, `import`, `export`, `compact`. Folder mode is a second backend.
 - **Apps**: native VM code via the Rust SDK. Built-in apps for v0: text editor, file manager, shell/terminal, settings.
-- **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, GPU.
+- **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, hardware acceleration for the draw engine, 3D.
 
 ## Numbers that already fit together
 
@@ -79,12 +81,13 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - 632x352 = 79 x 22 Unifont cells (8x16), the size from the early notes. 640x360 is 80 x 22.5 cells.
 - 1920x1080 = 640x360 x 3.
 - 1920x1200 = 640x400 x 3 = 80 x 25 cells (the classic VGA text grid). 2560x1440 = 640x360 x 4.
-- 1-bit keeps memory tiny: a 1920x1200 framebuffer is only 288 KB.
+- Screen memory at 640x360: gray (4-bit) 115,200 bytes; color (32-bit) 921,600 bytes.
+- Screen memory at 1920x1200: gray 1,152,000 bytes; color 9,216,000 bytes. The old 1-bit buffer was 288 KB.
 - A Unifont row is 16px, so chrome in multiples of 16px keeps the text grid clean. An 8px bar needs no text or a second small font.
 
 ## Display model and the safe zone (decided)
 
-- The framebuffer is the real size of the window or screen, in physical pixels. The runner is DPI-aware: it uses the monitor's physical size, not the OS-scaled logical size. If the OS is at 125% and the runner is not DPI-aware, a 1-bit image is stretched by 125% and turns mushy.
+- The framebuffer is the real size of the window or screen, in physical pixels. The runner is DPI-aware: it uses the monitor's physical size, not the OS-scaled logical size. If the OS is at 125% and the runner is not DPI-aware, the image is stretched by 125% and turns mushy.
 - The user picks an integer UI scale (1x, 2x, 3x). The logical viewport is framebuffer size divided by the scale. The OS tells apps the logical size and the scale.
 - The OS draws in logical pixels; at 3x one logical pixel is 3x3 physical pixels. No fractional stretch.
 - Examples on a 1920x1200 panel: 1x gives 1920x1200 (240x75 cells), 2x gives 960x600 (120x37 cells), 3x gives 640x400 (80x25 cells). On 1920x1080: 3x gives 640x360 (80x22.5 cells), 2x gives 960x540.
@@ -100,11 +103,11 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Window and event model
 
-- A window server owns the screen. Apps talk to it by syscalls: create window, draw rect/text/bitmap, present, get events (key, mouse, resize, close), set title.
-- Each app draws into its own 1-bit surface. The server blits that surface into the screen with clipping. Simple and predictable.
+- A window server owns the screen. Apps talk to it by syscalls: create window, submit draw lists, present, get events (key, mouse, resize, close), set title.
+- Each app draws into its own surface through the draw engine. The surface uses the active screen mode format. The server composites surfaces into the screen with a clip list, using the same engine.
 - Each app has one event loop. A blocking "next event" call yields the CPU when no events are ready. Timers also deliver events.
 - Global shortcuts (e.g. cycle windows) are handled by the server. All other keys go to the focused window.
-- The mouse cursor is a small 1-bit sprite drawn by the server on top. No hover effects unless an app wants them.
+- The mouse cursor is a small sprite drawn by the server on top. No hover effects unless an app wants them.
 - The task bar lists open apps and the clock. It sits inside the safe zone and is always visible.
 
 ## Disk images and folders
@@ -176,7 +179,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Oldschool and modern
 
-- **Oldschool**: 1-bit, Unifont, small, boots fast, runs on a Pi Zero, simple apps, scriptable with Lua.
+- **Oldschool**: 16-level gray display by default (UI can stay pure black and white), Unifont, small, boots fast, runs on a Pi Zero, simple apps, scriptable with Lua.
 - **Modern**: Rust, memory protection, a real window manager, good tools, crisp output at native resolution and a chosen UI scale.
 - The same layout must work in a 632x320 safe zone and simply gets more room on bigger viewports.
 

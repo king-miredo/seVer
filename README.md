@@ -1,6 +1,6 @@
 # seVer
 
-A small 1-bit virtual computer. See `DESIGN.md` for the design, `ROADMAP.md` for milestones and status, and `seVer-design-doc` for the working notes.
+A small virtual computer. The design uses a 16-level gray display by default, with an optional 32-bit color mode. See `DESIGN.md` for the design, `ROADMAP.md` for milestones and status, and `seVer-design-doc` for the working notes.
 
 ## Layout
 
@@ -27,11 +27,21 @@ mode (kernel) and user mode (apps), plus Sv32 paging with a per-process page
 table. Details are in `DESIGN.md` under "Memory protection and multitasking".
 The simple sample programs run in supervisor mode with paging off (bare mode).
 
-Memory map:
+Implementation status: the current VM still uses the old 1-bit framebuffer and
+eager 16 MB RAM, and has no draw engine yet. Where the text below states the
+design and the code still differs, it says so.
+
+Design memory map:
+
+- `0x0000_0000`–`0x3FFF_FFFF`: device window (1 GB). Supervisor-only, the same in every address space.
+- `0x4000_0000`–`0x7FFF_FFFF`: user space (1 GB). Private per process.
+- `0x8000_0000`–`0xFFFF_FFFF`: kernel area (2 GB). Identity map of RAM. Default RAM is 16 MB, target 1 GB, hard max 2 GB.
+
+Device map:
 
 | Address | Device | Access |
 | --- | --- | --- |
-| `0x8000_0000` | RAM (16 MB by default) | 8, 16 or 32-bit load/store, any alignment |
+| `0x8000_0000` | RAM (16 MB by default; design max 2 GB) | 8, 16 or 32-bit load/store, any alignment |
 | `0x1000_0000` | Console | 8-bit: store writes the byte to stdout, load returns 0 |
 | `0x1000_0004` | Halt | 32-bit: store stops the machine, low byte is the exit code; load returns 0 |
 | `0x1000_0100` | Display width in pixels | 32-bit load |
@@ -55,11 +65,13 @@ Device rules:
   load or store access fault in the program.
 - Traps go to the handler at `stvec`. When `stvec` has no base address (0), the
   trap is unhandled and stops the VM with an error.
-- The framebuffer is row-major, 1 bit per pixel. Pixel `(x, y)` is bit `x % 8`
-  of the byte at `y * stride + x / 8`, where `stride = (width + 7) / 8`.
-  1 is white and 0 is black.
-- The framebuffer size is `stride * height` bytes. The window size is the
-  framebuffer size.
+- Design: the framebuffer follows the active screen mode. Gray mode is 4 bits
+  per pixel (two pixels per byte); color mode is 32 bits per pixel (8 bits each
+  for red, green and blue). The current code still uses the old 1-bit format:
+  pixel `(x, y)` is bit `x % 8` of the byte at `y * stride + x / 8`, where
+  `stride = (width + 7) / 8`. 1 is white and 0 is black.
+- The framebuffer size is `stride * height` bytes, with the stride of the active
+  format. The window size is the framebuffer size.
 
 ## Runner
 
@@ -71,7 +83,7 @@ stops the runner with exit code 0. The window is limited to 60 frames per second
 sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>
 ```
 
-- `--ram` takes a byte count with an optional `K` or `M` suffix (for example `1M`).
+- `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The design maximum is 2 GB, allocated on demand. The current code accepts only `K` and `M` and allocates all RAM up front.
 - `--max-steps` stops the VM after the given number of instructions.
 - `--size` sets the framebuffer and window size in pixels (default `640x360`,
   each side from 1 to 8192).
@@ -96,8 +108,8 @@ pub extern "C" fn sver_main() -> ! {
 }
 ```
 
-`sver-abi` also has a small framebuffer helper: `display::Frame::new()`,
-`clear()`, `set_pixel(x, y, white)` and `present()`.
+`sver-abi` also has a small framebuffer helper for the current 1-bit demo:
+`display::Frame::new()`, `clear()`, `set_pixel(x, y, white)` and `present()`.
 
 ### C
 

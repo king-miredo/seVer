@@ -4,7 +4,7 @@ Read this first. Then read `DESIGN.md` for current decisions and `ROADMAP.md` fo
 
 ## What seVer is
 
-seVer is a small virtual computer: a 1-bit windowed desktop with its own programs, files and display. A Rust runner runs a RISC-V VM on the host. The guest OS inside the VM has its own kernel and apps. Programs target seVer, not the host, so porting the runner brings the whole environment along. The same disk image should run on any host.
+seVer is a small virtual computer: a windowed desktop with a 16-level gray display by default (optional 32-bit color) and its own programs, files and display. A Rust runner runs a RISC-V VM on the host. The guest OS inside the VM has its own kernel and apps. Programs target seVer, not the host, so porting the runner brings the whole environment along. The same disk image should run on any host.
 
 Keep the system small and fast. A limited system is a feature. seVer programs must not become slow, fat desktop software.
 
@@ -126,7 +126,9 @@ env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>
 - **Kernel** - supervisor-mode OS inside the VM.
 - **App** - an installed program in a folder or image with a manifest.
 - **Process** - one running instance of an app, with its own address space and page table.
-- **Surface** - a 1-bit pixel buffer.
+- **Surface** - a pixel buffer in the active screen mode format: 4-bit gray or 32-bit color.
+- **Draw engine** - the basic GPU inside the VM. Runs on the host and executes draw lists.
+- **Draw list** - a list of draw ops with a target surface and a clip list, submitted in one syscall.
 - **Frame** - a surface that has been presented to the display.
 - **Safe zone** - the 632x320 region where critical UI must fit.
 - **Logical pixel** - one UI pixel. It equals `scale` x `scale` physical pixels.
