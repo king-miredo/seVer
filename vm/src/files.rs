@@ -1,0 +1,63 @@
+//! Host file backend trait used by the VM file bridge.
+//!
+//! The VM owns the bridge registers and copies data between guest RAM and the
+//! backend. A backend maps the file API to one host folder (or, later, a disk
+//! image). Paths are already checked as UTF-8 by the bridge; the backend checks
+//! path safety and returns [`FileError`] values.
+
+/// File kinds in stat data and directory lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Dir,
+}
+
+/// File metadata returned by [`HostFiles::stat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStat {
+    pub kind: FileKind,
+    pub size: u32,
+}
+
+/// One directory entry returned by [`HostFiles::list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u32,
+}
+
+/// Errors a host file backend can return. The bridge maps them to `ERR_*`
+/// syscall error values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileError {
+    BadPath,
+    NotFound,
+    TooSmall,
+    Io,
+    NoSpace,
+    BadFd,
+}
+
+/// File operations implemented by a host backend.
+pub trait HostFiles {
+    /// Open an existing file. `write` false opens for reading; true opens for
+    /// writing without truncating. Returns a backend handle (1 or more).
+    fn open(&mut self, path: &str, write: bool) -> Result<u32, FileError>;
+    /// Read up to `buf.len()` bytes from a handle into `buf`. Returns the byte
+    /// count (0 at end of file).
+    fn read(&mut self, handle: u32, buf: &mut [u8]) -> Result<usize, FileError>;
+    /// Write bytes from `data` to a handle. Returns the byte count.
+    fn write(&mut self, handle: u32, data: &[u8]) -> Result<usize, FileError>;
+    /// Close a handle.
+    fn close(&mut self, handle: u32) -> Result<(), FileError>;
+    /// Create a new file or truncate an existing file to zero bytes.
+    fn create(&mut self, path: &str) -> Result<(), FileError>;
+    /// Delete a file. Directories cannot be deleted.
+    fn delete(&mut self, path: &str) -> Result<(), FileError>;
+    /// Return file metadata for `path`.
+    fn stat(&mut self, path: &str) -> Result<FileStat, FileError>;
+    /// List one directory. An empty path means the volume root. Entries are
+    /// sorted by name and include only regular files and directories.
+    fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, FileError>;
+}

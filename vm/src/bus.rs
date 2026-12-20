@@ -8,8 +8,16 @@ use sver_abi::draw::{
     NO_SURFACE, SURFACE_CMD, SURFACE_CREATE, SURFACE_DESTROY, SURFACE_H, SURFACE_HANDLE,
     SURFACE_W, status as draw_status,
 };
+use sver_abi::file::{
+    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
+    FILE_REGS_END, FILE_RESULT,
+};
 use sver_abi::input::{
     INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y,
+};
+use sver_abi::syscall::{
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
+    ERR_TOO_SMALL,
 };
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
@@ -19,6 +27,7 @@ use sver_abi::{
 };
 
 use crate::engine::DrawEngine;
+use crate::files::{DirEntry, FileError, FileKind, FileStat, HostFiles};
 
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
@@ -360,6 +369,10 @@ pub struct Bus {
     mouse_x: u32,
     mouse_y: u32,
     mouse_buttons: u32,
+    files: Option<Box<dyn HostFiles>>,
+    file_op: u32,
+    file_args: [u32; 4],
+    file_result: u32,
 }
 
 impl Bus {
@@ -399,7 +412,23 @@ impl Bus {
             mouse_x: 0,
             mouse_y: 0,
             mouse_buttons: 0,
+            files: None,
+            file_op: 0,
+            file_args: [0; 4],
+            file_result: 0,
         }
+    }
+
+    /// Attach the host file backend. The file bridge registers are always
+    /// present; without a backend every file operation returns `ERR_IO`.
+    pub fn set_host_files(&mut self, files: Box<dyn HostFiles>) {
+        self.files = Some(files);
+        self.file_result = 0;
+    }
+
+    /// True when a host file backend is attached.
+    pub fn has_host_files(&self) -> bool {
+        self.files.is_some()
     }
 
     pub fn ram_size(&self) -> usize {
@@ -505,11 +534,16 @@ impl Bus {
         (sver_abi::input::INPUT_BASE..INPUT_REGS_END).contains(&addr)
     }
 
+    fn in_file_regs(addr: u32) -> bool {
+        (file::FILE_BASE..FILE_REGS_END).contains(&addr)
+    }
+
     fn in_any_device_regs(addr: u32) -> bool {
         Self::in_display_regs(addr)
             || Self::in_timer_regs(addr)
             || Self::in_draw_regs(addr)
             || Self::in_input_regs(addr)
+            || Self::in_file_regs(addr)
     }
 
     fn ramp_index(addr: u32) -> Option<usize> {
@@ -582,6 +616,9 @@ impl Bus {
             MOUSE_Y => Ok(self.mouse_y),
             MOUSE_BUTTONS => Ok(self.mouse_buttons),
             _ if Self::in_input_regs(addr) => Err(BusError::BadAccess { addr }),
+            FILE_RESULT => Ok(self.file_result),
+            FILE_AVAILABLE => Ok(u32::from(self.files.is_some())),
+            _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
                     let frame = self.display.frame();
@@ -725,6 +762,35 @@ impl Bus {
             _ if Self::in_draw_regs(addr) => Err(BusError::BadAccess { addr }),
             KEY_EVENT | MOUSE_X | MOUSE_Y | MOUSE_BUTTONS => Err(BusError::BadAccess { addr }),
             _ if Self::in_input_regs(addr) => Err(BusError::BadAccess { addr }),
+            FILE_OP => {
+                self.file_op = value;
+                Ok(())
+            }
+            FILE_ARG0 => {
+                self.file_args[0] = value;
+                Ok(())
+            }
+            FILE_ARG1 => {
+                self.file_args[1] = value;
+                Ok(())
+            }
+            FILE_ARG2 => {
+                self.file_args[2] = value;
+                Ok(())
+            }
+            FILE_ARG3 => {
+                self.file_args[3] = value;
+                Ok(())
+            }
+            FILE_GO => {
+                if value != 1 {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.run_file_op();
+                Ok(())
+            }
+            FILE_RESULT | FILE_AVAILABLE => Err(BusError::BadAccess { addr }),
+            _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
                 if let Some(offset) = self.fb_offset(addr, 4) {
@@ -736,6 +802,203 @@ impl Bus {
                 Ok(())
             }
         }
+    }
+
+    /// Run the pending host file operation and store its result.
+    fn run_file_op(&mut self) {
+        if self.files.is_none() {
+            self.file_result = ERR_IO;
+            return;
+        }
+        let op = self.file_op;
+        let args = self.file_args;
+        match op {
+            file::op::OPEN => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                let write = match args[2] {
+                    file::open_mode::READ => false,
+                    file::open_mode::WRITE => true,
+                    _ => {
+                        self.file_result = ERR_BAD_COMMAND;
+                        return;
+                    }
+                };
+                self.file_result = match self.files.as_mut().unwrap().open(&path, write) {
+                    Ok(handle) => handle,
+                    Err(error) => file_error(error),
+                };
+            }
+            file::op::READ => {
+                let handle = args[0];
+                let len = args[2] as usize;
+                if len > file::FILE_IO_MAX {
+                    self.file_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                if len > 0 && self.ram_offset(args[1], len).is_err() {
+                    self.file_result = ERR_BAD_BUFFER;
+                    return;
+                }
+                let mut buffer = vec![0u8; len];
+                let result = self.files.as_mut().unwrap().read(handle, &mut buffer);
+                self.file_result = match result {
+                    Ok(count) => {
+                        let count = count.min(len);
+                        if count > 0 {
+                            match self.put_guest_bytes(args[1], &buffer[..count]) {
+                                Ok(()) => count as u32,
+                                Err(error) => error,
+                            }
+                        } else {
+                            0
+                        }
+                    }
+                    Err(error) => file_error(error),
+                };
+            }
+            file::op::WRITE => {
+                let handle = args[0];
+                let len = args[2] as usize;
+                if len > file::FILE_IO_MAX {
+                    self.file_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                let data = match self.guest_bytes(args[1], len) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                self.file_result = match self.files.as_mut().unwrap().write(handle, &data) {
+                    Ok(count) => count as u32,
+                    Err(error) => file_error(error),
+                };
+            }
+            file::op::CLOSE => {
+                self.file_result = match self.files.as_mut().unwrap().close(args[0]) {
+                    Ok(()) => 0,
+                    Err(error) => file_error(error),
+                };
+            }
+            file::op::STAT => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                if self.ram_offset(args[2], file::FILE_STAT_BYTES).is_err() {
+                    self.file_result = ERR_BAD_BUFFER;
+                    return;
+                }
+                let stat = match self.files.as_mut().unwrap().stat(&path) {
+                    Ok(stat) => stat,
+                    Err(error) => {
+                        self.file_result = file_error(error);
+                        return;
+                    }
+                };
+                let bytes = encode_stat(stat);
+                self.file_result = match self.put_guest_bytes(args[2], &bytes) {
+                    Ok(()) => file::FILE_STAT_BYTES as u32,
+                    Err(error) => error,
+                };
+            }
+            file::op::LIST => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                let out_len = args[3] as usize;
+                if out_len > file::FILE_IO_MAX {
+                    self.file_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                let entries = match self.files.as_mut().unwrap().list(&path) {
+                    Ok(entries) => entries,
+                    Err(error) => {
+                        self.file_result = file_error(error);
+                        return;
+                    }
+                };
+                let bytes = encode_list(&entries);
+                if bytes.len() > out_len {
+                    self.file_result = ERR_TOO_SMALL;
+                    return;
+                }
+                self.file_result = match self.put_guest_bytes(args[2], &bytes) {
+                    Ok(()) => bytes.len() as u32,
+                    Err(error) => error,
+                };
+            }
+            file::op::CREATE => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                self.file_result = match self.files.as_mut().unwrap().create(&path) {
+                    Ok(()) => 0,
+                    Err(error) => file_error(error),
+                };
+            }
+            file::op::DELETE => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                self.file_result = match self.files.as_mut().unwrap().delete(&path) {
+                    Ok(()) => 0,
+                    Err(error) => file_error(error),
+                };
+            }
+            _ => self.file_result = ERR_BAD_COMMAND,
+        }
+    }
+
+    fn guest_bytes(&self, addr: u32, len: usize) -> Result<Vec<u8>, u32> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let offset = self.ram_offset(addr, len).map_err(|_| ERR_BAD_BUFFER)?;
+        let mut bytes = vec![0u8; len];
+        self.ram.read_bytes(offset, &mut bytes);
+        Ok(bytes)
+    }
+
+    fn put_guest_bytes(&mut self, addr: u32, bytes: &[u8]) -> Result<(), u32> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let offset = self.ram_offset(addr, bytes.len()).map_err(|_| ERR_BAD_BUFFER)?;
+        self.ram.write(offset, bytes);
+        Ok(())
+    }
+
+    fn guest_path(&self, addr: u32, len: u32) -> Result<String, u32> {
+        if len as usize > file::FILE_PATH_MAX {
+            return Err(ERR_BAD_PATH);
+        }
+        let bytes = self.guest_bytes(addr, len as usize)?;
+        core::str::from_utf8(&bytes)
+            .map(|path| path.to_string())
+            .map_err(|_| ERR_BAD_PATH)
     }
 
     /// Snapshot the list buffer from RAM and run it on the draw engine.
@@ -763,4 +1026,43 @@ impl Bus {
         };
         self.draw_status = status;
     }
+}
+
+fn file_error(error: FileError) -> u32 {
+    match error {
+        FileError::BadPath => ERR_BAD_PATH,
+        FileError::NotFound => ERR_NOT_FOUND,
+        FileError::TooSmall => ERR_TOO_SMALL,
+        FileError::Io => ERR_IO,
+        FileError::NoSpace => sver_abi::syscall::ERR_NO_SPACE,
+        FileError::BadFd => ERR_BAD_FD,
+    }
+}
+
+fn kind_value(kind: FileKind) -> u32 {
+    match kind {
+        FileKind::File => file::kind::FILE,
+        FileKind::Dir => file::kind::DIR,
+    }
+}
+
+fn encode_stat(stat: FileStat) -> [u8; file::FILE_STAT_BYTES] {
+    let mut bytes = [0u8; file::FILE_STAT_BYTES];
+    bytes[..4].copy_from_slice(&kind_value(stat.kind).to_le_bytes());
+    bytes[4..8].copy_from_slice(&stat.size.to_le_bytes());
+    bytes
+}
+
+fn encode_list(entries: &[DirEntry]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for entry in entries {
+        let name = entry.name.as_bytes();
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&kind_value(entry.kind).to_le_bytes());
+        bytes.extend_from_slice(&entry.size.to_le_bytes());
+        bytes.extend_from_slice(name);
+        let padding = file::list_entry_bytes(name.len()) - file::FILE_LIST_HEADER_BYTES - name.len();
+        bytes.resize(bytes.len() + padding, 0);
+    }
+    bytes
 }

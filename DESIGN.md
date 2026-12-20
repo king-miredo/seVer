@@ -109,6 +109,10 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ### Files
 
 - **Custom disk image plus folder mode.** No FAT. One API, two backends.
+- **File API:** `file_open`, `file_read`, `file_write`, `file_close`, `file_stat`, `file_list`, `file_create` and `file_delete`. Files open sequentially; there is no seek yet. `file_create` creates or truncates a file. `file_open` for writing does not truncate. Directories cannot be created or deleted through the API. An empty path in `file_list` lists the volume root. Each process has up to 8 open file descriptors; the host bridge allows up to 16 open files.
+- **Paths:** relative to the volume root, separated by `/`. Absolute paths, empty parts, `.`, `..`, NUL, non-UTF-8 and symlinks are rejected. The volume stays inside its root folder.
+- **Host file bridge:** the kernel sends file operations to MMIO registers at `0x1000_0500`; the VM checks guest RAM ranges and calls the host backend. The runner attaches one host folder with `--folder <dir>`. Without a folder, file calls return `ERR_IO`. The VM trait `HostFiles` is the same for folder and image backends later.
+- **Data limits:** paths are at most 255 bytes. Each read, write or list call moves at most 4096 bytes. `file_stat` returns kind (`1` file, `2` dir) and size as two little-endian `u32` words. `file_list` records are `[name_len, kind, size, name bytes, zero pad to 4 bytes]`; the list buffer must hold all entries, or the call returns `ERR_TOO_SMALL`.
 - Images are a single host file, sparse on disk, and grow as blocks are allocated. A `compact` tool can shrink them.
 - Folder mode is for development and for users who want files in a normal place. Image mode is for shipping a self-contained disk.
 - An app is a folder or an image with a manifest. "Install" means "copy it in".
@@ -162,7 +166,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Modes: supervisor (S) and user (U) only.** The VM resets in supervisor mode. It has no machine mode: the runner is the real machine owner and already does the machine-mode job. seVer is not a general RISC-V platform and will not boot other operating systems.
 - **MMU: Sv32 paging.** 4 KiB pages and 4 MiB superpages, two-level page tables. `satp` holds the root physical page number and the mode. Each process has its own page table. The interpreter walks the table on each access. There is no TLB yet, so `sfence.vma` is a no-op.
 - **Address space:** three fixed regions, the same sizes for every RAM size:
-  - `0x0000_0000`–`0x3FFF_FFFF` (1 GB): device window. Console, timer and display registers at `0x1000_0000`, framebuffer at `0x2000_0000`, and room for input, sound, disk, the draw engine and the host bridge. Supervisor-only, the same in every space.
+  - `0x0000_0000`–`0x3FFF_FFFF` (1 GB): device window. Console, timer and display registers at `0x1000_0000`, framebuffer at `0x2000_0000`, draw engine at `0x1000_0300`, input at `0x1000_0400`, host file bridge at `0x1000_0500`, and room for sound, disk and the rest of the host bridge. Supervisor-only, the same in every space.
   - `0x4000_0000`–`0x7FFF_FFFF` (1 GB): user space. Private per process. Pages come from RAM only as the process uses them.
   - `0x8000_0000`–`0xFFFF_FFFF` (2 GB): kernel area. An identity map of RAM. RAM above the configured size is not mapped.
   - A process switch changes `satp`, not the supervisor maps.
@@ -175,11 +179,11 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Timer:** memory-mapped 64-bit `mtime` (read-only) and `mtimecmp` at `0x1000_0200`, as four 32-bit registers. `mtime` counts executed instructions, one per step, so tests are deterministic. The timer interrupt is pending while `mtime >= mtimecmp`. The kernel round-robins processes on the timer interrupt.
 - **Page table details:** the hardware sets A on any access and D on stores, so there are no A/D faults. Page table walks only read RAM. A physical address above 32 bits is an access fault.
 
-- **Kernel (skeleton):** `kernel/` is a `no_std` Rust crate with its own linker script. For now it is a flat binary at `0x8000_0000`, loaded by the same runner. `_start` sets the boot stack and clears `.bss`. `stvec` uses direct mode, and the trap entry saves all general-purpose registers on a separate trap stack (swapped with `sscratch`) before it calls Rust. Each process has its own Sv32 root table and 4 KiB user code and data pages at `0x4000_0000`; device and kernel areas are identity-mapped with supervisor superpages, currently for the default 16 MiB of RAM. On the timer interrupt, the kernel saves the current process frame, switches `satp`, selects the next runnable process in round-robin order, restores that frame and returns with `sret`. User calls use `ecall`; the kernel handles them in the same trap path, checks user buffers before copying, and includes a small window server. The current demo has two fixed apps written in assembly and copied from kernel read-only data into each process's code page. They create and draw windows, present each frame and yield; the kernel halts after both windows are closed and both apps exit. Process creation and the image format come later.
+- **Kernel (skeleton):** `kernel/` is a `no_std` Rust crate with its own linker script. For now it is a flat binary at `0x8000_0000`, loaded by the same runner. `_start` sets the boot stack and clears `.bss`. `stvec` uses direct mode, and the trap entry saves all general-purpose registers on a separate trap stack (swapped with `sscratch`) before it calls Rust. Each process has its own Sv32 root table and 4 KiB user code and data pages at `0x4000_0000`; device and kernel areas are identity-mapped with supervisor superpages, currently for the default 16 MiB of RAM. On the timer interrupt, the kernel saves the current process frame, switches `satp`, selects the next runnable process in round-robin order, restores that frame and returns with `sret`. User calls use `ecall`; the kernel handles them in the same trap path, checks user buffers before copying, and includes a small window server and the file syscalls. The current demo has two fixed apps written in assembly and copied from kernel read-only data into each process's code page. They create and draw windows, present each frame and yield; the kernel halts after both windows are closed and both apps exit. When the runner has a folder, process 0 first runs a file self-test (create, open, write, close, read back, stat, list, delete) and prints `files: ok`; other processes skip it. Process creation and the image format come later.
 
 ### Syscall ABI
 
-- **Calling convention:** user code executes `ecall` with the syscall number in `a7`, arguments in `a0`, `a1` and `a2`, and the result in `a0`. The kernel handles the call and returns to the instruction after `ecall`.
+- **Calling convention:** user code executes `ecall` with the syscall number in `a7`, arguments in `a0`, `a1`, `a2` and `a3`, and the result in `a0`. The kernel handles the call and returns to the instruction after `ecall`. A result is a value when it is below `ERR_NO_SPACE`; errors are at or above it (negative as signed 32-bit). `sver_abi::syscall::is_error` tests this.
 - **`yield` (0):** saves the current process and switches to the next runnable process. It returns 0 when the caller runs again.
 - **`exit` (1):** marks the process exited with the code in `a0` and switches to the next runnable process. The kernel halts when every process has exited.
 - **`console_write` (2):** copies `a1` bytes from the user address in `a0` to the console and returns the byte count. The kernel checks every page before writing. Bad, unmapped or overflowing memory returns `ERR_BAD_BUFFER` (`0xFFFF_FFFF`) and writes nothing.
@@ -188,7 +192,15 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **`window_set_title` (5):** sets the title of window `a0` from the user bytes at `a1`, length `a2`.
 - **`window_present` (6):** checks that window `a0` belongs to the caller, composites the screen and presents it. Returns 0 or `ERR_BAD_WINDOW`.
 - **`window_get_event` (7):** pops the next event for window `a0`: 0 when none, `WINDOW_EVENT_CLOSE` (1), or `ERR_BAD_WINDOW`.
-- **Errors:** an unknown syscall number returns `ERR_BAD_NUMBER` (`0xFFFF_FFFE`). A bad, closed or unowned window returns `ERR_BAD_WINDOW` (`0xFFFF_FFFD`). Bad window arguments or no free slot return `ERR_BAD_COMMAND` (`0xFFFF_FFFC`).
+- **`file_open` (8):** `a0` path address, `a1` path length, `a2` mode (`0` read, `1` write). Opens an existing file and returns a file descriptor. Write mode does not truncate.
+- **`file_read` (9):** `a0` fd, `a1` user buffer, `a2` length. Returns the byte count, at most 4096 per call. The buffer must be user-writable.
+- **`file_write` (10):** `a0` fd, `a1` user buffer, `a2` length. Returns the byte count, at most 4096 per call. The buffer must be user-readable.
+- **`file_close` (11):** `a0` fd. Returns 0. The process exit path closes all open files.
+- **`file_stat` (12):** `a0` path address, `a1` path length, `a2` 8-byte user stat buffer (kind, size). Returns 0.
+- **`file_list` (13):** `a0` path address, `a1` path length, `a2` user buffer, `a3` buffer length. An empty path lists the root. Returns the byte count or `ERR_TOO_SMALL`.
+- **`file_create` (14):** `a0` path address, `a1` path length. Creates or truncates the file. Returns 0.
+- **`file_delete` (15):** `a0` path address, `a1` path length. Deletes a file, not a directory. Returns 0.
+- **Errors:** an unknown syscall number returns `ERR_BAD_NUMBER` (`0xFFFF_FFFE`). A bad, closed or unowned window returns `ERR_BAD_WINDOW` (`0xFFFF_FFFD`). Bad arguments or no free slot return `ERR_BAD_COMMAND` (`0xFFFF_FFFC`). `ERR_BAD_FD` (`0xFFFF_FFFB`), `ERR_BAD_PATH` (`0xFFFF_FFFA`), `ERR_NOT_FOUND` (`0xFFFF_FFF9`), `ERR_TOO_SMALL` (`0xFFFF_FFF8`), `ERR_IO` (`0xFFFF_FFF7`) and `ERR_NO_SPACE` (`0xFFFF_FFF6`) are file errors. A bad user buffer returns `ERR_BAD_BUFFER` (`0xFFFF_FFFF`).
 
 ### Window server (current)
 
@@ -218,6 +230,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
   | `+0x1C` | `SURFACE_HANDLE` | read/write | Handle input for destroy, or handle output for create. |
 
   A `GO` store checks the buffer range and alignment, copies the list out of RAM, validates and runs it, then stores the result in `STATUS`. A bad address, length or alignment sets `BAD_BUFFER`. `SURFACE_CMD` = 1 creates a surface from `SURFACE_W` and `SURFACE_H` and writes its handle; on failure the handle becomes `0xFFFF_FFFF` and `STATUS` is `BAD_COMMAND`. `SURFACE_CMD` = 2 destroys `SURFACE_HANDLE`; on success or failure the handle register becomes `0xFFFF_FFFF`, and a failed destroy sets `STATUS` to `BAD_SURFACE`. Other command values fault. Writing `GO` a value other than 1 faults.
+- **Host file bridge registers**: 32-bit access only, at `0x1000_0500`: `+0x00` operation (write), `+0x04`–`+0x10` arguments 0–3 (write), `+0x14` go (write 1 to run), `+0x18` result (read), `+0x1C` available (read, 1 when the runner has a folder). Operations: 1 open, 2 read, 3 write, 4 close, 5 stat, 6 list, 7 create, 8 delete. The VM checks guest RAM ranges, copies path and data, and calls the host backend. Bad guest ranges return `ERR_BAD_BUFFER`; unknown operations return `ERR_BAD_COMMAND`. Without a backend every operation returns `ERR_IO`.
 - **Keyboard and mouse registers**: 32-bit access only, at `0x1000_0400`:
 
   | Offset | Register | Access | Use |

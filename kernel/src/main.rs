@@ -19,7 +19,8 @@ use core::arch::{asm, global_asm, naked_asm};
 use core::cell::UnsafeCell;
 use sver_abi::console;
 use sver_abi::syscall::{
-    CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, WINDOW_CREATE,
+    CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE,
+    FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
@@ -28,6 +29,7 @@ use sver_abi::{
     USER_SPACE_BASE, halt,
 };
 
+mod files;
 mod window;
 
 global_asm!(include_str!("user_app.S"));
@@ -100,6 +102,7 @@ struct Process {
     frame: TrapFrame,
     exited: bool,
     exit_code: u32,
+    fds: [u32; files::MAX_FDS],
 }
 
 impl Process {
@@ -109,6 +112,7 @@ impl Process {
             frame: TrapFrame::new(),
             exited: false,
             exit_code: 0,
+            fds: [0; files::MAX_FDS],
         }
     }
 }
@@ -432,6 +436,8 @@ fn setup_process(index: usize) {
     // Fill the per-process strings in the data page:
     //   0x070: content label for the app draw list
     //   0x400: window title
+    //   0x500: file test flag (process 0 only, when a host folder exists)
+    //   0x510: file test path, content, messages and buffers
     let title: &[u8] = if index == 0 { b"Window A" } else { b"Window B" };
     let content: &[u8] = if index == 0 { b"App A" } else { b"App B" };
     for (i, byte) in content.iter().enumerate() {
@@ -439,6 +445,21 @@ fn setup_process(index: usize) {
     }
     for (i, byte) in title.iter().enumerate() {
         write8(data_addr + 0x400 + i as u32, *byte);
+    }
+    let file_test = index == 0 && files::available();
+    write8(data_addr + 0x500, u8::from(file_test));
+    if index == 0 {
+        let strings: [(u32, &[u8]); 4] = [
+            (0x510, b"sver_test.txt"),
+            (0x520, b"hello file\n"),
+            (0x530, b"files: ok\n"),
+            (0x540, b"files: fail\n"),
+        ];
+        for (offset, bytes) in strings {
+            for (i, byte) in bytes.iter().enumerate() {
+                write8(data_addr + offset + i as u32, *byte);
+            }
+        }
     }
 
     let mut frame = TrapFrame::new();
@@ -452,6 +473,7 @@ fn setup_process(index: usize) {
         frame,
         exited: false,
         exit_code: 0,
+        fds: [0; files::MAX_FDS],
     };
 }
 
@@ -577,6 +599,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
     let arg0 = unsafe { (*frame).regs[10] };
     let arg1 = unsafe { (*frame).regs[11] };
     let arg2 = unsafe { (*frame).regs[12] };
+    let arg3 = unsafe { (*frame).regs[13] };
 
     // Return to the instruction after the `ecall`.
     unsafe {
@@ -599,6 +622,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             state.processes[current].exited = true;
             state.processes[current].exit_code = arg0;
             state.exits = state.exits.wrapping_add(1);
+            files::close_owned_by(current);
             window::close_owned_by(current);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
@@ -614,6 +638,14 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         WINDOW_PRESENT => window::present(current, arg0),
         WINDOW_GET_EVENT => window::get_event(current, arg0),
+        FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
+        FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
+        FILE_WRITE => files::write(current, root_pa(state, current), arg0, arg1, arg2),
+        FILE_CLOSE => files::close(current, arg0),
+        FILE_STAT => files::stat(root_pa(state, current), arg0, arg1, arg2),
+        FILE_LIST => files::list(root_pa(state, current), arg0, arg1, arg2, arg3),
+        FILE_CREATE => files::create(root_pa(state, current), arg0, arg1),
+        FILE_DELETE => files::delete(root_pa(state, current), arg0, arg1),
         _ => ERR_BAD_NUMBER,
     };
 
@@ -684,7 +716,39 @@ pub(crate) fn copy_user_bytes(root_pa: u32, ptr: u32, len: u32, dst: *mut u8) ->
     true
 }
 
-fn user_range_readable(root_pa: u32, ptr: u32, len: u32) -> bool {
+/// Copy kernel bytes at `src` to user memory at `ptr`. All pages are checked
+/// for user write permission before any byte is written. Returns false if the
+/// range is bad or overflows.
+pub(crate) fn copy_bytes_to_user(root_pa: u32, src: *const u8, ptr: u32, len: u32) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if !user_range_writable(root_pa, ptr, len) {
+        return false;
+    }
+    let mut addr = ptr;
+    let mut copied = 0u32;
+    let mut remaining = len;
+    while remaining > 0 {
+        let page = addr & !0xfff;
+        let offset = addr & 0xfff;
+        let chunk = core::cmp::min(remaining, 0x1000 - offset);
+        let page_pa = match translate_user_write_page(root_pa, page) {
+            Some(pa) => pa,
+            None => return false,
+        };
+        for i in 0..chunk {
+            let byte = unsafe { core::ptr::read_volatile(src.add((copied + i) as usize)) };
+            write8(page_pa + offset + i, byte);
+        }
+        addr += chunk;
+        copied += chunk;
+        remaining -= chunk;
+    }
+    true
+}
+
+pub(crate) fn user_range_readable(root_pa: u32, ptr: u32, len: u32) -> bool {
     if len == 0 {
         return true;
     }
@@ -710,6 +774,76 @@ fn user_range_readable(root_pa: u32, ptr: u32, len: u32) -> bool {
 
 /// Translate an aligned user page virtual address for a read. Returns the
 /// physical page base if the page has user read permission.
+fn user_range_writable(root_pa: u32, ptr: u32, len: u32) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let end = match ptr.checked_add(len) {
+        Some(end) => end,
+        None => return false,
+    };
+    let mut page = ptr & !0xfff;
+    loop {
+        if translate_user_write_page(root_pa, page).is_none() {
+            return false;
+        }
+        let page_end = match page.checked_add(0x1000) {
+            Some(end) => end,
+            None => return false,
+        };
+        if end <= page_end {
+            return true;
+        }
+        page = page_end;
+    }
+}
+
+/// Translate an aligned user page virtual address for a write. Returns the
+/// physical page base if the page has user read and write permission.
+fn translate_user_write_page(root_pa: u32, page_va: u32) -> Option<u32> {
+    let page_va = page_va & !0xfff;
+    let l1_index = (page_va >> 22) & 0x3ff;
+    let l1 = read32(root_pa + l1_index * 4);
+    let flags = l1 & 0xff;
+    if flags & PTE_V == 0 {
+        return None;
+    }
+
+    if flags & (PTE_R | PTE_W | PTE_X) != 0 {
+        if flags & PTE_R == 0 || flags & PTE_W == 0 || flags & PTE_U == 0 {
+            return None;
+        }
+        let ppn = l1 >> 10;
+        if ppn & 0x3ff != 0 {
+            return None;
+        }
+        let pa = ((ppn as u64) << 12) | ((page_va & 0x3f_f000) as u64);
+        if pa > u32::MAX as u64 {
+            return None;
+        }
+        return Some(pa as u32);
+    }
+
+    let l0_ppn = l1 >> 10;
+    if l0_ppn >= 0x10_0000 {
+        return None;
+    }
+    let l0 = read32((l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4);
+    let flags = l0 & 0xff;
+    if flags & PTE_V == 0
+        || flags & PTE_R == 0
+        || flags & PTE_W == 0
+        || flags & PTE_U == 0
+    {
+        return None;
+    }
+    let ppn = l0 >> 10;
+    if ppn >= 0x10_0000 {
+        return None;
+    }
+    Some(ppn << 12)
+}
+
 fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
     let page_va = page_va & !0xfff;
     let l1_index = (page_va >> 22) & 0x3ff;

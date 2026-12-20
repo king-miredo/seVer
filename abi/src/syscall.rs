@@ -1,7 +1,9 @@
 //! System call numbers and user-side call wrappers.
 //!
-//! User code executes `ecall` with the number in `a7`, arguments in `a0`, `a1`
-//! and `a2`, and receives the result in `a0`.
+//! User code executes `ecall` with the number in `a7`, arguments in `a0`, `a1`,
+//! `a2` and `a3`, and receives the result in `a0`. A result below
+//! [`crate::syscall::ERR_NO_SPACE`] is a value; an error is at or above it (and
+//! is negative as a signed 32-bit integer). Use [`is_error`] to test.
 
 #![allow(dead_code)]
 
@@ -24,15 +26,53 @@ pub const WINDOW_PRESENT: u32 = 6;
 /// Pop the next event for window `a0`: 0 when none is ready, or a
 /// `WINDOW_EVENT_*` value.
 pub const WINDOW_GET_EVENT: u32 = 7;
+/// Open a file at path `a0`, length `a1`, mode `a2` (`file::open_mode`).
+/// Returns a file descriptor.
+pub const FILE_OPEN: u32 = 8;
+/// Read up to `a2` bytes from file descriptor `a0` into the user buffer at
+/// `a1`. Returns the byte count.
+pub const FILE_READ: u32 = 9;
+/// Write up to `a2` bytes from the user buffer at `a1` to file descriptor
+/// `a0`. Returns the byte count.
+pub const FILE_WRITE: u32 = 10;
+/// Close file descriptor `a0`.
+pub const FILE_CLOSE: u32 = 11;
+/// Write the 8-byte stat record for path `a0`, length `a1`, to the user
+/// buffer at `a2`.
+pub const FILE_STAT: u32 = 12;
+/// List directory path `a0`, length `a1`, into the user buffer at `a2`,
+/// length `a3`. Returns the byte count.
+pub const FILE_LIST: u32 = 13;
+/// Create or truncate the file at path `a0`, length `a1`.
+pub const FILE_CREATE: u32 = 14;
+/// Delete the file at path `a0`, length `a1`. Directories are not deleted.
+pub const FILE_DELETE: u32 = 15;
 
-/// The user buffer is not readable or the range overflows.
+/// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
 /// The syscall number is unknown.
 pub const ERR_BAD_NUMBER: u32 = u32::MAX - 1;
 /// The window handle is unknown, closed, or not owned by the caller.
 pub const ERR_BAD_WINDOW: u32 = u32::MAX - 2;
-/// A window command has bad dimensions, title length, or no free slot.
+/// A command has bad arguments, bad dimensions, bad title length, or no slot.
 pub const ERR_BAD_COMMAND: u32 = u32::MAX - 3;
+/// The file descriptor is not open or not owned by the caller.
+pub const ERR_BAD_FD: u32 = u32::MAX - 4;
+/// The path is empty where a file is needed, too long, not UTF-8, or unsafe.
+pub const ERR_BAD_PATH: u32 = u32::MAX - 5;
+/// The path does not exist.
+pub const ERR_NOT_FOUND: u32 = u32::MAX - 6;
+/// The list buffer is too small for all directory entries.
+pub const ERR_TOO_SMALL: u32 = u32::MAX - 7;
+/// The host file operation failed, or the runner has no host folder.
+pub const ERR_IO: u32 = u32::MAX - 8;
+/// No free file descriptor or host file handle is available.
+pub const ERR_NO_SPACE: u32 = u32::MAX - 9;
+
+/// True for every syscall error value.
+pub const fn is_error(value: u32) -> bool {
+    value >= ERR_NO_SPACE
+}
 
 /// No window event is ready.
 pub const WINDOW_EVENT_NONE: u32 = 0;
@@ -42,7 +82,7 @@ pub const WINDOW_EVENT_CLOSE: u32 = 1;
 pub const WINDOW_TITLE_MAX: u32 = 31;
 
 #[cfg(target_arch = "riscv32")]
-fn call(number: u32, a0: u32, a1: u32, a2: u32) -> u32 {
+fn call(number: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
     let mut result = a0;
     // SAFETY: the kernel preserves all registers except a0 and advances sepc
     // past the ecall instruction.
@@ -52,6 +92,7 @@ fn call(number: u32, a0: u32, a1: u32, a2: u32) -> u32 {
             in("a7") number,
             in("a1") a1,
             in("a2") a2,
+            in("a3") a3,
             inlateout("a0") result,
             options(nostack)
         );
@@ -63,19 +104,19 @@ fn call(number: u32, a0: u32, a1: u32, a2: u32) -> u32 {
 /// `ERR_BAD_BUFFER` if the buffer is not readable user memory.
 #[cfg(target_arch = "riscv32")]
 pub fn console_write(bytes: &[u8]) -> u32 {
-    call(CONSOLE_WRITE, bytes.as_ptr() as u32, bytes.len() as u32, 0)
+    call(CONSOLE_WRITE, bytes.as_ptr() as u32, bytes.len() as u32, 0, 0)
 }
 
 /// Yield the CPU to the next runnable process.
 #[cfg(target_arch = "riscv32")]
 pub fn yield_now() -> u32 {
-    call(YIELD, 0, 0, 0)
+    call(YIELD, 0, 0, 0, 0)
 }
 
 /// Exit the current process with `code`. Does not return.
 #[cfg(target_arch = "riscv32")]
 pub fn exit(code: u32) -> ! {
-    let _ = call(EXIT, code, 0, 0);
+    let _ = call(EXIT, code, 0, 0, 0);
     loop {
         core::hint::spin_loop();
     }
@@ -90,6 +131,7 @@ pub fn draw_submit(words: &[u32]) -> u32 {
         words.as_ptr() as u32,
         (words.len() * 4) as u32,
         0,
+        0,
     )
 }
 
@@ -102,6 +144,7 @@ pub fn window_create(width: u16, height: u16, title: &[u8]) -> u32 {
         ((height as u32) << 16) | width as u32,
         title.as_ptr() as u32,
         title.len() as u32,
+        0,
     )
 }
 
@@ -113,17 +156,92 @@ pub fn window_set_title(handle: u32, title: &[u8]) -> u32 {
         handle,
         title.as_ptr() as u32,
         title.len() as u32,
+        0,
     )
 }
 
 /// Composite and present the screen. Returns 0 or a negative syscall error.
 #[cfg(target_arch = "riscv32")]
 pub fn window_present(handle: u32) -> u32 {
-    call(WINDOW_PRESENT, handle, 0, 0)
+    call(WINDOW_PRESENT, handle, 0, 0, 0)
 }
 
 /// Pop the next window event: 0, a `WINDOW_EVENT_*` value, or an error.
 #[cfg(target_arch = "riscv32")]
 pub fn window_get_event(handle: u32) -> u32 {
-    call(WINDOW_GET_EVENT, handle, 0, 0)
+    call(WINDOW_GET_EVENT, handle, 0, 0, 0)
+}
+
+/// Open an existing file. `write` is false for read mode and true for write
+/// mode. Returns a file descriptor, or a negative syscall error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_open(path: &[u8], write: bool) -> u32 {
+    let mode = if write {
+        crate::file::open_mode::WRITE
+    } else {
+        crate::file::open_mode::READ
+    };
+    call(FILE_OPEN, path.as_ptr() as u32, path.len() as u32, mode, 0)
+}
+
+/// Read into `buf` from an open file. Returns the byte count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_read(fd: u32, buf: &mut [u8]) -> u32 {
+    call(
+        FILE_READ,
+        fd,
+        buf.as_mut_ptr() as u32,
+        buf.len() as u32,
+        0,
+    )
+}
+
+/// Write bytes from `buf` to an open file. Returns the byte count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_write(fd: u32, buf: &[u8]) -> u32 {
+    call(FILE_WRITE, fd, buf.as_ptr() as u32, buf.len() as u32, 0)
+}
+
+/// Close an open file. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_close(fd: u32) -> u32 {
+    call(FILE_CLOSE, fd, 0, 0, 0)
+}
+
+/// Read a file or directory stat record (`file::FILE_STAT_BYTES` bytes).
+/// Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_stat(path: &[u8], out: &mut [u8; crate::file::FILE_STAT_BYTES]) -> u32 {
+    call(
+        FILE_STAT,
+        path.as_ptr() as u32,
+        path.len() as u32,
+        out.as_mut_ptr() as u32,
+        0,
+    )
+}
+
+/// List a directory. An empty path lists the volume root. Returns the byte
+/// count, `ERR_TOO_SMALL`, or another error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_list(path: &[u8], out: &mut [u8]) -> u32 {
+    call(
+        FILE_LIST,
+        path.as_ptr() as u32,
+        path.len() as u32,
+        out.as_mut_ptr() as u32,
+        out.len() as u32,
+    )
+}
+
+/// Create or truncate a file. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_create(path: &[u8]) -> u32 {
+    call(FILE_CREATE, path.as_ptr() as u32, path.len() as u32, 0, 0)
+}
+
+/// Delete a file. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_delete(path: &[u8]) -> u32 {
+    call(FILE_DELETE, path.as_ptr() as u32, path.len() as u32, 0, 0)
 }

@@ -1,4 +1,5 @@
 mod cli;
+mod folder;
 mod input;
 
 use std::env;
@@ -318,6 +319,10 @@ fn run(config: Config) -> Result<u8, String> {
         config.width,
         config.height,
     );
+    if let Some(path) = &config.folder {
+        let files = folder::FolderFiles::open(path)?;
+        machine.bus.set_host_files(Box::new(files));
+    }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
 
     let mut window: Option<HostWindow> = None;

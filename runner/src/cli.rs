@@ -5,8 +5,7 @@ use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, M
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
 
-pub const USAGE: &str =
-    "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] <program.bin>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] <program.bin>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -16,6 +15,7 @@ pub struct Config {
     pub width: usize,
     pub height: usize,
     pub scale: u32,
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,7 @@ where
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
+    let mut folder: Option<String> = None;
     let mut path: Option<String> = None;
     let mut args = args.into_iter();
 
@@ -104,6 +105,10 @@ where
                     return Err(CliError::ScaleOutOfRange(value));
                 }
             }
+            "--folder" => {
+                let value = args.next().ok_or(CliError::MissingValue("--folder"))?;
+                folder = Some(value);
+            }
             _ if arg.starts_with('-') => return Err(CliError::UnknownOption(arg)),
             _ => {
                 if path.is_some() {
@@ -122,6 +127,7 @@ where
         width,
         height,
         scale,
+        folder,
     }))
 }
 
@@ -188,6 +194,7 @@ mod tests {
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
         );
         assert_eq!(config.scale, 1);
+        assert_eq!(config.folder, None);
     }
 
     #[test]
@@ -197,6 +204,8 @@ mod tests {
             "320x200",
             "--scale",
             "2",
+            "--folder",
+            "/tmp/share",
             "--ram",
             "2M",
             "prog.bin",
@@ -208,6 +217,7 @@ mod tests {
         assert_eq!(config.max_steps, 500);
         assert_eq!((config.width, config.height), (320, 200));
         assert_eq!(config.scale, 2);
+        assert_eq!(config.folder.as_deref(), Some("/tmp/share"));
     }
 
     #[test]
@@ -264,6 +274,7 @@ mod tests {
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
+                folder: None,
             }))
         );
         assert_eq!(

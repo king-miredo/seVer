@@ -63,6 +63,7 @@ Device map:
 | `0x1000_020C` | Timer `mtimecmp` high | 32-bit load/store |
 | `0x1000_0300` | Draw engine and surfaces | 32-bit registers, see below |
 | `0x1000_0400` | Input | 32-bit registers, see below |
+| `0x1000_0500` | Host file bridge | 32-bit registers, see below |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
@@ -119,6 +120,25 @@ keys), a special key code in bits 16–23, and flags in bits 24–31 (bit 0
 released, bit 1 shift, bit 2 ctrl, bit 3 alt). `sver_abi::input` has the event
 constants and helpers. The runner maps keys with a US layout.
 
+Host file bridge registers at `0x1000_0500`, 32-bit access only:
+
+| Offset | Register | Use |
+| --- | --- | --- |
+| `+0x00` | `OP` | Write: operation code |
+| `+0x04` | `ARG0` | Write: operation argument 0 |
+| `+0x08` | `ARG1` | Write: operation argument 1 |
+| `+0x0C` | `ARG2` | Write: operation argument 2 |
+| `+0x10` | `ARG3` | Write: operation argument 3 |
+| `+0x14` | `GO` | Write 1 to run the operation |
+| `+0x18` | `RESULT` | Read: value or `ERR_*` from the last operation |
+| `+0x1C` | `AVAILABLE` | Read: 1 when the runner has a folder, else 0 |
+
+Operations: 1 open, 2 read, 3 write, 4 close, 5 stat, 6 list, 7 create, 8
+delete. The kernel file syscalls (`file_open`, `file_read`, `file_write`,
+`file_close`, `file_stat`, `file_list`, `file_create`, `file_delete`) use this
+bridge. `sver_abi::file` has the register, op, kind and error constants plus
+list record helpers. `sver_abi::syscall` has the user wrappers.
+
 ## Runner
 
 The runner prints console bytes to stdout. It opens a window on the first
@@ -131,7 +151,7 @@ of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] <program.bin>
 ```
 
 - `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
@@ -141,6 +161,9 @@ sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] <program.b
 - `--scale` sets an integer pixel scale from 1 to 8 (default 1). `--scale 2`
   doubles the window size and each framebuffer pixel; mouse input maps back to
   framebuffer pixels. The scaled window must be at most 8192 pixels per side.
+- `--folder` sets the host folder used as the guest file volume. Paths are
+  relative to it and cannot escape it. Without this option, file syscalls
+  return `ERR_IO`.
 
 ## Writing a program
 
@@ -254,6 +277,14 @@ On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8):
 
 ```sh
 ./target/release/sver --scale 2 kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+To give the kernel a host folder volume, add `--folder`. Process 0 then runs
+the file self-test and prints `files: ok` before the windows open:
+
+```sh
+mkdir -p /tmp/sver-share
+./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move

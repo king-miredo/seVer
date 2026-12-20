@@ -88,6 +88,7 @@ pub fn halt(code: u8) -> ! {
 }
 
 pub mod draw;
+pub mod file;
 pub mod input;
 pub mod syscall;
 
@@ -286,6 +287,9 @@ mod tests {
         let timer_end = TIMER_BASE + 16;
         assert!(timer_end <= draw::DRAW_BASE);
         assert!(draw::DRAW_REGS_END <= input::INPUT_BASE);
+        assert!(input::INPUT_REGS_END <= file::FILE_BASE);
+        assert_eq!(file::FILE_AVAILABLE, file::FILE_BASE + 28);
+        assert_eq!(file::FILE_REGS_END, file::FILE_BASE + 32);
     }
 
     #[test]
@@ -329,12 +333,43 @@ mod tests {
         assert_eq!(WINDOW_SET_TITLE, 5);
         assert_eq!(WINDOW_PRESENT, 6);
         assert_eq!(WINDOW_GET_EVENT, 7);
+        assert_eq!(FILE_OPEN, 8);
+        assert_eq!(FILE_READ, 9);
+        assert_eq!(FILE_WRITE, 10);
+        assert_eq!(FILE_CLOSE, 11);
+        assert_eq!(FILE_STAT, 12);
+        assert_eq!(FILE_LIST, 13);
+        assert_eq!(FILE_CREATE, 14);
+        assert_eq!(FILE_DELETE, 15);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
         assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);
         assert_eq!(ERR_BAD_COMMAND, u32::MAX - 3);
+        assert_eq!(ERR_BAD_FD, u32::MAX - 4);
+        assert_eq!(ERR_BAD_PATH, u32::MAX - 5);
+        assert_eq!(ERR_NOT_FOUND, u32::MAX - 6);
+        assert_eq!(ERR_TOO_SMALL, u32::MAX - 7);
+        assert_eq!(ERR_IO, u32::MAX - 8);
+        assert_eq!(ERR_NO_SPACE, u32::MAX - 9);
+        assert!(is_error(ERR_BAD_BUFFER));
+        assert!(is_error(ERR_NO_SPACE));
+        assert!(!is_error(0));
+        assert!(!is_error(crate::file::FILE_IO_MAX as u32));
         assert_eq!(WINDOW_EVENT_NONE, 0);
         assert_eq!(WINDOW_EVENT_CLOSE, 1);
         assert_eq!(WINDOW_TITLE_MAX, 31);
+    }
+
+    #[test]
+    fn file_list_records_are_word_aligned() {
+        use super::file::*;
+        assert_eq!(FILE_STAT_BYTES, 8);
+        assert_eq!(list_entry_bytes(0), 12);
+        assert_eq!(list_entry_bytes(1), 16);
+        assert_eq!(list_entry_bytes(4), 16);
+        assert_eq!(list_entry_bytes(5), 20);
+        assert_eq!(read_u32_le(&[1, 2, 3, 4], 0), Some(0x0403_0201));
+        assert_eq!(read_u32_le(&[1, 2, 3], 0), None);
+        assert_eq!(read_u32_le(&[1, 2, 3, 4], 4), None);
     }
 }

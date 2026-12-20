@@ -8,6 +8,143 @@
 #   data page + 0x400: 8-byte title ("Window A" / "Window B")
 # Syscall numbers match sver_abi::syscall.
 sver_user_app_start:
+    # Optional file self-test (process 0 only, when the host folder exists).
+    # Data page: 0x500 flag, 0x510 path, 0x520 content, 0x530 ok, 0x540 fail,
+    # 0x560 list buffer, 0x700 read buffer, 0x720 stat buffer.
+    li   t0, 0x40001500
+    lbu  t0, 0(t0)
+    beqz t0, start_app
+
+    # file_create("sver_test.txt", 13)
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a7, 14
+    ecall
+    bne  a0, zero, file_fail
+
+    # fd = file_open(path, 13, FILE_OPEN_WRITE=1)
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a2, 1
+    li   a7, 8
+    ecall
+    blt  a0, zero, file_fail
+    mv   s2, a0
+
+    # n = file_write(fd, "hello file\n", 11); expect 11
+    mv   a0, s2
+    li   a1, 0x40001520
+    li   a2, 11
+    li   a7, 10
+    ecall
+    li   t0, 11
+    bne  a0, t0, file_fail
+
+    # file_close(fd); expect 0
+    mv   a0, s2
+    li   a7, 11
+    ecall
+    bne  a0, zero, file_fail
+
+    # fd = file_open(path, 13, FILE_OPEN_READ=0)
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a2, 0
+    li   a7, 8
+    ecall
+    blt  a0, zero, file_fail
+    mv   s2, a0
+
+    # n = file_read(fd, read buffer, 16); expect 11
+    mv   a0, s2
+    li   a1, 0x40001700
+    li   a2, 16
+    li   a7, 9
+    ecall
+    li   t0, 11
+    bne  a0, t0, file_fail
+
+    # Compare the read bytes with "hello file\n".
+    li   t0, 0x40001700
+    li   t1, 0x40001520
+    li   t2, 11
+file_compare:
+    beqz t2, file_compare_done
+    lbu  t3, 0(t0)
+    lbu  t4, 0(t1)
+    bne  t3, t4, file_fail
+    addi t0, t0, 1
+    addi t1, t1, 1
+    addi t2, t2, -1
+    j    file_compare
+file_compare_done:
+
+    # file_close(fd)
+    mv   a0, s2
+    li   a7, 11
+    ecall
+    bne  a0, zero, file_fail
+
+    # file_stat(path, 13, stat buffer); expect kind file and size 11
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a2, 0x40001720
+    li   a7, 12
+    ecall
+    bne  a0, zero, file_fail
+    li   t5, 0x40001720
+    lw   t0, 0(t5)
+    li   t1, 1                   # FILE_KIND_FILE
+    bne  t0, t1, file_fail
+    lw   t0, 4(t5)
+    li   t1, 11
+    bne  t0, t1, file_fail
+
+    # file_list("", 0, list buffer, 400); expect a positive byte count
+    li   a0, 0x40001510
+    li   a1, 0
+    li   a2, 0x40001560
+    li   a3, 400
+    li   a7, 13
+    ecall
+    blt  a0, zero, file_fail
+    beqz a0, file_fail
+
+    # file_delete(path, 13); expect 0
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a7, 15
+    ecall
+    bne  a0, zero, file_fail
+
+    # file_open(path, 13, READ) must fail after delete
+    li   a0, 0x40001510
+    li   a1, 13
+    li   a2, 0
+    li   a7, 8
+    ecall
+    bge  a0, zero, file_fail
+
+    # console_write("files: ok\n", 10)
+    li   a0, 0x40001530
+    li   a1, 10
+    li   a7, 2
+    ecall
+    j    start_app
+
+file_fail:
+    # console_write("files: fail\n", 12), then EXIT(1)
+    li   a0, 0x40001540
+    li   a1, 12
+    li   a7, 2
+    ecall
+    li   a0, 1
+    li   a7, 1
+    ecall
+file_fail_stop:
+    j    file_fail_stop
+
+start_app:
     # window_create(220 x 110, title at 0x4000_1400, 8 bytes)
     li   a0, 0x006e00dc
     li   a1, 0x40001400

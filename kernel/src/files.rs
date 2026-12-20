@@ -1,0 +1,255 @@
+//! Kernel file syscalls backed by the VM host file bridge.
+//!
+//! Each process has a small table of file descriptors that maps local numbers
+//! to host bridge handles. Paths and data go through static kernel staging
+//! buffers at known RAM addresses. User buffers are checked before any copy.
+
+use core::cell::UnsafeCell;
+
+use sver_abi::file::{
+    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
+    FILE_RESULT,
+};
+use sver_abi::syscall::{
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NO_SPACE, is_error,
+};
+
+use crate::{
+    STATE, copy_bytes_to_user, copy_user_bytes, read32, user_range_readable, user_range_writable,
+    write32,
+};
+
+/// File descriptors per process. Each entry holds a host bridge handle; 0
+/// means the slot is free.
+pub const MAX_FDS: usize = 8;
+
+#[repr(align(4))]
+struct Staging<const N: usize>([u8; N]);
+
+struct StagingCell<const N: usize>(UnsafeCell<Staging<N>>);
+
+// SAFETY: the kernel has one core. File syscalls run with supervisor
+// interrupts disabled and use the staging buffers one at a time.
+unsafe impl<const N: usize> Sync for StagingCell<N> {}
+
+static PATH: StagingCell<{ file::FILE_PATH_MAX }> =
+    StagingCell(UnsafeCell::new(Staging([0; file::FILE_PATH_MAX])));
+static DATA: StagingCell<{ file::FILE_IO_MAX }> =
+    StagingCell(UnsafeCell::new(Staging([0; file::FILE_IO_MAX])));
+
+fn path_ptr() -> *mut u8 {
+    PATH.0.get().cast::<u8>()
+}
+
+fn data_ptr() -> *mut u8 {
+    DATA.0.get().cast::<u8>()
+}
+
+/// True when the host provides a file folder.
+pub fn available() -> bool {
+    read32(FILE_AVAILABLE) == 1
+}
+
+fn bridge(op: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) -> u32 {
+    write32(FILE_ARG0, arg0);
+    write32(FILE_ARG1, arg1);
+    write32(FILE_ARG2, arg2);
+    write32(FILE_ARG3, arg3);
+    write32(FILE_OP, op);
+    write32(FILE_GO, 1);
+    read32(FILE_RESULT)
+}
+
+/// Copy a path from user memory into the path staging buffer.
+fn stage_path(root_pa: u32, user_ptr: u32, len: u32) -> Result<u32, u32> {
+    if len as usize > file::FILE_PATH_MAX {
+        return Err(ERR_BAD_PATH);
+    }
+    if len > 0 && !copy_user_bytes(root_pa, user_ptr, len, path_ptr()) {
+        return Err(ERR_BAD_BUFFER);
+    }
+    Ok(len)
+}
+
+fn lookup(owner: usize, fd: u32) -> Option<u32> {
+    let state = unsafe { &*STATE.0.get() };
+    let handle = *state.processes[owner].fds.get(fd as usize)?;
+    (handle != 0).then_some(handle)
+}
+
+fn set_fd(owner: usize, index: usize, handle: u32) {
+    let state = unsafe { &mut *STATE.0.get() };
+    state.processes[owner].fds[index] = handle;
+}
+
+pub fn open(owner: usize, root_pa: u32, user_ptr: u32, len: u32, mode: u32) -> u32 {
+    if mode != file::open_mode::READ && mode != file::open_mode::WRITE {
+        return ERR_BAD_COMMAND;
+    }
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let slot = {
+        let state = unsafe { &*STATE.0.get() };
+        match state.processes[owner].fds.iter().position(|&h| h == 0) {
+            Some(index) => index,
+            None => return ERR_NO_SPACE,
+        }
+    };
+    let result = bridge(
+        file::op::OPEN,
+        path_ptr() as u32,
+        len,
+        mode,
+        0,
+    );
+    if is_error(result) {
+        return result;
+    }
+    if result == 0 {
+        return ERR_IO;
+    }
+    set_fd(owner, slot, result);
+    slot as u32
+}
+
+pub fn read(owner: usize, root_pa: u32, fd: u32, user_ptr: u32, len: u32) -> u32 {
+    let handle = match lookup(owner, fd) {
+        Some(handle) => handle,
+        None => return ERR_BAD_FD,
+    };
+    let count = (len as usize).min(file::FILE_IO_MAX) as u32;
+    if count == 0 {
+        return 0;
+    }
+    if !user_range_writable(root_pa, user_ptr, count) {
+        return ERR_BAD_BUFFER;
+    }
+    let result = bridge(file::op::READ, handle, data_ptr() as u32, count, 0);
+    if is_error(result) {
+        return result;
+    }
+    let result = result.min(count);
+    if result > 0 && !copy_bytes_to_user(root_pa, data_ptr(), user_ptr, result) {
+        return ERR_BAD_BUFFER;
+    }
+    result
+}
+
+pub fn write(owner: usize, root_pa: u32, fd: u32, user_ptr: u32, len: u32) -> u32 {
+    let handle = match lookup(owner, fd) {
+        Some(handle) => handle,
+        None => return ERR_BAD_FD,
+    };
+    let count = (len as usize).min(file::FILE_IO_MAX) as u32;
+    if count == 0 {
+        return 0;
+    }
+    if !user_range_readable(root_pa, user_ptr, count) {
+        return ERR_BAD_BUFFER;
+    }
+    if !copy_user_bytes(root_pa, user_ptr, count, data_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let result = bridge(file::op::WRITE, handle, data_ptr() as u32, count, 0);
+    if is_error(result) {
+        return result;
+    }
+    result.min(count)
+}
+
+pub fn close(owner: usize, fd: u32) -> u32 {
+    let handle = match lookup(owner, fd) {
+        Some(handle) => handle,
+        None => return ERR_BAD_FD,
+    };
+    let result = bridge(file::op::CLOSE, handle, 0, 0, 0);
+    set_fd(owner, fd as usize, 0);
+    if is_error(result) { result } else { 0 }
+}
+
+/// Close every open file of a process, for example when it exits.
+pub fn close_owned_by(owner: usize) {
+    for fd in 0..MAX_FDS as u32 {
+        if lookup(owner, fd).is_some() {
+            let _ = close(owner, fd);
+        }
+    }
+}
+
+pub fn stat(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32) -> u32 {
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    if !user_range_writable(root_pa, out_ptr, file::FILE_STAT_BYTES as u32) {
+        return ERR_BAD_BUFFER;
+    }
+    let result = bridge(
+        file::op::STAT,
+        path_ptr() as u32,
+        len,
+        data_ptr() as u32,
+        0,
+    );
+    if is_error(result) {
+        return result;
+    }
+    if result != file::FILE_STAT_BYTES as u32 {
+        return ERR_IO;
+    }
+    if !copy_bytes_to_user(
+        root_pa,
+        data_ptr(),
+        out_ptr,
+        file::FILE_STAT_BYTES as u32,
+    ) {
+        return ERR_BAD_BUFFER;
+    }
+    0
+}
+
+pub fn list(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32, out_len: u32) -> u32 {
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let count = (out_len as usize).min(file::FILE_IO_MAX) as u32;
+    if count > 0 && !user_range_writable(root_pa, out_ptr, count) {
+        return ERR_BAD_BUFFER;
+    }
+    let result = bridge(
+        file::op::LIST,
+        path_ptr() as u32,
+        len,
+        data_ptr() as u32,
+        count,
+    );
+    if is_error(result) {
+        return result;
+    }
+    let result = result.min(count);
+    if result > 0 && !copy_bytes_to_user(root_pa, data_ptr(), out_ptr, result) {
+        return ERR_BAD_BUFFER;
+    }
+    result
+}
+
+pub fn create(root_pa: u32, user_ptr: u32, len: u32) -> u32 {
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let result = bridge(file::op::CREATE, path_ptr() as u32, len, 0, 0);
+    if is_error(result) { result } else { 0 }
+}
+
+pub fn delete(root_pa: u32, user_ptr: u32, len: u32) -> u32 {
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let result = bridge(file::op::DELETE, path_ptr() as u32, len, 0, 0);
+    if is_error(result) { result } else { 0 }
+}

@@ -6,12 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (69 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays and supports integer pixel scaling with `--scale N` (default 1).
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (79 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder with `--folder <dir>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. No file system, sound or Lua yet.
+- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. File syscalls use the VM host file bridge and a host folder backend; the demo runs a file self-test with `--folder`. No image file system, sound or Lua yet.
 
 ## Milestones
 
@@ -43,9 +43,9 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] `ecall` syscall ABI.
 - [x] Window server. Two floating windows at once.
 
-### 4. File system and first apps - not started
+### 4. File system and first apps - in progress
 
-- [ ] Folder backend.
+- [x] Folder backend: file syscalls, VM host file bridge, kernel file descriptors and runner `--folder` backend.
 - [ ] Image backend plus tools (`mkimage`, `import`, `export`, `compact`).
 - [ ] Text editor and file manager as real apps.
 
@@ -85,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-File system: folder backend, then image backend and tools.
+Image backend plus tools (`mkimage`, `import`, `export`, `compact`).
