@@ -1,12 +1,24 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt;
 
 use sver_abi::display::{color_byte_offset, color_stride, gray_byte_offset, gray_stride};
+use sver_abi::draw::{
+    DRAW_GO, DRAW_LIST_ADDR, DRAW_LIST_LEN, DRAW_REGS_END, DRAW_STATUS, MAX_LIST_LEN,
+    NO_SURFACE, SURFACE_CMD, SURFACE_CREATE, SURFACE_DESTROY, SURFACE_H, SURFACE_HANDLE,
+    SURFACE_W, status as draw_status,
+};
+use sver_abi::input::{
+    INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y,
+};
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
     FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, TIMER_BASE, TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO,
 };
+
+use crate::engine::DrawEngine;
 
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
@@ -22,6 +34,8 @@ const TIMER_REGS_END: u32 = TIMER_BASE + 16;
 
 /// Size of one RAM page in bytes. RAM is allocated page by page on first write.
 const RAM_PAGE_SIZE: usize = 4096;
+/// Keyboard event queue capacity. New events are dropped when the queue is full.
+const KEY_QUEUE_CAP: usize = 256;
 
 /// Where console bytes go. The runner prints them to stdout.
 pub trait Console {
@@ -126,6 +140,24 @@ impl Ram {
             self.write8(offset + i, *byte);
         }
     }
+
+    /// Copy a byte range out of RAM. Unallocated pages read as zero.
+    fn read_bytes(&self, offset: usize, out: &mut [u8]) {
+        let mut written = 0;
+        while written < out.len() {
+            let position = offset + written;
+            let page = position / RAM_PAGE_SIZE;
+            let in_page = position % RAM_PAGE_SIZE;
+            let take = (out.len() - written).min(RAM_PAGE_SIZE - in_page);
+            match &self.pages[page] {
+                Some(data) => {
+                    out[written..written + take].copy_from_slice(&data[in_page..in_page + take]);
+                }
+                None => out[written..written + take].fill(0),
+            }
+            written += take;
+        }
+    }
 }
 
 /// Screen mode. The machine boots in gray mode.
@@ -154,15 +186,15 @@ impl DisplayMode {
     }
 }
 
-/// The screen framebuffer and its color ramp.
+/// The screen framebuffer, its color ramp and the draw engine surfaces.
 #[derive(Debug, Clone)]
 pub struct Display {
     width: u32,
     height: u32,
     mode: DisplayMode,
-    frame: Vec<u8>,
     presents: u64,
     ramp: [u32; DISPLAY_RAMP_ENTRIES],
+    engine: DrawEngine,
 }
 
 impl Display {
@@ -176,9 +208,9 @@ impl Display {
             width: width as u32,
             height: height as u32,
             mode: DisplayMode::Gray,
-            frame: vec![0; gray_stride(width) * height],
             presents: 0,
             ramp,
+            engine: DrawEngine::new(width, height, DisplayMode::Gray),
         }
     }
 
@@ -194,11 +226,11 @@ impl Display {
         self.mode
     }
 
-    /// Switch screen mode. A change resizes and clears the framebuffer.
+    /// Switch screen mode. A change clears and reformats every surface.
     pub fn set_mode(&mut self, mode: DisplayMode) {
         if self.mode != mode {
             self.mode = mode;
-            self.frame = vec![0; self.stride() * self.height as usize];
+            self.engine.reformat(mode);
         }
     }
 
@@ -213,7 +245,25 @@ impl Display {
 
     /// The raw framebuffer bytes.
     pub fn frame(&self) -> &[u8] {
-        &self.frame
+        self.engine.screen_pixels()
+    }
+
+    pub(crate) fn frame_mut(&mut self) -> &mut [u8] {
+        self.engine.screen_pixels_mut()
+    }
+
+    pub(crate) fn create_surface(&mut self, width: u32, height: u32) -> u32 {
+        self.engine
+            .create_surface(width, height, self.mode)
+            .unwrap_or(NO_SURFACE)
+    }
+
+    pub(crate) fn destroy_surface(&mut self, handle: u32) -> bool {
+        self.engine.destroy_surface(handle)
+    }
+
+    pub(crate) fn run_draw_list(&mut self, buffer: &[u8]) -> u32 {
+        self.engine.run(buffer, self.mode, &self.ramp)
     }
 
     /// Number of present stores so far.
@@ -242,7 +292,7 @@ impl Display {
             return None;
         }
         let offset = gray_byte_offset(self.stride(), x, y);
-        let byte = self.frame[offset];
+        let byte = self.frame()[offset];
         let value = if x % 2 == 0 { byte & 0x0f } else { byte >> 4 };
         Some(value)
     }
@@ -254,11 +304,12 @@ impl Display {
             return None;
         }
         let offset = color_byte_offset(self.stride(), x, y);
+        let frame = self.frame();
         let word = u32::from_le_bytes([
-            self.frame[offset],
-            self.frame[offset + 1],
-            self.frame[offset + 2],
-            self.frame[offset + 3],
+            frame[offset],
+            frame[offset + 1],
+            frame[offset + 2],
+            frame[offset + 3],
         ]);
         Some(word & 0x00ff_ffff)
     }
@@ -299,6 +350,16 @@ pub struct Bus {
     display: Display,
     frame_pending: bool,
     timer: Timer,
+    draw_list_addr: u32,
+    draw_list_len: u32,
+    draw_status: u32,
+    surface_w: u32,
+    surface_h: u32,
+    surface_handle: u32,
+    key_events: RefCell<VecDeque<u32>>,
+    mouse_x: u32,
+    mouse_y: u32,
+    mouse_buttons: u32,
 }
 
 impl Bus {
@@ -328,6 +389,16 @@ impl Bus {
             display: Display::new(width, height),
             frame_pending: false,
             timer: Timer::new(),
+            draw_list_addr: 0,
+            draw_list_len: 0,
+            draw_status: draw_status::OK,
+            surface_w: 0,
+            surface_h: 0,
+            surface_handle: NO_SURFACE,
+            key_events: RefCell::new(VecDeque::new()),
+            mouse_x: 0,
+            mouse_y: 0,
+            mouse_buttons: 0,
         }
     }
 
@@ -357,6 +428,23 @@ impl Bus {
     /// True while the timer interrupt should be pending (`mtime >= mtimecmp`).
     pub fn timer_pending(&self) -> bool {
         self.timer.mtime >= self.timer.mtimecmp
+    }
+
+    /// Add one keyboard event word to the input queue. Event 0 and events
+    /// beyond the queue capacity are dropped.
+    pub fn push_key_event(&mut self, event: u32) {
+        let mut queue = self.key_events.borrow_mut();
+        if event != 0 && queue.len() < KEY_QUEUE_CAP {
+            queue.push_back(event);
+        }
+    }
+
+    /// Set the mouse position and button bits. The position is clamped to the
+    /// display and the button mask keeps the low three bits.
+    pub fn set_mouse(&mut self, x: u32, y: u32, buttons: u32) {
+        self.mouse_x = x.min(self.display.width.saturating_sub(1));
+        self.mouse_y = y.min(self.display.height.saturating_sub(1));
+        self.mouse_buttons = buttons & 0x7;
     }
 
     /// Copy `data` into RAM at `addr`.
@@ -396,7 +484,7 @@ impl Bus {
         }
         let offset = (addr - FRAMEBUFFER_BASE) as usize;
         match offset.checked_add(len) {
-            Some(end) if end <= self.display.frame.len() => Some(offset),
+            Some(end) if end <= self.display.frame().len() => Some(offset),
             _ => None,
         }
     }
@@ -407,6 +495,21 @@ impl Bus {
 
     fn in_timer_regs(addr: u32) -> bool {
         (TIMER_BASE..TIMER_REGS_END).contains(&addr)
+    }
+
+    fn in_draw_regs(addr: u32) -> bool {
+        (sver_abi::draw::DRAW_BASE..DRAW_REGS_END).contains(&addr)
+    }
+
+    fn in_input_regs(addr: u32) -> bool {
+        (sver_abi::input::INPUT_BASE..INPUT_REGS_END).contains(&addr)
+    }
+
+    fn in_any_device_regs(addr: u32) -> bool {
+        Self::in_display_regs(addr)
+            || Self::in_timer_regs(addr)
+            || Self::in_draw_regs(addr)
+            || Self::in_input_regs(addr)
     }
 
     fn ramp_index(addr: u32) -> Option<usize> {
@@ -421,22 +524,17 @@ impl Bus {
     }
 
     fn is_device(addr: u32) -> bool {
-        addr == CONSOLE_ADDR
-            || addr == HALT_ADDR
-            || Self::in_display_regs(addr)
-            || Self::in_timer_regs(addr)
+        addr == CONSOLE_ADDR || addr == HALT_ADDR || Self::in_any_device_regs(addr)
     }
 
     pub fn read8(&self, addr: u32) -> Result<u8, BusError> {
         match addr {
             CONSOLE_ADDR => Ok(0),
             HALT_ADDR => Err(BusError::BadAccess { addr }),
-            _ if Self::in_display_regs(addr) || Self::in_timer_regs(addr) => {
-                Err(BusError::BadAccess { addr })
-            }
+            _ if Self::in_any_device_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 1) {
-                    return Ok(self.display.frame[offset]);
+                    return Ok(self.display.frame()[offset]);
                 }
                 let offset = self.ram_offset(addr, 1)?;
                 Ok(self.ram.read8(offset))
@@ -449,10 +547,8 @@ impl Bus {
             return Err(BusError::BadAccess { addr });
         }
         if let Some(offset) = self.fb_offset(addr, 2) {
-            return Ok(u16::from_le_bytes([
-                self.display.frame[offset],
-                self.display.frame[offset + 1],
-            ]));
+            let frame = self.display.frame();
+            return Ok(u16::from_le_bytes([frame[offset], frame[offset + 1]]));
         }
         let offset = self.ram_offset(addr, 2)?;
         Ok(self.ram.read(offset, 2) as u16)
@@ -461,7 +557,7 @@ impl Bus {
     pub fn read32(&self, addr: u32) -> Result<u32, BusError> {
         match addr {
             CONSOLE_ADDR => Err(BusError::BadAccess { addr }),
-            HALT_ADDR | DISPLAY_PRESENT => Ok(0),
+            HALT_ADDR | DISPLAY_PRESENT | DRAW_GO | SURFACE_CMD => Ok(0),
             DISPLAY_WIDTH => Ok(self.display.width),
             DISPLAY_HEIGHT => Ok(self.display.height),
             DISPLAY_MODE => Ok(self.display.mode.as_register()),
@@ -474,13 +570,26 @@ impl Bus {
             TIMER_MTIMECMP_LO => Ok(self.timer.mtimecmp as u32),
             TIMER_MTIMECMP_HI => Ok((self.timer.mtimecmp >> 32) as u32),
             _ if Self::in_timer_regs(addr) => Err(BusError::BadAccess { addr }),
+            DRAW_LIST_ADDR => Ok(self.draw_list_addr),
+            DRAW_LIST_LEN => Ok(self.draw_list_len),
+            DRAW_STATUS => Ok(self.draw_status),
+            SURFACE_W => Ok(self.surface_w),
+            SURFACE_H => Ok(self.surface_h),
+            SURFACE_HANDLE => Ok(self.surface_handle),
+            _ if Self::in_draw_regs(addr) => Err(BusError::BadAccess { addr }),
+            KEY_EVENT => Ok(self.key_events.borrow_mut().pop_front().unwrap_or(0)),
+            MOUSE_X => Ok(self.mouse_x),
+            MOUSE_Y => Ok(self.mouse_y),
+            MOUSE_BUTTONS => Ok(self.mouse_buttons),
+            _ if Self::in_input_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
+                    let frame = self.display.frame();
                     return Ok(u32::from_le_bytes([
-                        self.display.frame[offset],
-                        self.display.frame[offset + 1],
-                        self.display.frame[offset + 2],
-                        self.display.frame[offset + 3],
+                        frame[offset],
+                        frame[offset + 1],
+                        frame[offset + 2],
+                        frame[offset + 3],
                     ]));
                 }
                 let offset = self.ram_offset(addr, 4)?;
@@ -496,12 +605,10 @@ impl Bus {
                 Ok(())
             }
             HALT_ADDR => Err(BusError::BadAccess { addr }),
-            _ if Self::in_display_regs(addr) || Self::in_timer_regs(addr) => {
-                Err(BusError::BadAccess { addr })
-            }
+            _ if Self::in_any_device_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 1) {
-                    self.display.frame[offset] = value;
+                    self.display.frame_mut()[offset] = value;
                     return Ok(());
                 }
                 let offset = self.ram_offset(addr, 1)?;
@@ -517,7 +624,7 @@ impl Bus {
         }
         let bytes = value.to_le_bytes();
         if let Some(offset) = self.fb_offset(addr, 2) {
-            self.display.frame[offset..offset + 2].copy_from_slice(&bytes);
+            self.display.frame_mut()[offset..offset + 2].copy_from_slice(&bytes);
             return Ok(());
         }
         let offset = self.ram_offset(addr, 2)?;
@@ -564,10 +671,64 @@ impl Bus {
                 Ok(())
             }
             _ if Self::in_timer_regs(addr) => Err(BusError::BadAccess { addr }),
+            DRAW_LIST_ADDR => {
+                self.draw_list_addr = value;
+                Ok(())
+            }
+            DRAW_LIST_LEN => {
+                self.draw_list_len = value;
+                Ok(())
+            }
+            DRAW_GO => {
+                if value != 1 {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.run_draw_list();
+                Ok(())
+            }
+            DRAW_STATUS => Err(BusError::BadAccess { addr }),
+            SURFACE_W => {
+                self.surface_w = value;
+                Ok(())
+            }
+            SURFACE_H => {
+                self.surface_h = value;
+                Ok(())
+            }
+            SURFACE_HANDLE => {
+                self.surface_handle = value;
+                Ok(())
+            }
+            SURFACE_CMD => match value {
+                SURFACE_CREATE => {
+                    self.surface_handle = self.display.create_surface(self.surface_w, self.surface_h);
+                    self.draw_status = if self.surface_handle == NO_SURFACE {
+                        draw_status::BAD_COMMAND
+                    } else {
+                        draw_status::OK
+                    };
+                    Ok(())
+                }
+                SURFACE_DESTROY => {
+                    let handle = self.surface_handle;
+                    let destroyed = self.display.destroy_surface(handle);
+                    self.surface_handle = NO_SURFACE;
+                    self.draw_status = if destroyed {
+                        draw_status::OK
+                    } else {
+                        draw_status::BAD_SURFACE
+                    };
+                    Ok(())
+                }
+                _ => Err(BusError::BadAccess { addr }),
+            },
+            _ if Self::in_draw_regs(addr) => Err(BusError::BadAccess { addr }),
+            KEY_EVENT | MOUSE_X | MOUSE_Y | MOUSE_BUTTONS => Err(BusError::BadAccess { addr }),
+            _ if Self::in_input_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
                 if let Some(offset) = self.fb_offset(addr, 4) {
-                    self.display.frame[offset..offset + 4].copy_from_slice(&bytes);
+                    self.display.frame_mut()[offset..offset + 4].copy_from_slice(&bytes);
                     return Ok(());
                 }
                 let offset = self.ram_offset(addr, 4)?;
@@ -575,5 +736,31 @@ impl Bus {
                 Ok(())
             }
         }
+    }
+
+    /// Snapshot the list buffer from RAM and run it on the draw engine.
+    fn run_draw_list(&mut self) {
+        let length = self.draw_list_len as usize;
+        let status = if self.draw_list_addr % 4 != 0
+            || length == 0
+            || length % 4 != 0
+            || length > MAX_LIST_LEN
+        {
+            draw_status::BAD_BUFFER
+        } else {
+            let start = u64::from(self.draw_list_addr);
+            let end = start + length as u64;
+            let ram_start = u64::from(RAM_BASE);
+            let ram_end = ram_start + self.ram.len() as u64;
+            if start < ram_start || end > ram_end {
+                draw_status::BAD_BUFFER
+            } else {
+                let offset = (self.draw_list_addr - RAM_BASE) as usize;
+                let mut buffer = vec![0u8; length];
+                self.ram.read_bytes(offset, &mut buffer);
+                self.display.run_draw_list(&buffer)
+            }
+        };
+        self.draw_status = status;
     }
 }

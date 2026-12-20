@@ -87,6 +87,9 @@ pub fn halt(code: u8) -> ! {
     loop {}
 }
 
+pub mod draw;
+pub mod input;
+
 pub mod console {
     use super::CONSOLE_ADDR;
 
@@ -279,6 +282,9 @@ mod tests {
         assert_eq!(DISPLAY_RAMP, DISPLAY_MODE + 4);
         assert!(ramp_end <= TIMER_BASE);
         assert_ne!(DISPLAY_MODE_GRAY, DISPLAY_MODE_COLOR);
+        let timer_end = TIMER_BASE + 16;
+        assert!(timer_end <= draw::DRAW_BASE);
+        assert!(draw::DRAW_REGS_END <= input::INPUT_BASE);
     }
 
     #[test]

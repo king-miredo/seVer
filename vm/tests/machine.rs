@@ -1078,3 +1078,682 @@ fn misaligned_access_across_a_page_faults() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------
+// Draw engine and input device tests
+// ---------------------------------------------------------------------------
+
+use sver_vm::{draw, input};
+
+const DRAW_BUF: u32 = RAM_BASE + 0x1_0000;
+const TEST_RAM: usize = 256 * 1024;
+
+fn draw_machine(width: usize, height: usize) -> Machine {
+    Machine::with_display(TEST_RAM, Box::new(Vec::new()), width, height)
+}
+
+fn draw_header(target: u32, clips: &[(i32, i32, u32, u32)]) -> Vec<u32> {
+    let mut words = vec![
+        draw::LIST_MAGIC,
+        draw::LIST_VERSION,
+        target,
+        clips.len() as u32,
+    ];
+    for &(x, y, w, h) in clips {
+        words.extend([x as u32, y as u32, w, h]);
+    }
+    words
+}
+
+fn draw_op(opcode: u32, fields: &[u32]) -> Vec<u32> {
+    let mut words = vec![opcode, (fields.len() + 2) as u32];
+    words.extend_from_slice(fields);
+    words
+}
+
+fn op_bytes(opcode: u32, fields: &[u32]) -> Vec<u32> {
+    draw_op(opcode, fields)
+}
+
+fn draw_bytes(words: &[u32], data: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    assert_eq!(bytes.len() % 4, 0);
+    bytes.extend_from_slice(data);
+    while bytes.len() % 4 != 0 {
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn draw_submit_bytes(machine: &mut Machine, buffer: &[u8]) -> u32 {
+    machine.bus.load(DRAW_BUF, buffer).unwrap();
+    machine.bus.write32(draw::DRAW_LIST_ADDR, DRAW_BUF).unwrap();
+    machine
+        .bus
+        .write32(draw::DRAW_LIST_LEN, buffer.len() as u32)
+        .unwrap();
+    machine.bus.write32(draw::DRAW_GO, 1).unwrap();
+    machine.bus.read32(draw::DRAW_STATUS).unwrap()
+}
+
+fn draw_submit(machine: &mut Machine, words: &[u32]) -> u32 {
+    draw_submit_bytes(machine, &draw_bytes(words, &[]))
+}
+
+fn create_app_surface(machine: &mut Machine, width: u32, height: u32) -> (u32, u32) {
+    machine.bus.write32(draw::SURFACE_W, width).unwrap();
+    machine.bus.write32(draw::SURFACE_H, height).unwrap();
+    machine
+        .bus
+        .write32(draw::SURFACE_CMD, draw::SURFACE_CREATE)
+        .unwrap();
+    (
+        machine.bus.read32(draw::SURFACE_HANDLE).unwrap(),
+        machine.bus.read32(draw::DRAW_STATUS).unwrap(),
+    )
+}
+
+fn destroy_app_surface(machine: &mut Machine, handle: u32) -> (u32, u32) {
+    machine
+        .bus
+        .write32(draw::SURFACE_HANDLE, handle)
+        .unwrap();
+    machine
+        .bus
+        .write32(draw::SURFACE_CMD, draw::SURFACE_DESTROY)
+        .unwrap();
+    (
+        machine.bus.read32(draw::SURFACE_HANDLE).unwrap(),
+        machine.bus.read32(draw::DRAW_STATUS).unwrap(),
+    )
+}
+
+fn gray(machine: &Machine, x: usize, y: usize) -> u8 {
+    machine.bus.display().gray_pixel(x, y).unwrap()
+}
+
+fn color(machine: &Machine, x: usize, y: usize) -> u32 {
+    machine.bus.display().color_pixel(x, y).unwrap()
+}
+
+#[test]
+fn draw_fill_respects_clips_and_surface_bounds() {
+    let mut machine = draw_machine(16, 8);
+    // Two clip rectangles; the gap between them and the rest stays dark.
+    let clips = [(1, 1, 2, 2), (5, 1, 2, 2)];
+    let mut words = draw_header(0, &clips);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 16, 8, 15]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    for y in 0..8 {
+        for x in 0..16 {
+            let inside = (1..3).contains(&x) || (5..7).contains(&x);
+            let expected = if inside && (1..3).contains(&y) { 15 } else { 0 };
+            assert_eq!(gray(&machine, x, y), expected, "at ({x}, {y})");
+        }
+    }
+
+    // Clip count 0 means the whole surface, and out-of-surface parts are cut.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[(-4i32) as u32, (-4i32) as u32, 8, 5, 5]));
+    words.extend(op_bytes(draw::op::FILL, &[14, 6, 4, 4, 7]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(gray(&machine, 0, 0), 5);
+    assert_eq!(gray(&machine, 3, 0), 5);
+    assert_eq!(gray(&machine, 4, 0), 0);
+    assert_eq!(gray(&machine, 14, 6), 7);
+    assert_eq!(gray(&machine, 15, 7), 7);
+    assert_eq!(gray(&machine, 13, 7), 0);
+}
+
+#[test]
+fn draw_colors_follow_mode_and_ramp() {
+    let mut machine = draw_machine(8, 4);
+    // Gray mode: a logical RGB color becomes the nearest ramp level.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 8, 4, draw::rgb(0, 255, 0)]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(gray(&machine, 3, 2), 9);
+
+    // Switch to color: the screen clears and gray levels use the ramp.
+    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    assert_eq!(color(&machine, 3, 2), 0);
+    machine
+        .bus
+        .write32(DISPLAY_RAMP + 5 * 4, 0x0011_2233)
+        .unwrap();
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 4, 4, draw::gray(5)]));
+    words.extend(op_bytes(draw::op::FILL, &[4, 0, 4, 4, draw::rgb(0x12, 0x34, 0x56)]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(color(&machine, 1, 1), 0x0011_2233);
+    assert_eq!(color(&machine, 5, 1), 0x0012_3456);
+}
+
+#[test]
+fn draw_copy_handles_overlap_and_surface_lifecycle() {
+    let mut machine = draw_machine(8, 4);
+    let mut words = draw_header(0, &[]);
+    for x in 0..8u32 {
+        words.extend(op_bytes(draw::op::FILL, &[x, 0, 1, 1, x + 1]));
+    }
+    // Overlapping copy to the right by one pixel.
+    words.extend(op_bytes(draw::op::COPY, &[1, 0, 7, 1, 0, 0, 0]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    for x in 0..8usize {
+        let expected = if x == 0 { 1 } else { x as u8 };
+        assert_eq!(gray(&machine, x, 0), expected, "at x={x}");
+    }
+    assert_eq!(gray(&machine, 0, 1), 0);
+
+    // Create an app surface, fill it, and copy it to the screen.
+    let (app, status) = create_app_surface(&mut machine, 4, 2);
+    assert_eq!(status, 0);
+    assert_ne!(app, draw::NO_SURFACE);
+    let mut words = draw_header(app, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 4, 2, 9]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::COPY, &[2, 1, 4, 2, app, 0, 0]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(gray(&machine, 2, 1), 9);
+    assert_eq!(gray(&machine, 5, 2), 9);
+    assert_eq!(gray(&machine, 1, 1), 0);
+
+    // A mode change keeps the handle but clears and reformats the surface.
+    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::COPY, &[2, 1, 4, 2, app, 0, 0]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(color(&machine, 2, 1), 0);
+
+    // Destroy the surface. Stale handles fail. A new surface gets a new handle.
+    let (handle, status) = destroy_app_surface(&mut machine, app);
+    assert_eq!((handle, status), (draw::NO_SURFACE, 0));
+    let mut words = draw_header(app, &[]);
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_SURFACE);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::COPY, &[0, 0, 1, 1, app, 0, 0]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_SURFACE);
+    let (new_app, status) = create_app_surface(&mut machine, 2, 2);
+    assert_eq!(status, 0);
+    assert_ne!(new_app, app);
+    // The screen surface itself cannot be destroyed.
+    let (handle, status) = destroy_app_surface(&mut machine, 0);
+    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_SURFACE));
+}
+
+#[test]
+fn draw_lines_are_clipped_and_endpoints_are_drawn() {
+    let mut machine = draw_machine(16, 8);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::LINE, &[0, 0, 15, 7, 15]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(gray(&machine, 0, 0), 15);
+    assert_eq!(gray(&machine, 15, 7), 15);
+    let diagonal_ink: usize = (0..8)
+        .map(|y| (0..16).filter(|&x| gray(&machine, x, y) == 15).count())
+        .sum();
+    assert!(diagonal_ink >= 16);
+
+    // A long off-screen line clipped to a small rectangle only touches it.
+    let mut machine = draw_machine(16, 8);
+    let mut words = draw_header(0, &[(4, 3, 4, 1)]);
+    words.extend(op_bytes(draw::op::LINE, &[(-10i32) as u32, 3, 30, 3, 12]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    for x in 0..16 {
+        for y in 0..8 {
+            let expected = if (4..8).contains(&x) && y == 3 { 12 } else { 0 };
+            assert_eq!(gray(&machine, x, y), expected, "at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn draw_mask_blit_scales_bits() {
+    let mut machine = draw_machine(16, 8);
+    let header = draw_header(0, &[]);
+    let data_offset =
+        ((header.len() + draw::op::MASK_BLIT_WORDS as usize + draw::op::END_WORDS as usize) * 4)
+            as u32;
+    let mut words = header;
+    // 4x2 mask, row 0 = bits 0 and 3, row 1 = bits 1 and 2.
+    words.extend(op_bytes(
+        draw::op::MASK_BLIT,
+        &[0, 0, 4, 2, 11, data_offset, 2],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let buffer = draw_bytes(&words, &[0x09, 0x06]);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+
+    let lit = [(0, 0), (1, 1), (6, 0), (7, 1), (2, 2), (3, 3), (4, 3), (5, 2)];
+    for &(x, y) in &lit {
+        assert_eq!(gray(&machine, x, y), 11, "at ({x}, {y})");
+    }
+    for &(x, y) in &[(2, 0), (0, 2), (4, 0), (6, 2), (8, 0)] {
+        assert_eq!(gray(&machine, x, y), 0, "at ({x}, {y})");
+    }
+}
+
+#[test]
+fn draw_image_blit_handles_formats_scales_and_modes() {
+    // Gray source in gray mode, scaled 2x.
+    let mut machine = draw_machine(16, 8);
+    let header = draw_header(0, &[]);
+    let data_offset =
+        ((header.len() + draw::op::IMAGE_BLIT_WORDS as usize + draw::op::END_WORDS as usize) * 4)
+            as u32;
+    let mut words = header;
+    words.extend(op_bytes(
+        draw::op::IMAGE_BLIT,
+        &[1, 0, 2, 2, data_offset, draw::image_format::GRAY4, 2],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    // 2x2 pixels: [1, 2] on row 0, [3, 4] on row 1.
+    let buffer = draw_bytes(&words, &[0x21, 0x43]);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    for y in 0..4 {
+        for x in 1..5 {
+            let level = [1u8, 2, 3, 4][(y / 2) * 2 + ((x - 1) / 2)];
+            assert_eq!(gray(&machine, x, y), level, "at ({x}, {y})");
+        }
+    }
+    assert_eq!(gray(&machine, 0, 0), 0);
+    assert_eq!(gray(&machine, 5, 0), 0);
+
+    // RGB source in gray mode: black, white, green reduce to levels 0, 15, 9.
+    let mut machine = draw_machine(4, 4);
+    let header = draw_header(0, &[]);
+    let data_offset =
+        ((header.len() + draw::op::IMAGE_BLIT_WORDS as usize + draw::op::END_WORDS as usize) * 4)
+            as u32;
+    let mut words = header;
+    words.extend(op_bytes(
+        draw::op::IMAGE_BLIT,
+        &[0, 0, 3, 1, data_offset, draw::image_format::RGB32, 1],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut data = Vec::new();
+    for rgb in [0x000000u32, 0xffffff, 0x00ff00] {
+        data.extend_from_slice(&rgb.to_le_bytes());
+    }
+    let buffer = draw_bytes(&words, &data);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    assert_eq!(gray(&machine, 0, 0), 0);
+    assert_eq!(gray(&machine, 1, 0), 15);
+    assert_eq!(gray(&machine, 2, 0), 9);
+
+    // Color mode: RGB passes through, and a gray source uses the ramp.
+    let mut machine = draw_machine(8, 4);
+    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_RAMP + 9 * 4, 0x0000_00aa)
+        .unwrap();
+    let header = draw_header(0, &[]);
+    let rgb_offset =
+        ((header.len() + draw::op::IMAGE_BLIT_WORDS as usize + draw::op::END_WORDS as usize) * 4)
+            as u32;
+    let mut words = header;
+    words.extend(op_bytes(
+        draw::op::IMAGE_BLIT,
+        &[0, 0, 1, 2, rgb_offset, draw::image_format::RGB32, 2],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut data = Vec::new();
+    for word in [0x112233u32, 0x445566] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    let buffer = draw_bytes(&words, &data);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    assert_eq!(color(&machine, 0, 0), 0x112233);
+    assert_eq!(color(&machine, 1, 0), 0x112233);
+    assert_eq!(color(&machine, 0, 2), 0x445566);
+    assert_eq!(color(&machine, 1, 3), 0x445566);
+}
+
+const GLYPH_A: [u8; 16] = [
+    0x00, 0x00, 0x00, 0x00, 0x18, 0x24, 0x24, 0x42, 0x42, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x00,
+    0x00,
+];
+
+const GLYPH_WIDE_A: [u8; 32] = [
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x60, 0x1f, 0x80, 0x02, 0x00, 0x02, 0x20, 0x03,
+    0xf8, 0x06, 0x24, 0x0a, 0x42, 0x12, 0x82, 0x21, 0x02, 0x22, 0x04, 0x1c, 0x08, 0x00, 0x30,
+    0x00, 0x00,
+];
+
+fn glyph_bit(bytes: &[u8], wide: bool, x: usize, row: usize) -> bool {
+    let byte = if wide {
+        bytes[row * 2 + x / 8]
+    } else {
+        bytes[row]
+    };
+    (byte >> (7 - (x % 8))) & 1 != 0
+}
+
+#[test]
+fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
+    let mut machine = draw_machine(64, 48);
+    let header = draw_header(0, &[]);
+    let data_offset =
+        ((header.len() + draw::op::TEXT_WORDS as usize + draw::op::END_WORDS as usize) * 4) as u32;
+    let mut words = header;
+    words.extend(op_bytes(
+        draw::op::TEXT,
+        &[0, 0, 15, data_offset, 1, 1],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut data = b"A".to_vec();
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    let buffer = draw_bytes(&words, &data);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    for row in 0..16 {
+        for x in 0..8 {
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
+            assert_eq!(gray(&machine, x, row), expected, "A at ({x}, {row})");
+        }
+        assert_eq!(gray(&machine, 8, row), 0, "no ink right of narrow A");
+    }
+
+    // Scaled 2x "A" at x=10: every glyph pixel becomes a 2x2 block.
+    let mut words = draw_header(0, &[]);
+    let data_offset =
+        ((words.len() + draw::op::TEXT_WORDS as usize + draw::op::END_WORDS as usize) * 4) as u32;
+    words.extend(op_bytes(
+        draw::op::TEXT,
+        &[10, 0, 15, data_offset, 1, 2],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut data = b"A".to_vec();
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    let buffer = draw_bytes(&words, &data);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    for row in 0..16 {
+        for x in 0..8 {
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    assert_eq!(
+                        gray(&machine, 10 + x * 2 + dx, row * 2 + dy),
+                        expected,
+                        "scaled A at ({x}, {row})"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(gray(&machine, 10 + 16, 0), 0);
+
+    // Wide Japanese glyph followed by ASCII: "あA" at y=20. The wide glyph
+    // fills x=0..16 and the A follows at x=16..24.
+    let mut machine = draw_machine(64, 48);
+    let mut words = draw_header(0, &[]);
+    let data_offset =
+        ((words.len() + draw::op::TEXT_WORDS as usize + draw::op::END_WORDS as usize) * 4) as u32;
+    let text = "あA".as_bytes();
+    words.extend(op_bytes(
+        draw::op::TEXT,
+        &[0, 0, 15, data_offset, text.len() as u32, 1],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut data = text.to_vec();
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    let buffer = draw_bytes(&words, &data);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
+    for row in 0..16 {
+        for x in 0..16 {
+            let expected = if glyph_bit(&GLYPH_WIDE_A, true, x, row) { 15 } else { 0 };
+            assert_eq!(gray(&machine, x, row), expected, "wide A at ({x}, {row})");
+        }
+        for x in 0..8 {
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
+            assert_eq!(gray(&machine, 16 + x, row), expected, "following A at x={}", 16 + x);
+        }
+        assert_eq!(gray(&machine, 24, row), 0, "nothing after the two glyphs");
+    }
+}
+
+#[test]
+fn draw_bad_lists_are_atomic_and_report_status() {
+    // Valid list with one fill followed by a bad op: nothing is drawn.
+    let mut machine = draw_machine(16, 8);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 16, 8, 9]));
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 16, 8, 16]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
+    assert_eq!(gray(&machine, 0, 0), 0);
+    assert_eq!(gray(&machine, 15, 7), 0);
+
+    // Header errors.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::END, &[]));
+    let mut bad = words.clone();
+    bad[0] = 0;
+    assert_eq!(draw_submit(&mut machine, &bad), draw::status::BAD_HEADER);
+    let mut bad = words.clone();
+    bad[1] = 2;
+    assert_eq!(draw_submit(&mut machine, &bad), draw::status::BAD_HEADER);
+    let mut bad = words.clone();
+    bad[2] = 12345;
+    assert_eq!(draw_submit(&mut machine, &bad), draw::status::BAD_SURFACE);
+    let bad = vec![
+        draw::LIST_MAGIC,
+        draw::LIST_VERSION,
+        0,
+        (draw::MAX_CLIPS + 1) as u32,
+    ];
+    assert_eq!(draw_submit(&mut machine, &bad), draw::status::BAD_HEADER);
+    // Clip count says two clips, but the list ends after the header.
+    let bad = vec![draw::LIST_MAGIC, draw::LIST_VERSION, 0, 2];
+    assert_eq!(draw_submit(&mut machine, &bad), draw::status::BAD_HEADER);
+
+    // Op errors.
+    let mut words = draw_header(0, &[]);
+    words.extend([99, 2]);
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_OP);
+    let mut words = draw_header(0, &[]);
+    words.extend([draw::op::FILL, 6, 0, 0, 16, 8, 9]);
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_OP);
+    // No END op.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 16, 8, 9]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_OP);
+    // Truncated op: the list says 7 words but the buffer ends early.
+    let mut words = draw_header(0, &[]);
+    words.extend([draw::op::FILL, 7, 0, 0, 16]);
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_OP);
+
+    // Data errors: scale, format, offset, alignment, length.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 0, 0, 0]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let buffer = draw_bytes(&words, &[]);
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), draw::status::BAD_DATA);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(
+        draw::op::IMAGE_BLIT,
+        &[0, 0, 1, 1, 0, draw::image_format::GRAY4, 17],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(
+        draw::op::IMAGE_BLIT,
+        &[0, 0, 1, 1, 0, 2, 1],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
+    // Unaligned data offset.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 2, 1, 1]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    let buffer = draw_bytes(&words, b"A");
+    assert_eq!(draw_submit_bytes(&mut machine, &buffer), draw::status::BAD_DATA);
+    // Data length past the end of the buffer.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 0, 999, 1]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
+
+    // Bad list register values.
+    machine.bus.load(DRAW_BUF, &draw_bytes(&[draw::LIST_MAGIC, draw::LIST_VERSION, 0, 0, draw::op::END, 2], &[])).unwrap();
+    for &(addr, len) in &[
+        (DRAW_BUF + 1, 24),
+        (DRAW_BUF, 6),
+        (DRAW_BUF, 0),
+        (0x1000_0000, 24),
+        (DRAW_BUF, (draw::MAX_LIST_LEN + 4) as u32),
+    ] {
+        machine.bus.write32(draw::DRAW_LIST_ADDR, addr).unwrap();
+        machine.bus.write32(draw::DRAW_LIST_LEN, len).unwrap();
+        machine.bus.write32(draw::DRAW_GO, 1).unwrap();
+        assert_eq!(
+            machine.bus.read32(draw::DRAW_STATUS).unwrap(),
+            draw::status::BAD_BUFFER,
+            "addr={addr:#x} len={len}"
+        );
+    }
+}
+
+#[test]
+fn draw_registers_are_strict_and_surface_limits_hold() {
+    let mut machine = draw_machine(16, 8);
+    // All draw registers are 32-bit only.
+    assert_eq!(
+        machine.bus.read8(draw::DRAW_LIST_ADDR),
+        Err(BusError::BadAccess {
+            addr: draw::DRAW_LIST_ADDR
+        })
+    );
+    assert_eq!(
+        machine.bus.read16(draw::SURFACE_HANDLE),
+        Err(BusError::BadAccess {
+            addr: draw::SURFACE_HANDLE
+        })
+    );
+    assert_eq!(
+        machine.bus.write8(draw::DRAW_GO, 1),
+        Err(BusError::BadAccess {
+            addr: draw::DRAW_GO
+        })
+    );
+    // GO accepts only 1; status is read-only; unaligned addresses fault.
+    assert_eq!(
+        machine.bus.write32(draw::DRAW_GO, 2),
+        Err(BusError::BadAccess {
+            addr: draw::DRAW_GO
+        })
+    );
+    assert_eq!(machine.bus.read32(draw::DRAW_GO).unwrap(), 0);
+    assert_eq!(
+        machine.bus.write32(draw::DRAW_STATUS, 0),
+        Err(BusError::BadAccess {
+            addr: draw::DRAW_STATUS
+        })
+    );
+    assert_eq!(
+        machine.bus.read32(draw::DRAW_LIST_ADDR + 1),
+        Err(BusError::BadAccess {
+            addr: draw::DRAW_LIST_ADDR + 1
+        })
+    );
+    assert_eq!(
+        machine.bus.write32(draw::SURFACE_CMD, 99),
+        Err(BusError::BadAccess {
+            addr: draw::SURFACE_CMD
+        })
+    );
+
+    // Bad create dimensions and missing handles.
+    let (handle, status) = create_app_surface(&mut machine, 0, 4);
+    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+    let (handle, status) = create_app_surface(&mut machine, draw::MAX_SURFACE_SIDE + 1, 4);
+    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+    let (handle, status) = destroy_app_surface(&mut machine, 0xdead_beef);
+    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_SURFACE));
+
+    // The screen plus MAX_SURFACES - 1 app surfaces fill the table.
+    let mut handles = Vec::new();
+    for _ in 1..draw::MAX_SURFACES {
+        let (handle, status) = create_app_surface(&mut machine, 1, 1);
+        assert_eq!(status, 0);
+        assert_ne!(handle, draw::NO_SURFACE);
+        assert!(!handles.contains(&handle));
+        handles.push(handle);
+    }
+    let (handle, status) = create_app_surface(&mut machine, 1, 1);
+    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+}
+
+#[test]
+fn input_registers_queue_keys_and_report_mouse() {
+    let mut machine = draw_machine(16, 4);
+    let first = input::key_event('a' as u32, 0, 0);
+    let second = input::key_event(0, input::key_code::LEFT, input::key_flag::RELEASED);
+    machine.bus.push_key_event(0); // ignored
+    machine.bus.push_key_event(first);
+    machine.bus.push_key_event(second);
+    assert_eq!(machine.bus.read32(input::KEY_EVENT).unwrap(), first);
+    assert_eq!(machine.bus.read32(input::KEY_EVENT).unwrap(), second);
+    assert_eq!(machine.bus.read32(input::KEY_EVENT).unwrap(), 0);
+
+    machine.bus.set_mouse(100, 100, 0xff);
+    assert_eq!(machine.bus.read32(input::MOUSE_X).unwrap(), 15);
+    assert_eq!(machine.bus.read32(input::MOUSE_Y).unwrap(), 3);
+    assert_eq!(machine.bus.read32(input::MOUSE_BUTTONS).unwrap(), 7);
+    machine.bus.set_mouse(2, 1, input::mouse_button::LEFT);
+    assert_eq!(machine.bus.read32(input::MOUSE_X).unwrap(), 2);
+    assert_eq!(machine.bus.read32(input::MOUSE_Y).unwrap(), 1);
+    assert_eq!(machine.bus.read32(input::MOUSE_BUTTONS).unwrap(), 1);
+
+    // Input registers are 32-bit only and read-only.
+    assert_eq!(
+        machine.bus.read8(input::KEY_EVENT),
+        Err(BusError::BadAccess {
+            addr: input::KEY_EVENT
+        })
+    );
+    assert_eq!(
+        machine.bus.write32(input::KEY_EVENT, 1),
+        Err(BusError::BadAccess {
+            addr: input::KEY_EVENT
+        })
+    );
+    assert_eq!(
+        machine.bus.write32(input::MOUSE_X, 0),
+        Err(BusError::BadAccess {
+            addr: input::MOUSE_X
+        })
+    );
+    assert_eq!(
+        machine.bus.read32(input::INPUT_BASE + 15),
+        Err(BusError::BadAccess {
+            addr: input::INPUT_BASE + 15
+        })
+    );
+}
