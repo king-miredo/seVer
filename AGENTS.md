@@ -64,12 +64,14 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 
 | Path | Crate | Role |
 | --- | --- | --- |
-| `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs`. |
-| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`minifb`), CLI in `src/cli.rs`. |
+| `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs`. |
+| `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
+| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`minifb`), CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`. |
 | `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants and helpers. Single source of truth. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
+| `programs/demo/` | - | Draw-engine and input demo: text, Japanese glyphs, shapes, scaled sprites, key/mouse echo. |
 | `programs/c/` | - | Small C runtime and `programs/c/hello/` example. |
 | `DESIGN.md` | - | Current decisions. |
 | `ROADMAP.md` | - | Milestones and current status. |
@@ -82,6 +84,8 @@ cargo test                                   # workspace tests (VM, CLI, ABI)
 cargo build --release -p sver-runner         # build ./target/release/sver
 ./target/release/sver programs/hello/target/riscv32i-unknown-none-elf/release/hello
 ./target/release/sver programs/fb/target/riscv32i-unknown-none-elf/release/fb
+cd programs/demo && cargo build --release && cd ../..
+./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 make -C programs/c/hello                     # C example -> hello.bin
 ./target/release/sver programs/c/hello/hello.bin
 ```
@@ -126,7 +130,7 @@ env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>
 - **Kernel** - supervisor-mode OS inside the VM.
 - **App** - an installed program in a folder or image with a manifest.
 - **Process** - one running instance of an app, with its own address space and page table.
-- **Surface** - a pixel buffer in the active screen mode format: 4-bit gray or 32-bit color.
+- **Surface** - an engine-owned pixel buffer in the active screen mode format: 4-bit gray or 32-bit color. The screen is handle 0; app surfaces have handles with generations.
 - **Draw engine** - the basic GPU inside the VM. Runs on the host and executes draw lists.
 - **Draw list** - a list of draw ops with a target surface and a clip list, submitted in one syscall.
 - **Frame** - a surface that has been presented to the display.

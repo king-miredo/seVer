@@ -56,12 +56,13 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ### Draw engine (basic GPU)
 
 - **The draw engine is a basic GPU and runs on the host** as part of the VM (native Rust in the runner). It is the only path to a surface. Hardware acceleration is not in scope now.
+- **The engine owns all surfaces.** The screen is handle 0. App surfaces are created and destroyed by engine commands and have handles with a generation counter, so a stale handle fails. The kernel decides which process owns which handle. The screen cannot be destroyed. A screen mode change clears and reformats every surface and keeps handles valid. At most 64 surfaces exist (including the screen); a created surface has width and height 1 to 8192.
 - **Apps never map a surface or the framebuffer.** An app that needs free-form pixels draws into its own RAM bitmap, then sends one image blit op. The source is the app's own memory; the target is a surface handle the app owns.
 - **Draw lists:** an app builds a command list in its own memory. The header names the target surface and a clip list. The list has a capped length.
 - **Clip list:** every list carries a list of clip rectangles. The engine clips each op to those rectangles.
 - **Ops (basic set):** fill rectangle, copy rectangle, mask blit, text, line, image blit. Nothing more at first.
 - **Logical colors:** a color in a list is a ramp level (0 to 15) or an RGB value. In gray mode, RGB is reduced to the nearest ramp level. In color mode, a ramp level maps through the ramp. A gray app runs in both modes without changes.
-- **Text:** the machine holds the GNU Unifont ROM. Apps do not carry the font. A text op gives a string, a position and a color.
+- **Text:** the machine holds the GNU Unifont JP 16.0.04 ROM: dual-width 8x16 and 16x16 glyphs for the whole BMP, including Japanese kana and kanji. Apps do not carry the font. A text op gives a string, a position, a color and an integer scale.
 - **Submission:** one syscall submits a list. The kernel checks that the target surface belongs to the calling process, then passes the list to the engine. The engine checks bounds again.
 - **Synchronous run:** the engine runs the whole list at submission and returns. The capped list length keeps the guest from stalling and keeps the timer interrupt on time.
 - **Graphics are draw-list driven.** There is no direct app path to the framebuffer. Games and other free-form drawing use an app bitmap plus an image blit.
@@ -79,13 +80,14 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Colors:** a color word is `0x0000_0000` to `0x0000_000F` for ramp level 0 to 15, or `0x8000_0000 | 0x00RRGGBB` for a direct RGB color. In gray mode, an RGB color becomes the nearest ramp level by brightness. In color mode, a ramp level maps through the ramp.
 - **Data:** strings, masks and bitmaps sit in the same buffer, after the `END` op. Ops name them by byte offset.
 - **Validation:** the engine checks the whole list before it draws: structure, sizes, offsets, colors and bounds. A bad list draws nothing and returns an error.
-- **Scale:** all coordinates and sizes are surface pixels. There is no UI scale. `TEXT` and `IMAGE_BLIT` each take an integer scale from 1 to 16. `COPY` stays 1:1.
+- **Status codes** (in `DRAW_STATUS`): 0 OK, 1 BAD_BUFFER, 2 BAD_HEADER, 3 BAD_OP, 4 BAD_DATA, 5 BAD_SURFACE, 6 BAD_COMMAND.
+- **Scale:** all coordinates and sizes are surface pixels. There is no UI scale. `TEXT`, `MASK_BLIT` and `IMAGE_BLIT` each take an integer scale from 1 to 16. `COPY` stays 1:1.
 
 | Op | Opcode | Fields after the 2-word op header |
 | --- | --- | --- |
 | `FILL` | 1 | x, y, w, h, color |
 | `COPY` | 2 | dst x, dst y, w, h, src surface handle, src x, src y |
-| `MASK_BLIT` | 3 | x, y, w, h, color, mask offset |
+| `MASK_BLIT` | 3 | x, y, w, h, color, mask offset, scale |
 | `TEXT` | 4 | x, y, color, string offset, string byte length, scale |
 | `LINE` | 5 | x0, y0, x1, y1, color |
 | `IMAGE_BLIT` | 6 | x, y, w, h, data offset, source format, scale |
@@ -93,8 +95,8 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 - `FILL` fills a rectangle with one color.
 - `COPY` copies opaque pixels from one surface to another, or within one surface. An overlapping copy in the same surface gives the result of a full copy (no smear). Pixels outside the source surface are skipped.
-- `MASK_BLIT` uses a 1-bit mask. Each row is `(w + 7) / 8` bytes. Bit `x % 8` of byte `x / 8` is the bit for column x. A 1 paints the color; a 0 leaves the pixel unchanged.
-- `TEXT` draws UTF-8 text with the Unifont ROM: one 8x16 cell per code point. Scale N makes each glyph pixel N x N, so one cell is (8 x N) by (16 x N) pixels. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph.
+- `MASK_BLIT` uses a 1-bit mask. `w` and `h` are the source mask size. Each row is `(w + 7) / 8` bytes. Bit `x % 8` of byte `x / 8` is the bit for column x. A 1 paints the color; a 0 leaves the pixel unchanged. Scale N makes each mask pixel an N x N block, so the drawn size is (w x N) by (h x N) pixels.
+- `TEXT` draws UTF-8 text with the Unifont JP ROM. A narrow glyph is 8x16 pixels and advances 8 pixels; a wide glyph is 16x16 pixels and advances 16 pixels. Scale N makes each glyph pixel an N x N block. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph U+FFFD. Code points outside the BMP also use U+FFFD.
 - `LINE` draws a 1-pixel line with both endpoints included.
 - `IMAGE_BLIT` copies a bitmap from the buffer in the target surface mode. `w` and `h` are the source bitmap size. Scale N makes each source pixel an N x N block, so the drawn size is (w x N) by (h x N) pixels. Source formats: 0 = 4-bit gray (same nibble order as the gray framebuffer), 1 = 32-bit `0x00RRGGBB`.
 - `END` ends the op list and has no fields. Data after it is reached only by offsets. A list without `END` is invalid.
@@ -178,9 +180,32 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **RAM**: physical base `0x8000_0000`. Default 16 MB. Target 1 GB. Hard maximum 2 GB (the 32-bit address limit). 8, 16 and 32-bit loads and stores, any alignment. A flat program image loads at the RAM base and the program counter starts there. Host RAM is allocated in 4 KiB pages on first write, so a large `--ram` does not commit host memory up front. Unwritten RAM reads as zero.
 - **Console**: `0x1000_0000`. An 8-bit store writes one byte to stdout. An 8-bit load returns 0.
 - **Halt**: `0x1000_0004`. A 32-bit store stops the machine. The low byte is the exit code. A load returns 0.
-- **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write), `0x1000_010C` mode (read/write: 0 = gray, 1 = color; the machine starts in gray mode). A present store makes a frame ready for the runner. A mode change clears and resizes the framebuffer. The color ramp is 16 read/write 32-bit entries at `0x1000_0110`–`0x1000_014F`; each is `0x00RRGGBB` and the top 8 bits are ignored. Default entries run black to white: entry `i` is `i * 17` in all three channels. The ramp is kept across mode switches. All display registers need 32-bit accesses at their exact address.
+- **Display registers**: `0x1000_0100` width (read), `0x1000_0104` height (read), `0x1000_0108` present (write), `0x1000_010C` mode (read/write: 0 = gray, 1 = color; the machine starts in gray mode). A present store makes a frame ready for the runner. A mode change clears and reformats the framebuffer and every draw engine surface; surface handles stay valid. The color ramp is 16 read/write 32-bit entries at `0x1000_0110`–`0x1000_014F`; each is `0x00RRGGBB` and the top 8 bits are ignored. Default entries run black to white: entry `i` is `i * 17` in all three channels. The ramp is kept across mode switches. All display registers need 32-bit accesses at their exact address.
 - **Framebuffer**: `0x2000_0000`. The format follows the active screen mode. Gray mode: 4 bits per pixel, two pixels per byte, low nibble first (even `x` in bits 0–3, odd `x` in bits 4–7), `stride = (width + 1) / 2`, row-major. Color mode: one 32-bit `0x00RRGGBB` word per pixel, `stride = width * 4`, row-major. 8, 16 and 32-bit loads and stores, any alignment. Only the window server may access the screen surface; apps use the draw engine.
-- **Draw engine:** a device in the device window. The guest submits a draw list and the VM runs it. The register layout and the draw list format are not set yet.
+- **Draw engine registers**: 32-bit access only, at `0x1000_0300`:
+
+  | Offset | Register | Access | Use |
+  | --- | --- | --- | --- |
+  | `+0x00` | `LIST_ADDR` | read/write | Guest physical address of the list buffer in RAM; must be 4-byte aligned. |
+  | `+0x04` | `LIST_LEN` | read/write | List length in bytes; a nonzero multiple of 4, at most 4 MiB. |
+  | `+0x08` | `GO` | write-only | Write 1 to run the list synchronously; a read returns 0. |
+  | `+0x0C` | `STATUS` | read-only | Result code of the last draw run or surface command. |
+  | `+0x10` | `SURFACE_CMD` | write-only | Write 1 to create a surface, 2 to destroy one; a read returns 0. |
+  | `+0x14` | `SURFACE_W` | read/write | Width for create. |
+  | `+0x18` | `SURFACE_H` | read/write | Height for create. |
+  | `+0x1C` | `SURFACE_HANDLE` | read/write | Handle input for destroy, or handle output for create. |
+
+  A `GO` store checks the buffer range and alignment, copies the list out of RAM, validates and runs it, then stores the result in `STATUS`. A bad address, length or alignment sets `BAD_BUFFER`. `SURFACE_CMD` = 1 creates a surface from `SURFACE_W` and `SURFACE_H` and writes its handle; on failure the handle becomes `0xFFFF_FFFF` and `STATUS` is `BAD_COMMAND`. `SURFACE_CMD` = 2 destroys `SURFACE_HANDLE`; on success or failure the handle register becomes `0xFFFF_FFFF`, and a failed destroy sets `STATUS` to `BAD_SURFACE`. Other command values fault. Writing `GO` a value other than 1 faults.
+- **Keyboard and mouse registers**: 32-bit access only, at `0x1000_0400`:
+
+  | Offset | Register | Access | Use |
+  | --- | --- | --- | --- |
+  | `+0x00` | `KEY_EVENT` | read-only (read pops) | Next keyboard event, or 0 when the queue is empty. |
+  | `+0x04` | `MOUSE_X` | read-only | Mouse X in framebuffer pixels. |
+  | `+0x08` | `MOUSE_Y` | read-only | Mouse Y in framebuffer pixels. |
+  | `+0x0C` | `MOUSE_BUTTONS` | read-only | Bit 0 left, bit 1 right, bit 2 middle. |
+
+  A keyboard event word has: bits 0–15 = Unicode code point (0 for special keys); bits 16–23 = special key code (1 up, 2 down, 3 left, 4 right, 5 escape, 6 enter, 7 backspace, 8 tab, 9 delete, 10 home, 11 end, 12 page up, 13 page down, 14 insert, 15–26 F1–F12); bits 24–31 = flags (bit 0 released, bit 1 shift, bit 2 ctrl, bit 3 alt). Event word 0 means no event. The queue holds 256 events; new events are dropped when it is full. The runner maps keys with a US layout and clamps the mouse position to the display.
 - **Bad accesses fault.** A device register accepts only its listed width at its exact address. Any other device access, or an access to an unmapped address, gives a load or store access fault.
 - **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. The VM starts with RAM zeroed.
 - **One source of truth**: the memory map constants live in the `sver-abi` crate. Both the VM and programs use it.
@@ -251,4 +276,4 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.
 
-Draw engine details: the draw engine register layout and how surfaces are created and owned.
+Draw engine follow-ups: surface resizing. Later: hardware acceleration.

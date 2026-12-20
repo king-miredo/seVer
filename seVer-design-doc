@@ -50,7 +50,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Apps: Rust `no_std` SDK** as the main path. A built-in scripting language (Lua) comes later.
 - **Display: arbitrary resolution, no UI scale.** The framebuffer is the actual window or screen size in physical pixels. One framebuffer pixel is one screen pixel: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. The runner uses physical pixels. Draw ops can still scale text and images by an integer factor.
 - **Display modes: 16-level gray (default) and 32-bit full color.** Gray is 4 bits per pixel, values 0–15. A 16-entry RGB ramp maps gray to screen color; default is black to white, and the user can change it. Apps trust only the order (0 dark, 15 bright). Color is 32 bits per pixel, 8 bits each for red, green and blue, and is optional and much heavier. 1-bit is not a mode.
-- **Draw engine: a basic GPU in the VM, run on the host.** Draw lists with a clip list and a capped length, run synchronously. Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit. Logical colors (ramp level or RGB). Apps never map a surface or the framebuffer; free-form pixels use an app bitmap plus image blit. One syscall per list; the kernel checks surface ownership. The window server composites with the same engine. Unifont lives in the machine. No hardware acceleration now. The draw list binary format and limits are decided; see `DESIGN.md`. Text and image blits take an integer scale.
+- **Draw engine: a basic GPU in the VM, run on the host.** Draw lists with a clip list and a capped length, run synchronously. Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit. Logical colors (ramp level or RGB). Apps never map a surface or the framebuffer; free-form pixels use an app bitmap plus image blit. One syscall per list; the kernel checks surface ownership. The window server composites with the same engine. Unifont lives in the machine. No hardware acceleration now. The draw list binary format, register layout, surface ownership and limits are decided; see `DESIGN.md`. The engine owns all surfaces (the screen is handle 0), and text, mask blits and image blits take an integer scale. GNU Unifont JP 16.0.04 supplies 8x16 and 16x16 glyphs for the BMP, including Japanese kana and kanji. Keyboard events and mouse position/buttons are 32-bit registers at `0x1000_0400`; the runner feeds them from the host window.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome must fit inside it. See "Display model and the safe zone".
 - **Chrome: 16px title row plus 16px task bar, always visible, inside the safe zone.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - **Windows: floating.** Drag by title bar, resize, close, click to focus. No tiling.
@@ -68,7 +68,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 - **Machine**: 16 MB RAM default, configurable. Timer interrupt, a text console for debug, a framebuffer in the active screen mode, keyboard and mouse, one or more disks. A host bridge for sound, clipboard, network and files.
 - **Kernel**: Rust, no_std, runs inside the VM. System calls by `ecall`.
-- **Font**: GNU Unifont 8x16 as the only font at first. A tiny 5x7/6x8 pixel font can be added for 8px chrome, or chrome can have no text.
+- **Font**: GNU Unifont JP (8x16 and 16x16 glyphs, including Japanese kana and kanji) as the only font at first. A tiny 5x7/6x8 pixel font can be added for 8px chrome, or chrome can have no text.
 - **Chrome details**: an 8px icon-only bar (no text or a tiny font) is an optional later layout for 1x.
 - **Windows**: 1px border, drag by title bar, resize by corner, close box, click to focus. No shadows, no transparency.
 - **Files**: image format is a small custom file system (superblock, 4 KiB blocks, allocation map, directories as files). Host tools: `mkimage`, `import`, `export`, `compact`. Folder mode is a second backend.
@@ -88,7 +88,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ## Display model and the safe zone (decided)
 
 - The framebuffer is the real size of the window or screen, in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
-- One surface pixel is one screen pixel. There is no UI scale. A draw list can still scale text and images by an integer factor.
+- One surface pixel is one screen pixel. There is no UI scale. A draw list can still scale text, mask blits and image blits by an integer factor.
 - 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
 - **Host decorations shrink the viewport.** A maximized window is not a full screen. The host has its own task bar, title bar and borders.
   - Example: a 1080p screen at 100% host scale. Host task bar ~40-48px, title bar ~32px, borders ~8px. Client area is about 1920x1000.

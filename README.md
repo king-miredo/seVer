@@ -6,11 +6,13 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 
 - `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants and small helpers for the console, halt and framebuffer.
 - `rt/` - `sver-rt` crate: the `no_std` program runtime. Sets up the stack, clears `.bss`, calls `sver_main`, and handles panics.
-- `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display).
-- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output and shows frames in a window.
+- `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
+- `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
+- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
+  - `programs/demo/` - draw-engine and input demo. Shows text, Japanese glyphs, shapes, scaled sprites, key echo and the mouse position.
   - `programs/c/` - C runtime (startup code, header, support functions) and a C
     example in `programs/c/hello/`.
 
@@ -28,9 +30,13 @@ table. Details are in `DESIGN.md` under "Memory protection and multitasking".
 The simple sample programs run in supervisor mode with paging off (bare mode).
 
 Implementation status: the VM has the fixed memory map constants, sparse RAM
-allocated in 4 KiB pages on demand, and a framebuffer with 4-bit gray default
-mode and 32-bit color mode. There is no draw engine yet; sample programs draw
-pixels directly into the framebuffer.
+allocated in 4 KiB pages on demand, a framebuffer with 4-bit gray default
+mode and 32-bit color mode, and a draw engine with engine-owned surfaces,
+draw lists and GNU Unifont JP 8x16/16x16 text. Keyboard events and mouse
+state are available to guest code. There is no kernel yet; sample programs
+run in supervisor mode with paging off. `programs/demo` uses the draw engine
+and input devices; `programs/fb` and the C example draw bytes directly into
+the framebuffer.
 
 Design memory map:
 
@@ -54,6 +60,8 @@ Device map:
 | `0x1000_0204` | Timer `mtime` high | 32-bit load |
 | `0x1000_0208` | Timer `mtimecmp` low | 32-bit load/store |
 | `0x1000_020C` | Timer `mtimecmp` high | 32-bit load/store |
+| `0x1000_0300` | Draw engine and surfaces | 32-bit registers, see below |
+| `0x1000_0400` | Input | 32-bit registers, see below |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
@@ -74,6 +82,41 @@ Device rules:
   `0x00RRGGBB` word per pixel, with `stride = width * 4`. Rows are in order.
 - The framebuffer size is `stride * height` bytes, with the stride of the active
   format. The window size is the framebuffer size.
+
+### Draw engine and input
+
+Draw engine registers at `0x1000_0300`, 32-bit access only:
+
+| Offset | Register | Use |
+| --- | --- | --- |
+| `+0x00` | `LIST_ADDR` | Guest physical address of the draw list in RAM (aligned to 4 bytes) |
+| `+0x04` | `LIST_LEN` | List length in bytes (nonzero multiple of 4, at most 4 MiB) |
+| `+0x08` | `GO` | Write 1 to run the list synchronously; read returns 0 |
+| `+0x0C` | `STATUS` | Result of the last run or surface command (0 = OK) |
+| `+0x10` | `SURFACE_CMD` | Write 1 to create a surface, 2 to destroy one; read returns 0 |
+| `+0x14` | `SURFACE_W` | Surface width for create |
+| `+0x18` | `SURFACE_H` | Surface height for create |
+| `+0x1C` | `SURFACE_HANDLE` | Handle output for create, handle input for destroy |
+
+The screen is surface handle 0. App surfaces are owned by the draw engine and
+are created, used and destroyed through these registers. The version 1 draw
+list format, opcodes, clip rules and status codes are in `DESIGN.md`.
+`sver_abi::draw` has the constants and guest helpers (`submit`,
+`create_surface`, `destroy_surface`).
+
+Input registers at `0x1000_0400`, 32-bit access only:
+
+| Offset | Register | Use |
+| --- | --- | --- |
+| `+0x00` | `KEY_EVENT` | Read pops the next keyboard event, or returns 0 when empty |
+| `+0x04` | `MOUSE_X` | Mouse X in framebuffer pixels |
+| `+0x08` | `MOUSE_Y` | Mouse Y in framebuffer pixels |
+| `+0x0C` | `MOUSE_BUTTONS` | Bit 0 left, bit 1 right, bit 2 middle |
+
+A key event word has the Unicode code point in bits 0–15 (0 for special
+keys), a special key code in bits 16–23, and flags in bits 24–31 (bit 0
+released, bit 1 shift, bit 2 ctrl, bit 3 alt). `sver_abi::input` has the event
+constants and helpers. The runner maps keys with a US layout.
 
 ## Runner
 
@@ -113,6 +156,9 @@ pub extern "C" fn sver_main() -> ! {
 `sver-abi` also has a small framebuffer helper: `display::Frame::new()`,
 `mode()`, `clear()`, `set_gray(x, y, level)`, `set_color(x, y, rgb)` and
 `present()`. `Frame::new()` reads the display size and the active mode.
+`programs/demo` shows the draw engine and input helpers in use:
+`sver_abi::draw` builds draw lists and submits them, and `sver_abi::input`
+reads key events and mouse state.
 
 ### C
 
@@ -180,3 +226,13 @@ Run the framebuffer demo and close its window to stop it:
 ```sh
 cargo run -q -p sver-runner -- programs/fb/target/riscv32i-unknown-none-elf/release/fb
 ```
+
+Build and run the draw-engine and input demo:
+
+```sh
+cd programs/demo && cargo build --release && cd ../..
+./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
+```
+
+Keys typed into the demo window appear on the `Type:` line. Arrow keys move
+the box. Move and click the mouse to see the crosshair and button state.

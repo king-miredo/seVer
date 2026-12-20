@@ -6,10 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (42 passed, 1 ignored).
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (66 passed, 1 ignored).
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
-- No draw engine, kernel, processes, syscalls, window server, file system, input devices, Unifont, sound or Lua yet.
+- The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
+- `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
+- No kernel, processes, syscalls, window server, file system, sound or Lua yet.
 
 ## Milestones
 
@@ -22,16 +24,16 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] C runtime and `programs/c/hello` example.
 - [x] `programs/fb` checkerboard demo.
 
-### 2. Display, draw engine, Unifont, keyboard and mouse - in progress
+### 2. Display, draw engine, Unifont, keyboard and mouse - done
 
 - [x] Align code with the new memory map: region constants, 2 GB RAM maximum, on-demand RAM allocation, `--ram` with a `G` suffix.
 - [x] Framebuffer display with arbitrary size, 4-bit gray default mode and 32-bit color mode.
 - [x] 16-entry color ramp (default black to white).
-- [ ] Draw engine in the VM: draw lists, clip lists, synchronous run, capped length.
-- [ ] Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit.
-- [ ] GNU Unifont 8x16 text drawing through the draw engine text op.
-- [ ] Keyboard and mouse input devices and runner input.
-- [ ] Demo that draws text and responds to input.
+- [x] Draw engine in the VM: draw lists, clip lists, engine-owned surfaces, synchronous run, capped length.
+- [x] Basic ops: fill rectangle, copy rectangle, mask blit, text, line, image blit.
+- [x] GNU Unifont JP 8x16 and 16x16 text (including Japanese) through the draw engine text op.
+- [x] Keyboard and mouse input devices and runner input.
+- [x] Demo that draws text, Japanese glyphs, shapes, scaled sprites and responds to input (`programs/demo`).
 
 ### 3. Kernel: processes, syscalls, preemptive multitasking, window server - not started
 
@@ -83,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Build the draw engine and its text op, then input. Then start milestone 3 (kernel).
+Start milestone 3: kernel in `no_std` Rust, then processes, syscalls and the window server.
