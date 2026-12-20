@@ -1,5 +1,6 @@
 mod cli;
 mod folder;
+mod image;
 mod input;
 
 use std::env;
@@ -291,7 +292,20 @@ fn logical_size(width: u32, height: u32, display_scale: f32, pixel_scale: u32) -
 }
 
 fn main() -> ExitCode {
-    match cli::parse(env::args().skip(1)) {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("image") {
+        return match image::run_tool(&args[1..]) {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("sver image: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match cli::parse(args) {
         Ok(Command::Help) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -319,9 +333,16 @@ fn run(config: Config) -> Result<u8, String> {
         config.width,
         config.height,
     );
-    if let Some(path) = &config.folder {
-        let files = folder::FolderFiles::open(path)?;
-        machine.bus.set_host_files(Box::new(files));
+    match (&config.folder, &config.image) {
+        (Some(path), _) => {
+            let files = folder::FolderFiles::open(path)?;
+            machine.bus.set_host_files(Box::new(files));
+        }
+        (None, Some(path)) => {
+            let files = image::ImageFiles::open_or_create(path)?;
+            machine.bus.set_host_files(Box::new(files));
+        }
+        (None, None) => {}
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
 

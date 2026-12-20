@@ -151,7 +151,8 @@ of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>
+sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
 
 - `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
@@ -162,8 +163,10 @@ sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder 
   doubles the window size and each framebuffer pixel; mouse input maps back to
   framebuffer pixels. The scaled window must be at most 8192 pixels per side.
 - `--folder` sets the host folder used as the guest file volume. Paths are
-  relative to it and cannot escape it. Without this option, file syscalls
-  return `ERR_IO`.
+  relative to it and cannot escape it.
+- `--image` sets a host file used as the guest disk image. If the file does
+  not exist, the runner creates an empty image. Use either `--folder` or
+  `--image`, not both. Without a volume, file syscalls return `ERR_IO`.
 
 ## Writing a program
 
@@ -285,6 +288,34 @@ the file self-test and prints `files: ok` before the windows open:
 ```sh
 mkdir -p /tmp/sver-share
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+## Image tools
+
+An image is one host file of 4 KiB blocks. Block 0 is the superblock, block 1
+is the allocation bitmap, and block 2 is the root directory node. Each file or
+directory has one node block with a direct list of up to 1020 data blocks.
+Limits: 128 MiB per image, 4,177,920 bytes per file, 255 bytes per path.
+
+The `sver image` commands manage images:
+
+```sh
+./target/release/sver image mkimage /tmp/disk.img
+./target/release/sver image import /tmp/disk.img /path/to/folder
+./target/release/sver image export /tmp/disk.img /path/to/new-empty-folder
+./target/release/sver image compact /tmp/disk.img
+```
+
+- `mkimage` creates a new empty image and fails if the file already exists.
+- `import` opens or creates the image and copies all files and folders into it.
+  Existing files are overwritten. Symlinks and special files are rejected.
+- `export` writes the image tree into a new or empty host folder.
+- `compact` copies the image into a tightly packed new file and replaces it.
+
+Run the kernel with an image volume:
+
+```sh
+./target/release/sver --image /tmp/disk.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move

@@ -5,7 +5,7 @@ use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, M
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] <program.bin>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -16,6 +16,7 @@ pub struct Config {
     pub height: usize,
     pub scale: u32,
     pub folder: Option<String>,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub enum CliError {
     SizeOutOfRange(String),
     BadScale(String),
     ScaleOutOfRange(String),
+    TwoVolumes,
     UnknownOption(String),
     TooManyArguments,
     NoProgram,
@@ -58,6 +60,7 @@ impl fmt::Display for CliError {
             CliError::ScaleOutOfRange(value) => {
                 write!(f, "scale out of range (1..={MAX_PIXEL_SCALE}): {value}")
             }
+            CliError::TwoVolumes => write!(f, "use either --folder or --image, not both"),
             CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
             CliError::TooManyArguments => write!(f, "too many arguments"),
             CliError::NoProgram => write!(f, "no program given"),
@@ -76,6 +79,7 @@ where
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
     let mut folder: Option<String> = None;
+    let mut image: Option<String> = None;
     let mut path: Option<String> = None;
     let mut args = args.into_iter();
 
@@ -107,7 +111,17 @@ where
             }
             "--folder" => {
                 let value = args.next().ok_or(CliError::MissingValue("--folder"))?;
+                if image.is_some() {
+                    return Err(CliError::TwoVolumes);
+                }
                 folder = Some(value);
+            }
+            "--image" => {
+                let value = args.next().ok_or(CliError::MissingValue("--image"))?;
+                if folder.is_some() {
+                    return Err(CliError::TwoVolumes);
+                }
+                image = Some(value);
             }
             _ if arg.starts_with('-') => return Err(CliError::UnknownOption(arg)),
             _ => {
@@ -128,6 +142,7 @@ where
         height,
         scale,
         folder,
+        image,
     }))
 }
 
@@ -195,6 +210,7 @@ mod tests {
         );
         assert_eq!(config.scale, 1);
         assert_eq!(config.folder, None);
+        assert_eq!(config.image, None);
     }
 
     #[test]
@@ -275,7 +291,35 @@ mod tests {
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
                 folder: None,
+                image: None,
             }))
+        );
+        assert_eq!(
+            parse(args(&["--image", "/tmp/disk.img", "a.bin"])),
+            Ok(Command::Run(Config {
+                path: "a.bin".to_string(),
+                ram_size: DEFAULT_RAM_SIZE,
+                max_steps: u64::MAX,
+                width: DEFAULT_DISPLAY_WIDTH,
+                height: DEFAULT_DISPLAY_HEIGHT,
+                scale: 1,
+                folder: None,
+                image: Some("/tmp/disk.img".to_string()),
+            }))
+        );
+        assert_eq!(
+            parse(args(&[
+                "--folder",
+                "/tmp/share",
+                "--image",
+                "/tmp/disk.img",
+                "a.bin"
+            ])),
+            Err(CliError::TwoVolumes)
+        );
+        assert_eq!(
+            parse(args(&["--image"])),
+            Err(CliError::MissingValue("--image"))
         );
         assert_eq!(
             parse(args(&["--ram", "3G", "a.bin"])),
