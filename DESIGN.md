@@ -17,7 +17,7 @@ How to read this file:
 
 ## System pieces
 
-1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer is the real window size in physical pixels.
+1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer has its own pixel size. By default the runner shows one framebuffer pixel per host physical pixel; an optional integer runner scale magnifies each framebuffer pixel for HiDPI screens.
 2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, display and draw engine, input, sound, a network and a host bridge. Guest code sees only this.
 3. **Environment** - the OS inside the machine: kernel, window server, file system and built-in apps.
 
@@ -38,7 +38,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Display
 
-- **Arbitrary resolution, no UI scale.** The framebuffer is the actual window or screen size in physical pixels. One framebuffer pixel is one screen pixel: there is no UI scale. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner uses physical pixels, so the host OS does not stretch the image. A draw list can still scale text and images by an integer factor.
+- **Arbitrary resolution, no UI scale inside seVer.** The framebuffer is the actual canvas in framebuffer pixels. One framebuffer pixel is one seVer pixel: there is no UI scale inside the OS. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner may show each framebuffer pixel as an N×N block of host physical pixels with `--scale N` (1 to 8, default 1), so the window is readable on a HiDPI screen. Guest coordinates, input and the draw engine stay in framebuffer pixels. A draw list can still scale text and images by an integer factor.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome fit inside it.
 - **Chrome: 16px title row plus 16px task bar, always visible.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
 - The task bar lists open apps and the clock.
@@ -244,9 +244,9 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ## Display model and safe zone
 
-- The framebuffer is the real window or screen size in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
-- The runner uses SDL3. On a scaled display (for example 125% on Wayland), the runner sets the window's logical size to the framebuffer size divided by the display scale and uses a high-pixel-density buffer. SDL3 uses `wp_fractional_scale_v1` and `wp_viewporter`, so the framebuffer still maps 1:1 to physical pixels. At 125%, a 640x360 framebuffer uses a 512x288 logical window. The guest sees 640x360 pixels; there is no UI scale.
-- Surfaces map 1:1 to the screen. One surface pixel is one screen pixel. There is no UI scale and no logical pixel. A draw list can still scale text and images by an integer factor.
+- By default the runner shows the framebuffer 1:1 with host physical pixels. An integer runner pixel scale N (`--scale N`, 1 to 8, default 1) shows each framebuffer pixel as an N×N block of host physical pixels. Guest-visible pixels and coordinates do not change.
+- The runner uses SDL3. On a scaled display (for example 125% on Wayland), with pixel scale N, the runner sets the window's logical size to framebuffer size × N divided by the display scale and uses a high-pixel-density buffer. SDL3 uses `wp_fractional_scale_v1` and `wp_viewporter`, so the N×N blocks map to host physical pixels without blur. At 125% and N=2, a 640x360 framebuffer uses a 1024x576 logical window. The guest sees 640x360 pixels.
+- Surfaces map 1:1 to the framebuffer. One surface pixel is one framebuffer pixel. There is no UI scale and no logical pixel inside seVer. Runner pixel scaling applies to the whole framebuffer. A draw list can still scale text and images by an integer factor.
 - 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
 - Host decorations shrink the viewport. Example: a maximized window on a 1080p screen. Host task bar ~40-48px, title bar ~32px, borders ~8px. The client area is about 1920x1000.
 - The safe zone (632x320) sits inside the 640x360 nominal canvas with 4px sides and 20px top and bottom. It also fits a 640x333 viewport with about 13px to spare.

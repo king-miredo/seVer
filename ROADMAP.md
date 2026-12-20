@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (67 passed, 1 ignored). The runner uses SDL3 so the window stays 1:1 with physical pixels on scaled displays.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (69 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays and supports integer pixel scaling with `--scale N` (default 1).
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.

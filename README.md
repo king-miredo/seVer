@@ -125,17 +125,22 @@ The runner prints console bytes to stdout. It opens a window on the first
 present, so programs that never draw never open a window. Closing the window
 stops the runner with exit code 0. The window is limited to 60 frames per second.
 The runner uses SDL3 and needs the SDL3 development files to build (on Fedora,
-install `SDL3-devel`). The window stays 1:1 with physical pixels on scaled
-displays; the host scale does not stretch the framebuffer.
+install `SDL3-devel`). By default the window shows one framebuffer pixel per
+host physical pixel. `--scale N` shows each framebuffer pixel as an N×N block
+of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
+coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] <program.bin>
 ```
 
 - `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
 - `--max-steps` stops the VM after the given number of instructions.
 - `--size` sets the framebuffer and window size in pixels (default `640x360`,
   each side from 1 to 8192).
+- `--scale` sets an integer pixel scale from 1 to 8 (default 1). `--scale 2`
+  doubles the window size and each framebuffer pixel; mouse input maps back to
+  framebuffer pixels. The scaled window must be at most 8192 pixels per side.
 
 ## Writing a program
 
@@ -243,6 +248,12 @@ Build and run the kernel. It opens two windows, `Window A` and `Window B`, with 
 ```sh
 cd kernel && cargo build --release && cd ..
 ./target/release/sver kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8):
+
+```sh
+./target/release/sver --scale 2 kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move

@@ -33,12 +33,15 @@ impl Input {
     }
 
     /// Store the mouse position in framebuffer pixels. SDL reports the mouse
-    /// in window points; `density` converts points to pixels.
+    /// in window points; `density` converts points to host pixels, and
+    /// `pixel_scale` converts host pixels to framebuffer pixels.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_mouse(
         &mut self,
         x: f32,
         y: f32,
         density: f32,
+        pixel_scale: u32,
         width: u32,
         height: u32,
         buttons: u32,
@@ -48,12 +51,16 @@ impl Input {
         } else {
             1.0
         };
+        let pixel_scale = pixel_scale.max(1) as f32;
+        let framebuffer_density = density / pixel_scale;
         let clamp = |value: f32, limit: u32| -> u32 {
             if !value.is_finite() {
                 return 0;
             }
             let limit = limit.saturating_sub(1) as f32;
-            (value.max(0.0) * density).round().min(limit) as u32
+            (value.max(0.0) * framebuffer_density)
+                .round()
+                .min(limit) as u32
         };
         self.x = clamp(x, width);
         self.y = clamp(y, height);
@@ -283,6 +290,15 @@ mod tests {
         assert_eq!(printable(Keycode::Slash, false), Some('/'));
         assert_eq!(printable(Keycode::Slash, true), Some('?'));
         assert_eq!(printable(Keycode::Space, false), Some(' '));
+    }
+
+    #[test]
+    fn mouse_scales_back_to_framebuffer_pixels() {
+        let mut input = Input::new();
+        input.update_mouse(160.0, 80.0, 1.25, 2, 640, 360, 1);
+        assert_eq!(input.x, 100);
+        assert_eq!(input.y, 50);
+        assert_eq!(input.buttons, 1);
     }
 
     #[test]

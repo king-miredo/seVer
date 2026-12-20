@@ -3,9 +3,10 @@ use std::fmt;
 use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, MAX_RAM_SIZE};
 
 pub const MAX_DISPLAY_SIDE: usize = 8192;
+pub const MAX_PIXEL_SCALE: u32 = 8;
 
 pub const USAGE: &str =
-    "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>";
+    "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] <program.bin>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -14,6 +15,7 @@ pub struct Config {
     pub max_steps: u64,
     pub width: usize,
     pub height: usize,
+    pub scale: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub enum CliError {
     BadSteps(String),
     BadSize(String),
     SizeOutOfRange(String),
+    BadScale(String),
+    ScaleOutOfRange(String),
     UnknownOption(String),
     TooManyArguments,
     NoProgram,
@@ -50,6 +54,10 @@ impl fmt::Display for CliError {
             CliError::SizeOutOfRange(value) => {
                 write!(f, "size out of range (1..={MAX_DISPLAY_SIDE}): {value}")
             }
+            CliError::BadScale(value) => write!(f, "bad scale: {value}"),
+            CliError::ScaleOutOfRange(value) => {
+                write!(f, "scale out of range (1..={MAX_PIXEL_SCALE}): {value}")
+            }
             CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
             CliError::TooManyArguments => write!(f, "too many arguments"),
             CliError::NoProgram => write!(f, "no program given"),
@@ -66,6 +74,7 @@ where
     let mut max_steps = u64::MAX;
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
+    let mut scale = 1;
     let mut path: Option<String> = None;
     let mut args = args.into_iter();
 
@@ -86,6 +95,15 @@ where
                 let value = args.next().ok_or(CliError::MissingValue("--size"))?;
                 (width, height) = parse_display_size(&value)?;
             }
+            "--scale" => {
+                let value = args.next().ok_or(CliError::MissingValue("--scale"))?;
+                scale = value
+                    .parse()
+                    .map_err(|_| CliError::BadScale(value.clone()))?;
+                if !(1..=MAX_PIXEL_SCALE).contains(&scale) {
+                    return Err(CliError::ScaleOutOfRange(value));
+                }
+            }
             _ if arg.starts_with('-') => return Err(CliError::UnknownOption(arg)),
             _ => {
                 if path.is_some() {
@@ -103,6 +121,7 @@ where
         max_steps,
         width,
         height,
+        scale,
     }))
 }
 
@@ -168,6 +187,7 @@ mod tests {
             (config.width, config.height),
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
         );
+        assert_eq!(config.scale, 1);
     }
 
     #[test]
@@ -175,6 +195,8 @@ mod tests {
         let config = run_config(&[
             "--size",
             "320x200",
+            "--scale",
+            "2",
             "--ram",
             "2M",
             "prog.bin",
@@ -185,6 +207,7 @@ mod tests {
         assert_eq!(config.ram_size, 2 * 1024 * 1024);
         assert_eq!(config.max_steps, 500);
         assert_eq!((config.width, config.height), (320, 200));
+        assert_eq!(config.scale, 2);
     }
 
     #[test]
@@ -240,6 +263,7 @@ mod tests {
                 max_steps: u64::MAX,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
+                scale: 1,
             }))
         );
         assert_eq!(
@@ -249,6 +273,18 @@ mod tests {
         assert_eq!(
             parse(args(&["--max-steps", "many", "a.bin"])),
             Err(CliError::BadSteps("many".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--scale", "0", "a.bin"])),
+            Err(CliError::ScaleOutOfRange("0".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--scale", "9", "a.bin"])),
+            Err(CliError::ScaleOutOfRange("9".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--scale", "big", "a.bin"])),
+            Err(CliError::BadScale("big".to_string()))
         );
     }
 

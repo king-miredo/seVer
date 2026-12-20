@@ -33,13 +33,15 @@ const RUN_CHUNK: u64 = 200_000;
 /// Minimum time between presented frames (about 60 frames per second).
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// The host window. SDL3 presents the seVer framebuffer at 1:1 with physical
-/// pixels on scaled displays by using a high-pixel-density window.
+/// The host window. The guest framebuffer is shown with an integer host pixel
+/// scale (`--scale N`) while a high-pixel-density window keeps the pixels crisp
+/// on scaled displays.
 struct HostWindow {
     window: Window,
     pump: EventPump,
     input: Input,
-    scale: f32,
+    display_scale: f32,
+    pixel_scale: u32,
     closed: bool,
     framebuffer_width: u32,
     framebuffer_height: u32,
@@ -49,12 +51,31 @@ struct HostWindow {
 }
 
 impl HostWindow {
-    fn open(framebuffer_width: u32, framebuffer_height: u32) -> Result<Self, String> {
+    fn open(
+        framebuffer_width: u32,
+        framebuffer_height: u32,
+        pixel_scale: u32,
+    ) -> Result<Self, String> {
+        let pixel_scale = pixel_scale.max(1);
+        let max_side = cli::MAX_DISPLAY_SIDE as u32;
+        let output_width = framebuffer_width
+            .checked_mul(pixel_scale)
+            .unwrap_or(u32::MAX);
+        let output_height = framebuffer_height
+            .checked_mul(pixel_scale)
+            .unwrap_or(u32::MAX);
+        if output_width == 0 || output_height == 0 || output_width > max_side || output_height > max_side
+        {
+            return Err(format!(
+                "scaled display is too large (max {max_side}x{max_side})"
+            ));
+        }
+
         let sdl = sdl3::init().map_err(|e| format!("cannot start SDL: {e}"))?;
         let video = sdl
             .video()
             .map_err(|e| format!("cannot start SDL video: {e}"))?;
-        let scale = valid_scale(
+        let display_scale = valid_scale(
             video
                 .get_primary_display()
                 .ok()
@@ -62,8 +83,12 @@ impl HostWindow {
                 .unwrap_or(1.0),
         )
         .unwrap_or(1.0);
-        let (logical_width, logical_height) =
-            logical_size(framebuffer_width, framebuffer_height, scale);
+        let (logical_width, logical_height) = logical_size(
+            framebuffer_width,
+            framebuffer_height,
+            display_scale,
+            pixel_scale,
+        );
         let window = video
             .window("seVer", logical_width, logical_height)
             .high_pixel_density()
@@ -76,7 +101,8 @@ impl HostWindow {
             window,
             pump,
             input: Input::new(),
-            scale,
+            display_scale,
+            pixel_scale,
             closed: false,
             framebuffer_width,
             framebuffer_height,
@@ -90,8 +116,8 @@ impl HostWindow {
     }
 
     /// Read new SDL events and update the input state. Also adjust the logical
-    /// window size when the display scale changes, so the pixel size stays the
-    /// same as the framebuffer size.
+    /// window size when the display scale changes, so the host pixel size stays
+    /// framebuffer size times pixel scale.
     fn poll(&mut self) {
         while let Some(event) = self.pump.poll_event() {
             match event {
@@ -117,9 +143,10 @@ impl HostWindow {
             }
         }
 
-        let scale = valid_scale(self.window.display_scale()).unwrap_or(self.scale);
-        if scale != self.scale {
-            self.scale = scale;
+        let display_scale =
+            valid_scale(self.window.display_scale()).unwrap_or(self.display_scale);
+        if display_scale != self.display_scale {
+            self.display_scale = display_scale;
             self.fit_logical_size();
         }
 
@@ -129,6 +156,7 @@ impl HostWindow {
             mouse.x(),
             mouse.y(),
             density,
+            self.pixel_scale,
             self.framebuffer_width,
             self.framebuffer_height,
             input::mouse_buttons(&mouse),
@@ -136,8 +164,12 @@ impl HostWindow {
     }
 
     fn fit_logical_size(&mut self) {
-        let (width, height) =
-            logical_size(self.framebuffer_width, self.framebuffer_height, self.scale);
+        let (width, height) = logical_size(
+            self.framebuffer_width,
+            self.framebuffer_height,
+            self.display_scale,
+            self.pixel_scale,
+        );
         if self.window.size() != (width, height) {
             let _ = self.window.set_size(width, height);
         }
@@ -147,7 +179,8 @@ impl HostWindow {
         self.input.feed(machine);
     }
 
-    /// Turn the framebuffer into 0RGB pixels and draw them in the window.
+    /// Turn the framebuffer into 0RGB pixels, enlarge it by `pixel_scale` and
+    /// draw it in the window.
     fn present(&mut self, pixels: &mut Vec<u32>, display: &Display) -> Result<(), String> {
         if let Some(last) = self.last_frame {
             let elapsed = last.elapsed();
@@ -160,33 +193,49 @@ impl HostWindow {
         let height = display.height() as usize;
         let stride = display.stride();
         let frame = display.frame();
-        pixels.resize(width * height, 0);
+        let pixel_scale = self.pixel_scale as usize;
+        let output_width = width * pixel_scale;
+        let output_height = height * pixel_scale;
+        pixels.resize(output_width * output_height, 0);
         match display.mode() {
             DisplayMode::Gray => {
                 let ramp = display.ramp();
                 for y in 0..height {
                     let row = &frame[y * stride..(y + 1) * stride];
-                    let line = &mut pixels[y * width..(y + 1) * width];
-                    for (x, pixel) in line.iter_mut().enumerate() {
+                    let row_start = y * pixel_scale * output_width;
+                    let line = &mut pixels[row_start..row_start + output_width];
+                    for x in 0..width {
                         let byte = row[x >> 1];
                         let level = if x & 1 == 0 { byte & 0x0f } else { byte >> 4 };
-                        *pixel = ramp[level as usize] & 0x00ff_ffff;
+                        let rgb = ramp[level as usize] & 0x00ff_ffff;
+                        let start = x * pixel_scale;
+                        line[start..start + pixel_scale].fill(rgb);
+                    }
+                    for dy in 1..pixel_scale {
+                        let source = row_start..row_start + output_width;
+                        pixels.copy_within(source, row_start + dy * output_width);
                     }
                 }
             }
             DisplayMode::Color => {
                 for y in 0..height {
                     let row = &frame[y * stride..(y + 1) * stride];
-                    let line = &mut pixels[y * width..(y + 1) * width];
-                    for (x, pixel) in line.iter_mut().enumerate() {
+                    let row_start = y * pixel_scale * output_width;
+                    let line = &mut pixels[row_start..row_start + output_width];
+                    for x in 0..width {
                         let offset = x * 4;
                         let rgb = u32::from_le_bytes([
                             row[offset],
                             row[offset + 1],
                             row[offset + 2],
                             row[offset + 3],
-                        ]);
-                        *pixel = rgb & 0x00ff_ffff;
+                        ]) & 0x00ff_ffff;
+                        let start = x * pixel_scale;
+                        line[start..start + pixel_scale].fill(rgb);
+                    }
+                    for dy in 1..pixel_scale {
+                        let source = row_start..row_start + output_width;
+                        pixels.copy_within(source, row_start + dy * output_width);
                     }
                 }
             }
@@ -200,9 +249,9 @@ impl HostWindow {
         };
         let source = Surface::from_data(
             bytes,
-            width as u32,
-            height as u32,
-            (width * 4) as u32,
+            output_width as u32,
+            output_height as u32,
+            (output_width * 4) as u32,
             PixelFormat::XRGB8888,
         )
         .map_err(|e| format!("cannot make frame surface: {e}"))?;
@@ -230,9 +279,13 @@ fn valid_scale(scale: f32) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
-/// Convert framebuffer pixels to SDL window coordinates (logical points).
-fn logical_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
-    let axis = |pixels: u32| ((pixels as f32 / scale).round().max(1.0)) as u32;
+/// Convert framebuffer pixels to SDL window coordinates (logical points),
+/// including the runner's integer pixel scale.
+fn logical_size(width: u32, height: u32, display_scale: f32, pixel_scale: u32) -> (u32, u32) {
+    let axis = |pixels: u32| {
+        let host_pixels = pixels.saturating_mul(pixel_scale) as f32;
+        ((host_pixels / display_scale).round().max(1.0)) as u32
+    };
     (axis(width), axis(height))
 }
 
@@ -284,7 +337,7 @@ fn run(config: Config) -> Result<u8, String> {
             RunResult::Halted { code, .. } => return Ok(code),
             RunResult::Presented { steps } => {
                 total_steps += steps;
-                show_frame(&mut window, &mut pixels, machine.bus.display())?;
+                show_frame(&mut window, &mut pixels, machine.bus.display(), config.scale)?;
                 let win = window.as_mut().expect("show_frame opens the window");
                 win.poll();
                 if !win.is_open() {
@@ -311,11 +364,25 @@ fn show_frame(
     window: &mut Option<HostWindow>,
     pixels: &mut Vec<u32>,
     display: &Display,
+    pixel_scale: u32,
 ) -> Result<(), String> {
     if window.is_none() {
-        let win = HostWindow::open(display.width(), display.height())?;
+        let win = HostWindow::open(display.width(), display.height(), pixel_scale)?;
         *window = Some(win);
     }
     let win = window.as_mut().expect("window was just opened");
     win.present(pixels, display)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_size_accounts_for_pixel_scale() {
+        assert_eq!(logical_size(640, 360, 1.0, 1), (640, 360));
+        assert_eq!(logical_size(640, 360, 1.25, 1), (512, 288));
+        assert_eq!(logical_size(640, 360, 1.25, 2), (1024, 576));
+        assert_eq!(logical_size(640, 360, 2.0, 2), (640, 360));
+    }
 }
