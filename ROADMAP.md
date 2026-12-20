@@ -11,7 +11,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel skeleton boots in supervisor mode, prints to the console and handles timer interrupts. No processes, syscalls, window server, file system, sound or Lua yet.
+- Kernel runs two user-mode processes with per-process Sv32 page tables and round-robin switches them on the timer interrupt. No syscalls, window server, file system, sound or Lua yet.
 
 ## Milestones
 
@@ -35,11 +35,11 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Keyboard and mouse input devices and runner input.
 - [x] Demo that draws text, Japanese glyphs, shapes, scaled sprites and responds to input (`programs/demo`).
 
-### 3. Kernel: processes, syscalls, preemptive multitasking, window server - not started
+### 3. Kernel: processes, syscalls, preemptive multitasking, window server - in progress
 
 - [x] VM support: S/U modes, Sv32, traps, timer interrupt.
 - [x] Kernel in `no_std` Rust inside the VM. Starts in supervisor mode (skeleton: trap handler, timer interrupt, console).
-- [ ] Process switch: own page table per process, round-robin on the timer interrupt.
+- [x] Process switch: own page table per process, round-robin on the timer interrupt.
 - [ ] `ecall` syscall ABI.
 - [ ] Window server. Two floating windows at once.
 
@@ -85,4 +85,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Processes: give each process its own Sv32 page table and switch processes on the timer interrupt.
+Syscall ABI: add `ecall` handling, starting with console write, exit and yield.
