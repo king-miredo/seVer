@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (66 passed, 1 ignored).
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (66 passed, 1 ignored). The runner uses SDL3 so the window stays 1:1 with physical pixels on scaled displays.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
@@ -17,7 +17,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 1. Runner window, VM core, RAM, timer - done
 
-- [x] Workspace, `sver-runner` binary `sver`, console output, minifb window, CLI options (`--ram`, `--max-steps`, `--size`).
+- [x] Workspace, `sver-runner` binary `sver`, console output, SDL3 window, CLI options (`--ram`, `--max-steps`, `--size`).
 - [x] VM: RV32IM CPU, strict bus, RAM, console, halt device, framebuffer display, timer.
 - [x] S/U modes, Sv32 paging, CSRs, traps, interrupts (supervisor software and timer).
 - [x] `sver-abi` and `sver-rt`; `programs/hello` prints a line.

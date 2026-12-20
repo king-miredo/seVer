@@ -123,6 +123,9 @@ constants and helpers. The runner maps keys with a US layout.
 The runner prints console bytes to stdout. It opens a window on the first
 present, so programs that never draw never open a window. Closing the window
 stops the runner with exit code 0. The window is limited to 60 frames per second.
+The runner uses SDL3 and needs the SDL3 development files to build (on Fedora,
+install `SDL3-devel`). The window stays 1:1 with physical pixels on scaled
+displays; the host scale does not stretch the framebuffer.
 
 ```sh
 sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] <program.bin>

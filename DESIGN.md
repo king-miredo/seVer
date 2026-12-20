@@ -223,6 +223,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ## Display model and safe zone
 
 - The framebuffer is the real window or screen size in physical pixels. The runner uses physical pixels, not the host OS display scale. If the host stretches the window, the pixels blur.
+- The runner uses SDL3. On a scaled display (for example 125% on Wayland), the runner sets the window's logical size to the framebuffer size divided by the display scale and uses a high-pixel-density buffer. SDL3 uses `wp_fractional_scale_v1` and `wp_viewporter`, so the framebuffer still maps 1:1 to physical pixels. At 125%, a 640x360 framebuffer uses a 512x288 logical window. The guest sees 640x360 pixels; there is no UI scale.
 - Surfaces map 1:1 to the screen. One surface pixel is one screen pixel. There is no UI scale and no logical pixel. A draw list can still scale text and images by an integer factor.
 - 640x360 is the minimum target. Bigger screens give more room; they do not make the UI bigger. A 1920x1200 screen gives 1920x1200 pixels (240x75 cells). A 1920x1080 screen gives 1920x1080 pixels (240x67.5 cells).
 - Host decorations shrink the viewport. Example: a maximized window on a 1080p screen. Host task bar ~40-48px, title bar ~32px, borders ~8px. The client area is about 1920x1000.
