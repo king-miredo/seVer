@@ -87,6 +87,7 @@ pub fn halt(code: u8) -> ! {
     loop {}
 }
 
+pub mod app;
 pub mod draw;
 pub mod file;
 pub mod input;
@@ -341,6 +342,8 @@ mod tests {
         assert_eq!(FILE_LIST, 13);
         assert_eq!(FILE_CREATE, 14);
         assert_eq!(FILE_DELETE, 15);
+        assert_eq!(APP_LAUNCH, 16);
+        assert_eq!(APP_ARG, 17);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
         assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);

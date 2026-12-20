@@ -21,12 +21,13 @@ SECTIONS {
     }
 
     .bss : {
-        __bss_start = .;
         . = ALIGN(16);
+        __bss_start = .;
         *(.bss.stack)
         *(.bss .bss.*)
         *(.sbss .sbss.*)
         *(COMMON)
+        . = ALIGN(4);
         __bss_end = .;
     }
 

@@ -118,6 +118,9 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Image tools:** `sver image mkimage <image>` creates a new empty image and fails if the file exists. `sver image import <image> <folder>` opens or creates the image and copies files and folders into it (overwrites existing files; rejects symlinks and special files). `sver image export <image> <folder>` writes the image tree into a new or empty host folder. `sver image compact <image>` copies the image into a tightly packed new file and replaces the old file. All tool paths use the same 255-byte limit and 4,177,920-byte file limit.
 - Folder mode is for development and for users who want files in a normal place. Image mode is for shipping a self-contained disk.
 - An app is a folder or an image with a manifest. "Install" means "copy it in".
+- **App folder layout (v1):** `<volume>/apps/<id>/` with `manifest` and the entry binary. The manifest is UTF-8 text up to 512 bytes, one `key=value` per line. `#` starts a comment line; blank lines are ignored; whitespace around keys and values is trimmed; unknown keys and duplicate keys are rejected. Keys: `name` (1 to 31 bytes) and `entry` (file name in the app folder, no `/`, not `.` or `..`). Numeric app ids are not required; the folder name is the id. The id is at most 64 bytes.
+- **App binary:** ELF32 little-endian RISC-V executable. PT_LOAD segments are mapped RX or RW; W+X and segments without R are rejected. The entry must be in an X page. All segments fit in the 128 KiB user area. User pages are cleared before load, so BSS is zero. Non-PT_LOAD program headers are skipped. The ELF file is at most 256 KiB and has 1 to 8 program headers.
+- **Boot and launch:** boot lists `/apps` and starts one process per app folder, with an empty launch argument. `app_launch` starts a new process for an app folder with an argument path; it uses the first free process slot. There are 4 process slots; a process exit frees its slot.
 
 ### Networking
 
@@ -138,6 +141,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Permissions
 
+- **Manifest v1 has only `name` and `entry`.** Permission fields, icons and minimum window size come later. The kernel shows no permission prompt until the manifest has permission fields and the prompt exists.
 - Every app has a manifest that lists the permissions it asks for. The list is fixed for now:
   - files: read and/or write, per volume (own folder, shared host folder, disk image)
   - clipboard: read and write
@@ -161,6 +165,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ### Building apps
 
 - Rust `no_std` SDK for the VM, plus a `sver` CLI: build, pack an image, run in the emulator with a debugger (breakpoints, memory view, syscall log).
+- **Built-in apps (current):** `apps/editor` and `apps/files` are `no_std` Rust binaries. They share `apps/ui.rs` (startup, panic handler and draw list helper) and link with `apps/app.ld` as ELF32 at `0x4000_0000`. Build each from its own folder with cargo. They stay at top level in `apps/`, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates.
 - C is not the main path, but is not blocked. TCC or GCC can still produce VM code for experiments. A small C runtime and example live in `programs/c/`. The C flags use RV32IM and no C library, so C apps link only libgcc (for soft-float when they use floats).
 
 ### Memory protection and multitasking
@@ -169,7 +174,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **MMU: Sv32 paging.** 4 KiB pages and 4 MiB superpages, two-level page tables. `satp` holds the root physical page number and the mode. Each process has its own page table. The interpreter walks the table on each access. There is no TLB yet, so `sfence.vma` is a no-op.
 - **Address space:** three fixed regions, the same sizes for every RAM size:
   - `0x0000_0000`–`0x3FFF_FFFF` (1 GB): device window. Console, timer and display registers at `0x1000_0000`, framebuffer at `0x2000_0000`, draw engine at `0x1000_0300`, input at `0x1000_0400`, host file bridge at `0x1000_0500`, and room for sound, disk and the rest of the host bridge. Supervisor-only, the same in every space.
-  - `0x4000_0000`–`0x7FFF_FFFF` (1 GB): user space. Private per process. Pages come from RAM only as the process uses them.
+  - `0x4000_0000`–`0x7FFF_FFFF` (1 GB): user space. Private per process. For now the kernel reserves a fixed 32 pages (128 KiB) per process slot; dynamic user-page allocation comes later.
   - `0x8000_0000`–`0xFFFF_FFFF` (2 GB): kernel area. An identity map of RAM. RAM above the configured size is not mapped.
   - A process switch changes `satp`, not the supervisor maps.
 - **Page table layout:** the Sv32 root has 1024 entries: 0–255 map the device window, 256–511 map user space, 512–1023 map the kernel area. Mappings use 4 MiB superpages; 1 GB of RAM is 256 entries. Sv32 can name physical addresses above 32 bits, but the VM uses `u32` and faults above 32 bits.
@@ -181,7 +186,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Timer:** memory-mapped 64-bit `mtime` (read-only) and `mtimecmp` at `0x1000_0200`, as four 32-bit registers. `mtime` counts executed instructions, one per step, so tests are deterministic. The timer interrupt is pending while `mtime >= mtimecmp`. The kernel round-robins processes on the timer interrupt.
 - **Page table details:** the hardware sets A on any access and D on stores, so there are no A/D faults. Page table walks only read RAM. A physical address above 32 bits is an access fault.
 
-- **Kernel (skeleton):** `kernel/` is a `no_std` Rust crate with its own linker script. For now it is a flat binary at `0x8000_0000`, loaded by the same runner. `_start` sets the boot stack and clears `.bss`. `stvec` uses direct mode, and the trap entry saves all general-purpose registers on a separate trap stack (swapped with `sscratch`) before it calls Rust. Each process has its own Sv32 root table and 4 KiB user code and data pages at `0x4000_0000`; device and kernel areas are identity-mapped with supervisor superpages, currently for the default 16 MiB of RAM. On the timer interrupt, the kernel saves the current process frame, switches `satp`, selects the next runnable process in round-robin order, restores that frame and returns with `sret`. User calls use `ecall`; the kernel handles them in the same trap path, checks user buffers before copying, and includes a small window server and the file syscalls. The current demo has two fixed apps written in assembly and copied from kernel read-only data into each process's code page. They create and draw windows, present each frame and yield; the kernel halts after both windows are closed and both apps exit. When the runner has a folder or image volume, process 0 first runs a file self-test (create, open, write, close, read back, stat, list, delete) and prints `files: ok`; other processes skip it. Process creation and the app manifest come later.
+- **Kernel (current):** `kernel/` is a `no_std` Rust crate with its own linker script. It is a flat binary at `0x8000_0000`, loaded by the same runner. `_start` sets the boot stack and clears `.bss` with word stores. `stvec` uses direct mode, and the trap entry saves all general-purpose registers on a separate trap stack (swapped with `sscratch`) before it calls Rust. Each process slot has its own Sv32 root table, second-level table and 32 statically reserved 4 KiB pages for the 128 KiB user area at `0x4000_0000`; device and kernel areas are identity-mapped with supervisor superpages, currently for the default 16 MiB of RAM. There are 4 process slots; an exited process frees its slot. On the timer interrupt, the kernel saves the current process frame, switches `satp`, selects the next runnable process in round-robin order, restores that frame and returns with `sret`. User calls use `ecall`; the kernel handles them in the same trap path, checks user buffers before copying, and includes a small window server, the file syscalls and the app syscalls. The kernel reads app manifests and ELF files through its file helpers and starts one process per app folder in `/apps` at boot. When every process has exited, the kernel prints `kernel: all processes exited` and halts 0 if every exit code is 0; otherwise it prints `kernel: a process exited with an error` and halts 1. A boot app failure prints `kernel: apps failed: <message>` and halts 1. The fixed assembly demo and file self-test are gone.
 
 ### Syscall ABI
 
@@ -189,7 +194,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **`yield` (0):** saves the current process and switches to the next runnable process. It returns 0 when the caller runs again.
 - **`exit` (1):** marks the process exited with the code in `a0` and switches to the next runnable process. The kernel halts when every process has exited.
 - **`console_write` (2):** copies `a1` bytes from the user address in `a0` to the console and returns the byte count. The kernel checks every page before writing. Bad, unmapped or overflowing memory returns `ERR_BAD_BUFFER` (`0xFFFF_FFFF`) and writes nothing.
-- **`draw_submit` (3):** copies a draw list from user address `a0`, byte length `a1`, into a kernel staging buffer, checks that the header's target surface is a window owned by the caller, then runs it on the draw engine. Returns a draw status code, or `ERR_BAD_BUFFER` for bad user memory. The staging buffer is 4 KiB for now; longer lists return `BAD_BUFFER`.
+- **`draw_submit` (3):** copies a draw list from user address `a0`, byte length `a1`, into a kernel staging buffer, checks that the header's target surface is a window owned by the caller, then runs it on the draw engine. Returns a draw status code, or `ERR_BAD_BUFFER` for bad user memory. The staging buffer is 16 KiB for now; longer lists return `BAD_BUFFER`.
 - **`window_create` (4):** `a0` packs the client width in bits 0–15 and height in bits 16–31; `a1` is the title address and `a2` the title length, at most 31 bytes. Creates a client surface and a window and returns the window handle (the same value as the surface handle). Bad arguments return `ERR_BAD_COMMAND`, bad user memory `ERR_BAD_BUFFER`.
 - **`window_set_title` (5):** sets the title of window `a0` from the user bytes at `a1`, length `a2`.
 - **`window_present` (6):** checks that window `a0` belongs to the caller, composites the screen and presents it. Returns 0 or `ERR_BAD_WINDOW`.
@@ -202,7 +207,9 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **`file_list` (13):** `a0` path address, `a1` path length, `a2` user buffer, `a3` buffer length. An empty path lists the root. Returns the byte count or `ERR_TOO_SMALL`.
 - **`file_create` (14):** `a0` path address, `a1` path length. Creates or truncates the file. Returns 0.
 - **`file_delete` (15):** `a0` path address, `a1` path length. Deletes a file, not a directory. Returns 0.
-- **Errors:** an unknown syscall number returns `ERR_BAD_NUMBER` (`0xFFFF_FFFE`). A bad, closed or unowned window returns `ERR_BAD_WINDOW` (`0xFFFF_FFFD`). Bad arguments or no free slot return `ERR_BAD_COMMAND` (`0xFFFF_FFFC`). `ERR_BAD_FD` (`0xFFFF_FFFB`), `ERR_BAD_PATH` (`0xFFFF_FFFA`), `ERR_NOT_FOUND` (`0xFFFF_FFF9`), `ERR_TOO_SMALL` (`0xFFFF_FFF8`), `ERR_IO` (`0xFFFF_FFF7`) and `ERR_NO_SPACE` (`0xFFFF_FFF6`) are file errors. A bad user buffer returns `ERR_BAD_BUFFER` (`0xFFFF_FFFF`).
+- **`app_launch` (16):** `a0` app id bytes, `a1` id length (1 to 64), `a2` argument bytes, `a3` argument length (0 to 255). Starts a new process from app folder `apps/<id>` and returns 0. The new process reads the argument path with `app_arg`. Errors: `ERR_BAD_PATH` for a bad id or overlong argument, `ERR_NOT_FOUND` for a missing app or file, `ERR_BAD_COMMAND` for a bad manifest or ELF, `ERR_NO_SPACE` when all 4 process slots are busy, `ERR_IO`, and `ERR_BAD_BUFFER` for bad user memory.
+- **`app_arg` (17):** `a0` user buffer, `a1` buffer length. Copies up to `a1` bytes of the process launch argument into the buffer and returns the byte count. The argument is not NUL-terminated. Bad or unwritable user memory returns `ERR_BAD_BUFFER`.
+- **Errors:** an unknown syscall number returns `ERR_BAD_NUMBER` (`0xFFFF_FFFE`). A bad, closed or unowned window returns `ERR_BAD_WINDOW` (`0xFFFF_FFFD`). Bad arguments, no free slot or a bad manifest or ELF return `ERR_BAD_COMMAND` (`0xFFFF_FFFC`). `ERR_BAD_FD` (`0xFFFF_FFFB`), `ERR_BAD_PATH` (`0xFFFF_FFFA`), `ERR_NOT_FOUND` (`0xFFFF_FFF9`), `ERR_TOO_SMALL` (`0xFFFF_FFF8`), `ERR_IO` (`0xFFFF_FFF7`) and `ERR_NO_SPACE` (`0xFFFF_FFF6`) are file errors; `ERR_NO_SPACE` also means no free process slot. A bad user buffer returns `ERR_BAD_BUFFER` (`0xFFFF_FFFF`).
 
 ### Window server (current)
 
@@ -210,7 +217,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Chrome:** each window has a 1px border, a 16px title bar with its title and a 16px close box. The client surface is composited at 1:1 inside the border below the title bar. A focused window is raised and uses bright chrome; other windows use dim chrome. A 16px task bar sits at the bottom of the screen and stays above the windows.
 - **Mouse:** a left click on a title bar focuses and raises the window and starts a drag. The window moves with the pointer and stays above the task bar. A click in the client area focuses and raises the window and captures the pointer for that window until all buttons are released. A click on the close box queues a close event; a click on the desktop clears focus. Resize by corner waits for engine surface resizing.
 - **Events:** each window has a queue of 32 events; new events are dropped when it is full. A close-box click queues `WINDOW_EVENT_CLOSE`. Keyboard events from the VM input queue go to the focused window as `WINDOW_EVENT_KEY`, with press and release flags. Mouse moves and button changes go to the focused window's client area as `WINDOW_EVENT_MOUSE` with client-relative signed coordinates and button bits. While a client holds a capture, mouse events go to it even outside its client area. Mouse events during a title-bar drag are not sent. Events are polled on timer interrupts and on window syscalls.
-- **Demo:** two fixed apps each create a 220x110 window, drain events, redraw and present each frame, then yield. A typed character shows in the window and prints `key: X` on the console. A left client click moves a cursor block and prints `mouse: XXXX,YYYY` on the console in hex. On `WINDOW_EVENT_CLOSE` an app exits; the kernel then destroys its window and surface. When both apps have exited, the kernel halts with success.
+- **Apps (current):** boot launches every app folder in `/apps` when the volume has the Editor and Files apps. Each app creates its window, drains events, redraws and presents each frame, then yields. On `WINDOW_EVENT_CLOSE` an app exits; the kernel then destroys its window and surface. `Editor` opens its launch argument or `notes.txt`, edits up to 8 KiB of text (ASCII 0x20–0x7e, Enter, Backspace, Delete, arrows, Home/End) and saves with Ctrl+S; it shows a path/status bar, 14 text rows and a block caret. `Files` lists the volume root and folders, selects with Up/Down, opens a folder with Enter, starts `editor` with the file path on Enter for a file, goes up with Backspace, deletes a file with Delete and creates `new.txt`/`newN.txt` with `n`; it shows a path bar, 13 rows and a status/hint bar.
 
 ### Machine contract (current)
 
@@ -245,7 +252,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
   A keyboard event word has: bits 0–15 = Unicode code point (0 for special keys); bits 16–23 = special key code (1 up, 2 down, 3 left, 4 right, 5 escape, 6 enter, 7 backspace, 8 tab, 9 delete, 10 home, 11 end, 12 page up, 13 page down, 14 insert, 15–26 F1–F12); bits 24–31 = flags (bit 0 released, bit 1 shift, bit 2 ctrl, bit 3 alt). Event word 0 means no event. The queue holds 256 events; new events are dropped when it is full. The runner maps keys with a US layout and clamps the mouse position to the display.
 - **Bad accesses fault.** A device register accepts only its listed width at its exact address. Any other device access, or an access to an unmapped address, gives a load or store access fault.
-- **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. The VM starts with RAM zeroed.
+- **Program start**: the VM starts with no stack. The program runtime (`sver-rt`) sets the stack, clears `.bss`, then calls `sver_main`. Kernel apps use the shared startup in `apps/ui.rs` instead: it sets the stack, clears `.bss` and calls `sver_main`. For an app, the kernel starts at the ELF entry with `sp` at the top of the 128 KiB user area. The VM starts with RAM zeroed.
 - **One source of truth**: the memory map constants live in the `sver-abi` crate. Both the VM and programs use it.
 
 ## Numbers that fit together
@@ -312,6 +319,6 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 
 ## Open topics to brainstorm
 
-Window manager details (focus order, resize rules, close button behavior), the file system layout and manifest format, the shell/terminal, and the first-run experience.
+Window manager details (focus order, resize rules, close button behavior), the app permission prompt, manifest fields for icons and minimum window size, the shell/terminal, and the first-run experience.
 
 Draw engine follow-ups: surface resizing. Later: hardware acceleration.

@@ -67,8 +67,11 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM, file bridge), `files.rs` (host file backend trait), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs` and `vm/tests/files.rs`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
 | `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`, host folder backend in `src/folder.rs`, image backend and `sver image` tools in `src/image.rs`. |
-| `kernel/` | `kernel` | seVer kernel skeleton in `no_std` Rust: boot entry, trap handler, timer interrupt, per-process Sv32 page tables, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), window server with key/mouse event queues (`window.rs`) and the assembly demo app (`user_app.S`). Builds to a flat binary at `0x8000_0000`. |
-| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), syscall numbers/errors and helpers. Single source of truth. |
+| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), app manifest/ELF loader and launcher (`apps.rs`), window server with key/mouse event queues (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
+| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), syscall numbers/errors and helpers. Single source of truth. |
+| `apps/` | - | Built-in apps for the kernel. `apps/ui.rs` is the shared app startup, panic handler and draw list helper; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
+| `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB, saves with Ctrl+S. |
+| `apps/files/` | - | File manager app: lists folders, opens files in Editor, creates and deletes files. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
@@ -88,11 +91,17 @@ cargo build --release -p sver-runner         # build ./target/release/sver (need
 cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 cd kernel && cargo build --release && cd ..
-./target/release/sver kernel/target/riscv32i-unknown-none-elf/release/kernel
+(cd apps/editor && cargo build --release)
+(cd apps/files && cargo build --release)
+mkdir -p /tmp/sver-share/apps/editor /tmp/sver-share/apps/files
+cp apps/editor/target/riscv32i-unknown-none-elf/release/editor /tmp/sver-share/apps/editor/editor.elf
+cp apps/files/target/riscv32i-unknown-none-elf/release/files /tmp/sver-share/apps/files/files.elf
+printf 'name=Editor\nentry=editor.elf\n' > /tmp/sver-share/apps/editor/manifest
+printf 'name=Files\nentry=files.elf\n' > /tmp/sver-share/apps/files/manifest
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
-./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver image mkimage /tmp/sver.img
 ./target/release/sver image import /tmp/sver.img /tmp/sver-share
+./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver image export /tmp/sver.img /tmp/sver-export
 ./target/release/sver image compact /tmp/sver.img
 make -C programs/c/hello                     # C example -> hello.bin
@@ -104,6 +113,15 @@ Build a Rust program from its own folder, so `programs/.cargo/config.toml` appli
 ```sh
 cd programs/<name> && cargo build --release && cd ../..
 ```
+
+Build kernel apps from their own folders too:
+
+```sh
+(cd apps/editor && cargo build --release)
+(cd apps/files && cargo build --release)
+```
+
+The kernel needs a volume with an `apps` folder. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...` and `entry=...`. Keep apps in top-level `apps/`, not under `programs/`: `programs/.cargo/config.toml` merges its rustflags into child crates and forces a flat binary. Without a volume the kernel prints `kernel: apps failed: no volume` and exits 1.
 
 The RISC-V cross compiler is `riscv32-linux-gnu-gcc` (installed by the user). Link an ELF, then use `objcopy -O binary`. RISC-V `ld` cannot write a flat binary directly.
 

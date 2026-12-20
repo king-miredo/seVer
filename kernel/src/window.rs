@@ -24,7 +24,7 @@ const TITLE_BAR_H: u32 = 16;
 const BORDER: u32 = 1;
 const TASKBAR_H: u32 = 16;
 /// Maximum draw list length accepted through `DRAW_SUBMIT` for now.
-const STAGE_BYTES: usize = 4096;
+const STAGE_BYTES: usize = 16384;
 /// Screen compositor list buffer: 1024 words for the list and 4 KiB for data.
 const LIST_WORDS: usize = 2048;
 const DATA_BASE: usize = 1024 * 4;
@@ -121,7 +121,6 @@ struct Server {
     screen_h: u32,
     created: u32,
     presents: u32,
-    close_events: u32,
 }
 
 impl Server {
@@ -142,7 +141,6 @@ impl Server {
             screen_h: 0,
             created: 0,
             presents: 0,
-            close_events: 0,
         }
     }
 }
@@ -212,7 +210,6 @@ fn poll_mouse(server: &mut Server) {
                 server.windows[index]
                     .queue
                     .push([WINDOW_EVENT_CLOSE, 0, 0, 0]);
-                server.close_events = server.close_events.wrapping_add(1);
             } else if my < window.y + TITLE_BAR_H as i32 {
                 focus_window(server, index);
                 server.drag_handle = window.handle;
@@ -516,16 +513,6 @@ pub fn close_owned_by(owner: usize) {
             }
         }
     }
-}
-
-/// True when both demo windows were created, presented at least once, closed
-/// by the close box, and no window remains open.
-pub fn check_ok() -> bool {
-    let server = unsafe { &*server() };
-    server.created >= 2
-        && server.presents >= 2
-        && server.close_events >= 2
-        && open_count(server) == 0
 }
 
 struct List {

@@ -60,6 +60,122 @@ fn bridge(op: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) -> u32 {
     read32(FILE_RESULT)
 }
 
+/// Copy a kernel path into the path staging buffer.
+fn stage_kernel_path(path: &[u8]) -> Result<u32, u32> {
+    if path.len() > file::FILE_PATH_MAX {
+        return Err(ERR_BAD_PATH);
+    }
+    let dst = path_ptr();
+    for (index, &byte) in path.iter().enumerate() {
+        unsafe {
+            core::ptr::write_volatile(dst.add(index), byte);
+        }
+    }
+    Ok(path.len() as u32)
+}
+
+fn read_data_byte(offset: usize) -> u8 {
+    unsafe { core::ptr::read_volatile(data_ptr().add(offset)) }
+}
+
+/// Read a kernel-visible path's stat record. Returns 0 or an `ERR_*` code.
+pub(crate) fn kernel_stat(path: &[u8], kind: &mut u32, size: &mut u32) -> u32 {
+    let len = match stage_kernel_path(path) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let result = bridge(
+        file::op::STAT,
+        path_ptr() as u32,
+        len,
+        data_ptr() as u32,
+        0,
+    );
+    if is_error(result) {
+        return result;
+    }
+    if result != file::FILE_STAT_BYTES as u32 {
+        return ERR_IO;
+    }
+    let mut bytes = [0u8; 8];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = read_data_byte(index);
+    }
+    *kind = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    *size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    0
+}
+
+/// Open a kernel-visible file for reading. Returns a host handle or `ERR_*`.
+pub(crate) fn kernel_open(path: &[u8]) -> u32 {
+    let len = match stage_kernel_path(path) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let result = bridge(
+        file::op::OPEN,
+        path_ptr() as u32,
+        len,
+        file::open_mode::READ,
+        0,
+    );
+    if is_error(result) {
+        return result;
+    }
+    if result == 0 {
+        return ERR_IO;
+    }
+    result
+}
+
+/// Read up to `out.len()` bytes from a kernel file handle. Returns the byte
+/// count or an `ERR_*` code.
+pub(crate) fn kernel_read(handle: u32, out: &mut [u8]) -> u32 {
+    let count = out.len().min(file::FILE_IO_MAX) as u32;
+    if count == 0 {
+        return 0;
+    }
+    let result = bridge(file::op::READ, handle, data_ptr() as u32, count, 0);
+    if is_error(result) {
+        return result;
+    }
+    let n = result.min(count) as usize;
+    for (index, byte) in out[..n].iter_mut().enumerate() {
+        *byte = read_data_byte(index);
+    }
+    n as u32
+}
+
+/// Close a kernel file handle.
+pub(crate) fn kernel_close(handle: u32) -> u32 {
+    let result = bridge(file::op::CLOSE, handle, 0, 0, 0);
+    if is_error(result) { result } else { 0 }
+}
+
+/// List a kernel-visible folder into `out`. Returns the byte count or `ERR_*`.
+pub(crate) fn kernel_list(path: &[u8], out: &mut [u8]) -> u32 {
+    let len = match stage_kernel_path(path) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let count = out.len().min(file::FILE_IO_MAX) as u32;
+    let result = bridge(
+        file::op::LIST,
+        path_ptr() as u32,
+        len,
+        data_ptr() as u32,
+        count,
+    );
+    if is_error(result) {
+        return result;
+    }
+    let n = result.min(count) as usize;
+    for (index, byte) in out[..n].iter_mut().enumerate() {
+        *byte = read_data_byte(index);
+    }
+    n as u32
+}
+
 /// Copy a path from user memory into the path staging buffer.
 fn stage_path(root_pa: u32, user_ptr: u32, len: u32) -> Result<u32, u32> {
     if len as usize > file::FILE_PATH_MAX {

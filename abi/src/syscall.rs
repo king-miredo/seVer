@@ -48,6 +48,12 @@ pub const FILE_LIST: u32 = 13;
 pub const FILE_CREATE: u32 = 14;
 /// Delete the file at path `a0`, length `a1`. Directories are not deleted.
 pub const FILE_DELETE: u32 = 15;
+/// Start a new process for app id `a0`, length `a1`, with launch argument
+/// `a2`, length `a3`. Returns 0 or an error.
+pub const APP_LAUNCH: u32 = 16;
+/// Copy the current process's launch argument into the user buffer at `a0`,
+/// length `a1`. Returns the byte count or an error.
+pub const APP_ARG: u32 = 17;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -259,4 +265,24 @@ pub fn file_create(path: &[u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn file_delete(path: &[u8]) -> u32 {
     call(FILE_DELETE, path.as_ptr() as u32, path.len() as u32, 0, 0)
+}
+
+/// Start a new process for app `app` (id bytes) with launch argument `arg`.
+/// Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn app_launch(app: &[u8], arg: &[u8]) -> u32 {
+    call(
+        APP_LAUNCH,
+        app.as_ptr() as u32,
+        app.len() as u32,
+        arg.as_ptr() as u32,
+        arg.len() as u32,
+    )
+}
+
+/// Copy the launch argument of the current process into `buf`. Returns the
+/// byte count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn app_arg(buf: &mut [u8]) -> u32 {
+    call(APP_ARG, buf.as_mut_ptr() as u32, buf.len() as u32, 0, 0)
 }

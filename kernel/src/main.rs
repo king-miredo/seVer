@@ -1,43 +1,37 @@
-//! seVer kernel skeleton with user-mode processes, syscalls and a window server.
+//! seVer kernel with user-mode processes, syscalls and a window server.
 //!
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
-//! mode. The kernel builds one Sv32 page table per process, maps each process
-//! to private code and data pages at `0x4000_0000`, and enters user mode. On
-//! each timer interrupt the kernel saves the current process frame, switches
-//! `satp` to the next process in round-robin order, restores that frame, and
-//! returns with `sret`.
+//! mode. The kernel builds one Sv32 page table per process slot, maps each
+//! process to a private 128 KiB user area at `0x4000_0000`, and enters user
+//! mode. At boot it loads every app folder in `<volume>/apps` through the
+//! manifest and ELF loader in `apps.rs`. On each timer interrupt the kernel
+//! saves the current process frame, switches `satp` to the next process in
+//! round-robin order, restores that frame, and returns with `sret`.
 //!
-//! Two fixed user apps use `ecall` to create windows, submit draw lists,
-//! present, poll close events, yield and exit. The kernel window server
-//! composites the desktop, windows and task bar, and handles mouse focus,
-//! title-bar dragging and the close box.
+//! Apps use `ecall` to create windows, submit draw lists, present, poll
+//! events, use files, start other apps, yield and exit. The kernel window
+//! server composites the desktop, windows and task bar, and handles mouse
+//! focus, title-bar dragging and the close box.
 
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, global_asm, naked_asm};
+use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
+use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE,
-    FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, WINDOW_CREATE,
-    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT,
+    FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE,
+    WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
-    DEFAULT_RAM_SIZE, DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE,
-    TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, USER_ROOT_ENTRIES,
-    USER_SPACE_BASE, halt,
+    TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
 };
 
+mod apps;
 mod files;
 mod window;
-
-global_asm!(include_str!("user_app.S"));
-
-unsafe extern "C" {
-    static sver_user_app_start: u8;
-    static sver_user_app_end: u8;
-}
 
 /// Size of the boot stack in bytes.
 const BOOT_STACK_SIZE: usize = 16 * 1024;
@@ -48,11 +42,17 @@ const TRAP_STACK_SIZE: usize = 16 * 1024;
 /// Bytes reserved on the trap stack for one saved trap frame.
 const TRAP_FRAME_SIZE: usize = 144;
 
-/// Number of fixed demo processes.
-const MAX_PROCS: usize = 2;
+/// Number of process slots.
+const MAX_PROCS: usize = 4;
 
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
+
+/// User pages mapped for one process: 128 KiB.
+const USER_PAGES_PER_PROC: usize = 32;
+
+/// Size of the user address area for one process.
+const USER_AREA_SIZE: usize = USER_PAGES_PER_PROC * USER_PAGE_SIZE;
 
 /// Instructions between timer interrupts.
 const TIMER_INTERVAL: u32 = 50_000;
@@ -62,10 +62,6 @@ const TIMER_INTERRUPT: u32 = (1 << 31) | 5;
 
 /// Exception cause for `ecall` from user mode (`scause` code 8).
 const ECALL_FROM_U: u32 = 8;
-
-/// User virtual addresses for the demo processes.
-const USER_CODE_VA: u32 = USER_SPACE_BASE;
-const USER_STACK_TOP: u32 = USER_SPACE_BASE + 0x2000;
 
 /// Page table flags.
 const PTE_V: u32 = 1 << 0;
@@ -100,9 +96,11 @@ impl TrapFrame {
 struct Process {
     satp: u32,
     frame: TrapFrame,
-    exited: bool,
+    active: bool,
     exit_code: u32,
     fds: [u32; files::MAX_FDS],
+    arg: [u8; APP_ARG_MAX],
+    arg_len: u32,
 }
 
 impl Process {
@@ -110,9 +108,11 @@ impl Process {
         Self {
             satp: 0,
             frame: TrapFrame::new(),
-            exited: false,
+            active: false,
             exit_code: 0,
             fds: [0; files::MAX_FDS],
+            arg: [0; APP_ARG_MAX],
+            arg_len: 0,
         }
     }
 }
@@ -120,15 +120,17 @@ impl Process {
 struct State {
     processes: [Process; MAX_PROCS],
     current: usize,
-    exits: u32,
+    failed: bool,
+    launches: u32,
 }
 
 impl State {
     const fn new() -> Self {
         Self {
-            processes: [Process::new(), Process::new()],
+            processes: [Process::new(); MAX_PROCS],
             current: 0,
-            exits: 0,
+            failed: false,
+            launches: 0,
         }
     }
 }
@@ -198,10 +200,10 @@ impl UserPage {
     }
 }
 
-static ROOT_TABLES: [PageTable; MAX_PROCS] = [PageTable::new(), PageTable::new()];
-static L0_TABLES: [PageTable; MAX_PROCS] = [PageTable::new(), PageTable::new()];
-static CODE_PAGES: [UserPage; MAX_PROCS] = [UserPage::new(), UserPage::new()];
-static DATA_PAGES: [UserPage; MAX_PROCS] = [UserPage::new(), UserPage::new()];
+static ROOT_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
+static L0_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
+static USER_PAGES: [[UserPage; USER_PAGES_PER_PROC]; MAX_PROCS] =
+    [const { [const { UserPage::new() }; USER_PAGES_PER_PROC] }; MAX_PROCS];
 
 /// Set the boot stack, clear `.bss`, then enter the Rust kernel entry.
 #[unsafe(naked)]
@@ -216,8 +218,8 @@ pub extern "C" fn _start() -> ! {
         "la t1, __bss_end",
         "2:",
         "bgeu t0, t1, 3f",
-        "sb zero, 0(t0)",
-        "addi t0, t0, 1",
+        "sw zero, 0(t0)",
+        "addi t0, t0, 4",
         "j 2b",
         "3:",
         "call {main}",
@@ -359,7 +361,20 @@ extern "C" fn kernel_main() -> ! {
     }
 
     window::init();
-    setup_processes();
+    match apps::launch_boot_apps() {
+        Ok(count) => {
+            if count == 0 {
+                console::write_str("kernel: apps failed: no apps\n");
+                halt(1);
+            }
+        }
+        Err(message) => {
+            console::write_str("kernel: apps failed: ");
+            console::write_str(message);
+            console::write_str("\n");
+            halt(1);
+        }
+    }
     arm_timer();
     // Enable supervisor timer interrupts. Supervisor mode stays non-interruptible
     // until `enter_user` clears sstatus and returns to user mode.
@@ -368,123 +383,21 @@ extern "C" fn kernel_main() -> ! {
     start_first_process();
 }
 
-/// Build the page tables, copy the user app and data, and create two processes.
-fn setup_processes() {
-    for index in 0..MAX_PROCS {
-        setup_process(index);
-    }
-    let state = unsafe { &mut *STATE.0.get() };
-    state.current = 0;
-    state.exits = 0;
-}
-
-fn setup_process(index: usize) {
-    let root = &ROOT_TABLES[index];
-    let l0 = &L0_TABLES[index];
-    let code_addr = CODE_PAGES[index].addr();
-    let data_addr = DATA_PAGES[index].addr();
-
-    // Device window: identity superpages, supervisor-only read/write.
-    for entry in DEVICE_ROOT_ENTRIES {
-        let pa = (entry as u32) * SUPERPAGE_SIZE;
-        unsafe {
-            root.write(entry, pte(pa, PTE_V | PTE_R | PTE_W | PTE_A | PTE_D));
-        }
-    }
-
-    // Kernel area: identity superpages for the default RAM size, supervisor
-    // read/write/execute.
-    let kernel_pages = DEFAULT_RAM_SIZE / SUPERPAGE_SIZE as usize;
-    for page in 0..kernel_pages {
-        let entry = KERNEL_ROOT_ENTRIES.start + page;
-        let pa = KERNEL_BASE + (page as u32) * SUPERPAGE_SIZE;
-        unsafe {
-            root.write(
-                entry,
-                pte(pa, PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D),
-            );
-        }
-    }
-
-    // User root entry 256 points to this process's level-0 table.
-    unsafe {
-        root.write(USER_ROOT_ENTRIES.start, pte(l0.addr(), PTE_V));
-    }
-
-    // User code at 0x4000_0000, read/execute; user data and stack at
-    // 0x4000_1000, read/write.
-    unsafe {
-        l0.write(
-            0,
-            pte(code_addr, PTE_V | PTE_R | PTE_X | PTE_U | PTE_A | PTE_D),
-        );
-        l0.write(
-            1,
-            pte(data_addr, PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D),
-        );
-    }
-
-    // Copy the user app from kernel rodata into the code page.
-    let start = core::ptr::addr_of!(sver_user_app_start) as u32;
-    let end = core::ptr::addr_of!(sver_user_app_end) as u32;
-    let code_len = end.wrapping_sub(start) as usize;
-    assert!(code_len <= USER_PAGE_SIZE);
-    for offset in 0..code_len {
-        write8(code_addr + offset as u32, read8(start + offset as u32));
-    }
-
-    // Fill the per-process strings in the data page:
-    //   0x0C0: content label for the app draw list
-    //   0x0C8: key character for the app draw list
-    //   0x400: window title
-    //   0x500: file test flag (process 0 only, when a host folder exists)
-    //   0x510: file test path, content, messages and buffers
-    let title: &[u8] = if index == 0 { b"Window A" } else { b"Window B" };
-    let content: &[u8] = if index == 0 { b"App A" } else { b"App B" };
-    for (i, byte) in content.iter().enumerate() {
-        write8(data_addr + 0xC0 + i as u32, *byte);
-    }
-    write8(data_addr + 0xC8, b' ');
-    for (i, byte) in title.iter().enumerate() {
-        write8(data_addr + 0x400 + i as u32, *byte);
-    }
-    let file_test = index == 0 && files::available();
-    write8(data_addr + 0x500, u8::from(file_test));
-    if index == 0 {
-        let strings: [(u32, &[u8]); 4] = [
-            (0x510, b"sver_test.txt"),
-            (0x520, b"hello file\n"),
-            (0x530, b"files: ok\n"),
-            (0x540, b"files: fail\n"),
-        ];
-        for (offset, bytes) in strings {
-            for (i, byte) in bytes.iter().enumerate() {
-                write8(data_addr + offset + i as u32, *byte);
-            }
-        }
-    }
-
-    let mut frame = TrapFrame::new();
-    frame.regs[2] = USER_STACK_TOP;
-    frame.sepc = USER_CODE_VA;
-
-    let satp = (1 << 31) | (root.addr() >> 12);
-    let state = unsafe { &mut *STATE.0.get() };
-    state.processes[index] = Process {
-        satp,
-        frame,
-        exited: false,
-        exit_code: 0,
-        fds: [0; files::MAX_FDS],
-    };
-}
-
-/// Copy process 0's frame to the top of the trap stack and enter user mode.
+/// Copy the first runnable process's frame to the top of the trap stack and
+/// enter user mode.
 fn start_first_process() -> ! {
     let state = unsafe { &mut *STATE.0.get() };
+    let first = match next_runnable(state, MAX_PROCS - 1) {
+        Some(index) => index,
+        None => {
+            console::write_str("kernel: no apps\n");
+            halt(1);
+        }
+    };
+    state.current = first;
     let frame_ptr = trap_frame_ptr();
-    copy_frame(frame_ptr, core::ptr::addr_of!(state.processes[0].frame));
-    write_csr_satp(state.processes[0].satp);
+    copy_frame(frame_ptr, core::ptr::addr_of!(state.processes[first].frame));
+    write_csr_satp(state.processes[first].satp);
     unsafe {
         asm!("sfence.vma", options(nomem, nostack));
     }
@@ -537,7 +450,7 @@ fn next_runnable(state: &State, current: usize) -> Option<usize> {
         if index == MAX_PROCS {
             index = 0;
         }
-        if !state.processes[index].exited {
+        if state.processes[index].active {
             return Some(index);
         }
     }
@@ -621,9 +534,11 @@ fn handle_syscall(frame: *mut TrapFrame) {
             return;
         }
         EXIT => {
-            state.processes[current].exited = true;
+            state.processes[current].active = false;
             state.processes[current].exit_code = arg0;
-            state.exits = state.exits.wrapping_add(1);
+            if arg0 != 0 {
+                state.failed = true;
+            }
             files::close_owned_by(current);
             window::close_owned_by(current);
             match next_runnable(state, current) {
@@ -650,6 +565,15 @@ fn handle_syscall(frame: *mut TrapFrame) {
         FILE_LIST => files::list(root_pa(state, current), arg0, arg1, arg2, arg3),
         FILE_CREATE => files::create(root_pa(state, current), arg0, arg1),
         FILE_DELETE => files::delete(root_pa(state, current), arg0, arg1),
+        APP_LAUNCH => apps::launch_user(
+            current,
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        ),
+        APP_ARG => apps::arg_user(current, root_pa(state, current), arg0, arg1),
         _ => ERR_BAD_NUMBER,
     };
 
@@ -895,16 +819,11 @@ fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
 }
 
 fn finish_processes(state: &State) -> ! {
-    let exit_ok = state
-        .processes
-        .iter()
-        .all(|process| process.exited && process.exit_code == 0);
     console::write_str("kernel: all processes exited\n");
-    if exit_ok && state.exits == MAX_PROCS as u32 && window::check_ok() {
-        console::write_str("kernel: windows ok\n");
+    if !state.failed {
         halt(0);
     } else {
-        console::write_str("kernel: window check failed\n");
+        console::write_str("kernel: a process exited with an error\n");
         halt(1);
     }
 }

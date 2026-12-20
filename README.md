@@ -9,7 +9,10 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
-- `kernel/` - seVer kernel skeleton in `no_std` Rust. It boots in supervisor mode, runs two user-mode window apps with their own page tables, switches them on the timer interrupt, handles draw and window syscalls, and composites two floating windows with a small window server. It builds to a flat binary at `0x8000_0000`.
+- `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to four user-mode processes with their own page tables, switches them on the timer interrupt, handles draw, window, file and app syscalls, and composites floating windows with a small window server. It builds to a flat binary at `0x8000_0000`.
+- `apps/` - built-in apps for the kernel. `apps/ui.rs` is the shared app startup, panic handler and draw list helper; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app builds from its own folder.
+  - `apps/editor/` - text editor.
+  - `apps/files/` - file manager.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -34,10 +37,11 @@ Implementation status: the VM has the fixed memory map constants, sparse RAM
 allocated in 4 KiB pages on demand, a framebuffer with 4-bit gray default
 mode and 32-bit color mode, and a draw engine with engine-owned surfaces,
 draw lists and GNU Unifont JP 8x16/16x16 text. Keyboard events and mouse
-state are available to guest code. There is no kernel yet; sample programs
-run in supervisor mode with paging off. `programs/demo` uses the draw engine
-and input devices; `programs/fb` and the C example draw bytes directly into
-the framebuffer.
+state are available to guest code. The kernel runs apps from `<volume>/apps`
+and provides file, draw, window and app syscalls. Sample programs still run in
+supervisor mode with paging off; `programs/demo` uses the draw engine and
+input devices; `programs/fb` and the C example draw bytes directly into the
+framebuffer.
 
 Design memory map:
 
@@ -237,7 +241,9 @@ cargo test
 
 Programs share `programs/.cargo/config.toml` and `programs/link.ld`. Run cargo
 from the program folder so the shared config applies. The linker script and
-`--oformat=binary` make a flat binary, not an ELF file:
+`--oformat=binary` make a flat binary, not an ELF file. Apps under `apps/`
+have their own Cargo config and linker script (`apps/app.ld`) and build as
+ELF32:
 
 ```sh
 cd programs/hello && cargo build --release && cd ../..
@@ -269,25 +275,48 @@ cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 ```
 
-Build and run the kernel. It opens two windows, `Window A` and `Window B`, with a task bar. Drag a window by its title bar, click a client area to focus it, type to send keys to the focused window, and click the `x` close box to close it. A typed character appears in the focused window and prints `key: X` on the console. A left click in the client area moves a cursor block and prints `mouse: XXXX,YYYY` on the console in hex. Close both windows to make the kernel exit:
+Keys typed into the demo window appear on the `Type:` line. Arrow keys move
+the box. Move and click the mouse to see the crosshair and button state.
+
+Build the kernel and the two apps:
 
 ```sh
 cd kernel && cargo build --release && cd ..
-./target/release/sver kernel/target/riscv32i-unknown-none-elf/release/kernel
+(cd apps/editor && cargo build --release)
+(cd apps/files && cargo build --release)
 ```
 
-On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8):
+Each app is a folder under `<volume>/apps/<id>/` with a `manifest` and an ELF32
+entry file. The manifest has `name=...` (up to 31 bytes) and `entry=...` (the
+binary file name); it is at most 512 bytes. `#` comments and blank lines are
+allowed; unknown keys are rejected. Make a test volume:
 
 ```sh
-./target/release/sver --scale 2 kernel/target/riscv32i-unknown-none-elf/release/kernel
-```
-
-To give the kernel a host folder volume, add `--folder`. Process 0 then runs
-the file self-test and prints `files: ok` before the windows open:
-
-```sh
-mkdir -p /tmp/sver-share
+mkdir -p /tmp/sver-share/apps/editor /tmp/sver-share/apps/files
+cp apps/editor/target/riscv32i-unknown-none-elf/release/editor /tmp/sver-share/apps/editor/editor.elf
+printf 'name=Editor\nentry=editor.elf\n' > /tmp/sver-share/apps/editor/manifest
+cp apps/files/target/riscv32i-unknown-none-elf/release/files /tmp/sver-share/apps/files/files.elf
+printf 'name=Files\nentry=files.elf\n' > /tmp/sver-share/apps/files/manifest
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The kernel starts one process per app folder in `/apps` and shows the Editor
+and Files windows. Drag a window by its title bar, click to focus it, and
+click the `x` close box to close it. Editor controls: type ASCII text, Enter
+for a new line, Backspace/Delete, arrow keys, Home/End, and Ctrl+S to save. It
+opens its launch argument or `notes.txt`. Files controls: Up/Down select, Enter
+opens a folder or opens a file in Editor, Backspace goes up, `n` creates
+`new.txt` (or `newN.txt`), and Delete deletes a file. When all windows are
+closed, the kernel prints `kernel: all processes exited` and exits 0 if all
+apps exited with code 0, else prints `kernel: a process exited with an error`
+and exits 1. A boot app failure prints `kernel: apps failed: <message>` and
+exits 1.
+
+On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8) before the
+volume option:
+
+```sh
+./target/release/sver --scale 2 --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 ## Image tools
@@ -312,11 +341,9 @@ The `sver image` commands manage images:
 - `export` writes the image tree into a new or empty host folder.
 - `compact` copies the image into a tightly packed new file and replaces it.
 
-Run the kernel with an image volume:
+Make an image volume with the test apps and run the kernel on it:
 
 ```sh
+./target/release/sver image import /tmp/disk.img /tmp/sver-share
 ./target/release/sver --image /tmp/disk.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
-
-Keys typed into the demo window appear on the `Type:` line. Arrow keys move
-the box. Move and click the mouse to see the crosshair and button state.

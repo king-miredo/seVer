@@ -6,12 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (86 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (87 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. The demo runs a file self-test with `--folder` or `--image`. No text editor, file manager, sound or Lua yet.
+- Kernel runs up to four user-mode processes with per-process Sv32 page tables and 128 KiB user areas, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls, `app_launch`, `app_arg`) and a window server. Boot reads `<volume>/apps/<id>/manifest` and ELF32 RISC-V binaries and starts one process per app folder. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. `apps/editor` and `apps/files` are Rust `no_std` apps: Editor opens, edits and saves text; Files lists folders, creates and deletes files and starts Editor on a file. Both apps work under Xvfb with `--folder` and `--image`. No sound or Lua yet.
 
 ## Milestones
 
@@ -43,13 +43,14 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] `ecall` syscall ABI.
 - [x] Window server. Two floating windows at once.
 
-### 4. File system and first apps - in progress
+### 4. File system and first apps - done
 
 - [x] Folder backend: file syscalls, VM host file bridge, kernel file descriptors and runner `--folder` backend.
 - [x] Image backend: custom 4 KiB block image format and runner `--image` backend.
 - [x] Image tools (`sver image mkimage`, `import`, `export`, `compact`).
 - [x] Deliver key and mouse events to the focused app through `window_get_event`.
-- [ ] Text editor and file manager as real apps.
+- [x] App manifest, ELF loader and app launch (`app_launch`, `app_arg`); boot launches every app in `<volume>/apps`.
+- [x] Text editor (`apps/editor`) and file manager (`apps/files`) as real Rust `no_std` apps.
 
 ### 5. Rust SDK, CLI, boot to desktop - not started
 
@@ -87,4 +88,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Build the text editor and file manager as real apps.
+Start milestone 5: build the Rust SDK and `sver` CLI, then add the shell/terminal and settings.
