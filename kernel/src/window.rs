@@ -11,10 +11,10 @@ use core::cell::UnsafeCell;
 use sver_abi::console;
 use sver_abi::display::Frame;
 use sver_abi::draw::{self, HEADER_WORDS, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
-use sver_abi::input::{mouse_button, mouse_state};
+use sver_abi::input::{mouse_button, mouse_state, read_key_event};
 use sver_abi::syscall::{
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, WINDOW_EVENT_CLOSE, WINDOW_EVENT_NONE,
-    WINDOW_TITLE_MAX,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, WINDOW_EVENT_BYTES, WINDOW_EVENT_CLOSE,
+    WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_TITLE_MAX,
 };
 use sver_abi::halt;
 
@@ -28,6 +28,45 @@ const STAGE_BYTES: usize = 4096;
 /// Screen compositor list buffer: 1024 words for the list and 4 KiB for data.
 const LIST_WORDS: usize = 2048;
 const DATA_BASE: usize = 1024 * 4;
+/// Words in one window event record.
+const EVENT_WORDS: usize = 4;
+/// Events queued per window. New events are dropped when the queue is full.
+const EVENT_QUEUE_LEN: usize = 32;
+
+#[derive(Clone, Copy)]
+struct EventQueue {
+    events: [[u32; EVENT_WORDS]; EVENT_QUEUE_LEN],
+    head: u32,
+    len: u32,
+}
+
+impl EventQueue {
+    const fn new() -> Self {
+        Self {
+            events: [[0; EVENT_WORDS]; EVENT_QUEUE_LEN],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, event: [u32; EVENT_WORDS]) {
+        if (self.len as usize) < EVENT_QUEUE_LEN {
+            let index = ((self.head + self.len) as usize) % EVENT_QUEUE_LEN;
+            self.events[index] = event;
+            self.len += 1;
+        }
+    }
+
+    fn pop(&mut self) -> Option<[u32; EVENT_WORDS]> {
+        if self.len == 0 {
+            return None;
+        }
+        let event = self.events[self.head as usize];
+        self.head = (self.head + 1) % EVENT_QUEUE_LEN as u32;
+        self.len -= 1;
+        Some(event)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -43,7 +82,7 @@ struct Window {
     title: [u8; TITLE_MAX],
     title_len: usize,
     z: u32,
-    close_event: bool,
+    queue: EventQueue,
 }
 
 impl Window {
@@ -61,7 +100,7 @@ impl Window {
             title: [0; TITLE_MAX],
             title_len: 0,
             z: 0,
-            close_event: false,
+            queue: EventQueue::new(),
         }
     }
 }
@@ -74,6 +113,10 @@ struct Server {
     drag_dx: i32,
     drag_dy: i32,
     prev_left: bool,
+    prev_x: i32,
+    prev_y: i32,
+    prev_buttons: u32,
+    mouse_capture: u32,
     screen_w: u32,
     screen_h: u32,
     created: u32,
@@ -91,6 +134,10 @@ impl Server {
             drag_dx: 0,
             drag_dy: 0,
             prev_left: false,
+            prev_x: 0,
+            prev_y: 0,
+            prev_buttons: 0,
+            mouse_capture: 0,
             screen_w: 0,
             screen_h: 0,
             created: 0,
@@ -140,15 +187,19 @@ pub fn init() {
 pub fn poll_input() {
     let server = unsafe { &mut *server() };
     poll_mouse(server);
+    poll_keys(server);
 }
 
 fn poll_mouse(server: &mut Server) {
     let (mouse_x, mouse_y, buttons) = mouse_state();
     let mx = mouse_x as i32;
     let my = mouse_y as i32;
+    let buttons = buttons & 0x7;
     let left = buttons & mouse_button::LEFT != 0;
+    let changed = mx != server.prev_x || my != server.prev_y || buttons != server.prev_buttons;
 
     if left && !server.prev_left {
+        server.mouse_capture = 0;
         if let Some(index) = top_window_at(server, mx, my) {
             let window = server.windows[index];
             let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
@@ -158,7 +209,9 @@ fn poll_mouse(server: &mut Server) {
                 && my < window.y + TITLE_BAR_H as i32;
             if in_close {
                 focus_window(server, index);
-                server.windows[index].close_event = true;
+                server.windows[index]
+                    .queue
+                    .push([WINDOW_EVENT_CLOSE, 0, 0, 0]);
                 server.close_events = server.close_events.wrapping_add(1);
             } else if my < window.y + TITLE_BAR_H as i32 {
                 focus_window(server, index);
@@ -167,6 +220,7 @@ fn poll_mouse(server: &mut Server) {
                 server.drag_dy = my - window.y;
             } else {
                 focus_window(server, index);
+                server.mouse_capture = window.handle;
             }
         } else {
             server.focused = 0;
@@ -193,7 +247,69 @@ fn poll_mouse(server: &mut Server) {
     } else {
         server.drag_handle = 0;
     }
+
+    // A release without capture followed a press on chrome or the desktop.
+    let new_press = buttons & !server.prev_buttons != 0;
+    let stray_release = server.mouse_capture == 0 && buttons != server.prev_buttons && !new_press;
+    if changed && !stray_release {
+        if let Some(index) = mouse_target(server, mx, my) {
+            let window = &mut server.windows[index];
+            let client_x = mx - (window.x + BORDER as i32);
+            let client_y = my - (window.y + TITLE_BAR_H as i32);
+            window.queue.push([
+                WINDOW_EVENT_MOUSE,
+                client_x as u32,
+                client_y as u32,
+                buttons,
+            ]);
+        }
+    }
+    if server.mouse_capture != 0 && buttons == 0 {
+        server.mouse_capture = 0;
+    }
+    server.prev_x = mx;
+    server.prev_y = my;
+    server.prev_buttons = buttons;
     server.prev_left = left;
+}
+
+/// The window that gets a mouse event at screen point `(mx, my)`, if any.
+fn mouse_target(server: &Server, mx: i32, my: i32) -> Option<usize> {
+    if server.drag_handle != 0 {
+        return None;
+    }
+    if server.mouse_capture != 0 {
+        return find_window(server, server.mouse_capture);
+    }
+    let index = top_window_at(server, mx, my)?;
+    let window = &server.windows[index];
+    if window.handle != server.focused {
+        return None;
+    }
+    let client_x = window.x + BORDER as i32;
+    let client_y = window.y + TITLE_BAR_H as i32;
+    if mx < client_x
+        || mx >= client_x + window.client_w as i32
+        || my < client_y
+        || my >= client_y + window.client_h as i32
+    {
+        return None;
+    }
+    Some(index)
+}
+
+fn poll_keys(server: &mut Server) {
+    loop {
+        let event = read_key_event();
+        if event == 0 {
+            break;
+        }
+        if let Some(index) = find_window(server, server.focused) {
+            server.windows[index]
+                .queue
+                .push([WINDOW_EVENT_KEY, event, 0, 0]);
+        }
+    }
 }
 
 fn focus_window(server: &mut Server, index: usize) {
@@ -336,20 +452,29 @@ pub fn present(owner: usize, handle: u32) -> u32 {
     0
 }
 
-/// Pop the next event for a window owned by `owner`.
-pub fn get_event(owner: usize, handle: u32) -> u32 {
+/// Pop the next event for a window owned by `owner` into the user buffer at
+/// `ptr`. Returns 1 when an event was written, 0 when none is ready.
+pub fn get_event(owner: usize, root_pa: u32, handle: u32, ptr: u32, len: u32) -> u32 {
+    poll_input();
     let server = unsafe { &mut *server() };
     let index = match lookup_owned(server, owner, handle) {
         Some(index) => index,
         None => return ERR_BAD_WINDOW,
     };
-    let window = &mut server.windows[index];
-    if window.close_event {
-        window.close_event = false;
-        WINDOW_EVENT_CLOSE
-    } else {
-        WINDOW_EVENT_NONE
+    if len < WINDOW_EVENT_BYTES || !crate::user_range_writable(root_pa, ptr, WINDOW_EVENT_BYTES) {
+        return ERR_BAD_BUFFER;
     }
+    let event = match server.windows[index].queue.pop() {
+        Some(event) => event,
+        None => return 0,
+    };
+    let bytes = unsafe {
+        core::slice::from_raw_parts(event.as_ptr() as *const u8, WINDOW_EVENT_BYTES as usize)
+    };
+    if !crate::copy_bytes_to_user(root_pa, bytes.as_ptr(), ptr, WINDOW_EVENT_BYTES) {
+        return ERR_BAD_BUFFER;
+    }
+    1
 }
 
 /// Copy a user draw list into the kernel staging buffer, check that its target

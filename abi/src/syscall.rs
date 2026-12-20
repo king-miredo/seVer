@@ -23,8 +23,9 @@ pub const WINDOW_CREATE: u32 = 4;
 pub const WINDOW_SET_TITLE: u32 = 5;
 /// Composite and present the screen for window `a0`.
 pub const WINDOW_PRESENT: u32 = 6;
-/// Pop the next event for window `a0`: 0 when none is ready, or a
-/// `WINDOW_EVENT_*` value.
+/// Pop the next event for window `a0` and write its `WINDOW_EVENT_BYTES`
+/// record to the user buffer at `a1`, length `a2`. Returns 1 when an event
+/// was written, 0 when none is ready, or an error.
 pub const WINDOW_GET_EVENT: u32 = 7;
 /// Open a file at path `a0`, length `a1`, mode `a2` (`file::open_mode`).
 /// Returns a file descriptor.
@@ -78,6 +79,13 @@ pub const fn is_error(value: u32) -> bool {
 pub const WINDOW_EVENT_NONE: u32 = 0;
 /// The user asked to close the window. The app should exit or destroy it.
 pub const WINDOW_EVENT_CLOSE: u32 = 1;
+/// A keyboard event. Word 1 is the key event word from `input::key_event`.
+pub const WINDOW_EVENT_KEY: u32 = 2;
+/// A mouse change. Word 1 is signed client X, word 2 is signed client Y, and
+/// word 3 is the `input::mouse_button` state bits.
+pub const WINDOW_EVENT_MOUSE: u32 = 3;
+/// Size of one window event record in bytes: 4 words.
+pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
 pub const WINDOW_TITLE_MAX: u32 = 31;
 
@@ -166,10 +174,17 @@ pub fn window_present(handle: u32) -> u32 {
     call(WINDOW_PRESENT, handle, 0, 0, 0)
 }
 
-/// Pop the next window event: 0, a `WINDOW_EVENT_*` value, or an error.
+/// Pop the next window event into `out`: 1 when an event was written, 0 when
+/// none is ready, or an error. Word 0 is the event type (`WINDOW_EVENT_*`).
 #[cfg(target_arch = "riscv32")]
-pub fn window_get_event(handle: u32) -> u32 {
-    call(WINDOW_GET_EVENT, handle, 0, 0, 0)
+pub fn window_get_event(handle: u32, out: &mut [u32; 4]) -> u32 {
+    call(
+        WINDOW_GET_EVENT,
+        handle,
+        out.as_mut_ptr() as u32,
+        WINDOW_EVENT_BYTES,
+        0,
+    )
 }
 
 /// Open an existing file. `write` is false for read mode and true for write

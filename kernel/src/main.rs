@@ -434,15 +434,17 @@ fn setup_process(index: usize) {
     }
 
     // Fill the per-process strings in the data page:
-    //   0x070: content label for the app draw list
+    //   0x0C0: content label for the app draw list
+    //   0x0C8: key character for the app draw list
     //   0x400: window title
     //   0x500: file test flag (process 0 only, when a host folder exists)
     //   0x510: file test path, content, messages and buffers
     let title: &[u8] = if index == 0 { b"Window A" } else { b"Window B" };
     let content: &[u8] = if index == 0 { b"App A" } else { b"App B" };
     for (i, byte) in content.iter().enumerate() {
-        write8(data_addr + 0x70 + i as u32, *byte);
+        write8(data_addr + 0xC0 + i as u32, *byte);
     }
+    write8(data_addr + 0xC8, b' ');
     for (i, byte) in title.iter().enumerate() {
         write8(data_addr + 0x400 + i as u32, *byte);
     }
@@ -637,7 +639,9 @@ fn handle_syscall(frame: *mut TrapFrame) {
             window::set_title(current, root_pa(state, current), arg0, arg1, arg2)
         }
         WINDOW_PRESENT => window::present(current, arg0),
-        WINDOW_GET_EVENT => window::get_event(current, arg0),
+        WINDOW_GET_EVENT => {
+            window::get_event(current, root_pa(state, current), arg0, arg1, arg2)
+        }
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_WRITE => files::write(current, root_pa(state, current), arg0, arg1, arg2),

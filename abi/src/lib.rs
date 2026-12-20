@@ -357,6 +357,9 @@ mod tests {
         assert!(!is_error(crate::file::FILE_IO_MAX as u32));
         assert_eq!(WINDOW_EVENT_NONE, 0);
         assert_eq!(WINDOW_EVENT_CLOSE, 1);
+        assert_eq!(WINDOW_EVENT_KEY, 2);
+        assert_eq!(WINDOW_EVENT_MOUSE, 3);
+        assert_eq!(WINDOW_EVENT_BYTES, 16);
         assert_eq!(WINDOW_TITLE_MAX, 31);
     }
 

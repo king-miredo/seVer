@@ -269,7 +269,7 @@ cd programs/demo && cargo build --release && cd ../..
 ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 ```
 
-Build and run the kernel. It opens two windows, `Window A` and `Window B`, with a task bar. Drag a window by its title bar, click a client area to focus it, and click the `x` close box to close it. Close both windows to make the kernel exit:
+Build and run the kernel. It opens two windows, `Window A` and `Window B`, with a task bar. Drag a window by its title bar, click a client area to focus it, type to send keys to the focused window, and click the `x` close box to close it. A typed character appears in the focused window and prints `key: X` on the console. A left click in the client area moves a cursor block and prints `mouse: XXXX,YYYY` on the console in hex. Close both windows to make the kernel exit:
 
 ```sh
 cd kernel && cargo build --release && cd ..

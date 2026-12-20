@@ -11,7 +11,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. The demo runs a file self-test with `--folder` or `--image`. No text editor, file manager, sound or Lua yet.
+- Kernel runs two user-mode processes with per-process Sv32 page tables, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls) and a window server. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. The demo runs a file self-test with `--folder` or `--image`. No text editor, file manager, sound or Lua yet.
 
 ## Milestones
 
@@ -48,6 +48,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Folder backend: file syscalls, VM host file bridge, kernel file descriptors and runner `--folder` backend.
 - [x] Image backend: custom 4 KiB block image format and runner `--image` backend.
 - [x] Image tools (`sver image mkimage`, `import`, `export`, `compact`).
+- [x] Deliver key and mouse events to the focused app through `window_get_event`.
 - [ ] Text editor and file manager as real apps.
 
 ### 5. Rust SDK, CLI, boot to desktop - not started
@@ -86,4 +87,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Deliver key and mouse events to apps, then build the text editor and file manager.
+Build the text editor and file manager as real apps.

@@ -162,8 +162,154 @@ start_app:
     ecall
     blt  a0, zero, fail
 
-    # Build a draw list at 0x4000_1000 for this window's surface.
+    # Data page base 0x4000_1000 holds the draw list and app state:
+    #   0x0C0: content label (filled by the kernel)
+    #   0x0C8: key character (filled by the kernel as space)
+    #   0x0D0: mouse client X, 0x0D4: mouse client Y
+    #   0x0D8: previous mouse buttons
+    #   0x0E0: 16-byte window event buffer
+    #   0x0F0: "key: X\n" echo buffer (7 bytes)
+    #   0x100: "mouse: XXXX,YYYY\n" echo buffer (17 bytes)
     li   s1, 0x40001000
+    li   t0, 98
+    sw   t0, 0xD0(s1)
+    li   t0, 29
+    sw   t0, 0xD4(s1)
+    sw   zero, 0xD8(s1)
+
+loop:
+    # Drain ready window events.
+event_loop:
+    mv   a0, s0
+    addi a1, s1, 0xE0
+    li   a2, 16
+    li   a7, 7
+    ecall
+    beq  a0, zero, draw_frame
+    li   t0, 1
+    beq  a0, t0, got_event
+    j    fail
+
+got_event:
+    lw   t0, 0xE0(s1)            # event type
+    li   t1, 1
+    beq  t0, t1, exit_ok         # CLOSE
+    li   t1, 2
+    beq  t0, t1, handle_key      # KEY
+    li   t1, 3
+    beq  t0, t1, handle_mouse    # MOUSE
+    j    event_loop
+
+exit_ok:
+    li   a0, 0
+    li   a7, 1                   # EXIT(0)
+    ecall
+exit_zero:
+    j    exit_zero
+
+handle_key:
+    lw   t0, 0xE4(s1)            # key event word
+    slli t1, t0, 16
+    srli t1, t1, 16              # character in bits 0-15
+    beqz t1, event_loop
+    srli t2, t0, 24
+    andi t2, t2, 1               # RELEASED flag
+    bnez t2, event_loop
+    sb   t1, 0xC8(s1)            # show the character in the window
+
+    # Build "key: X\n" and echo it to the console.
+    li   t2, 0x3a79656b          # "key:" little-endian
+    sw   t2, 0xF0(s1)
+    li   t2, 0x20
+    sb   t2, 0xF4(s1)
+    sb   t1, 0xF5(s1)
+    li   t2, 10
+    sb   t2, 0xF6(s1)
+    addi a0, s1, 0xF0
+    li   a1, 7
+    li   a7, 2                   # CONSOLE_WRITE
+    ecall
+    j    event_loop
+
+handle_mouse:
+    lw   t0, 0xE4(s1)            # signed client X
+    lw   t1, 0xE8(s1)            # signed client Y
+    lw   t2, 0xEC(s1)            # button bits
+
+    # Clamp X to 0..194 and Y to 0..58 for the cursor block.
+    bge  t0, zero, mouse_x_low_ok
+    li   t0, 0
+mouse_x_low_ok:
+    li   t3, 194
+    ble  t0, t3, mouse_x_high_ok
+    mv   t0, t3
+mouse_x_high_ok:
+    bge  t1, zero, mouse_y_low_ok
+    li   t1, 0
+mouse_y_low_ok:
+    li   t3, 58
+    ble  t1, t3, mouse_y_high_ok
+    mv   t1, t3
+mouse_y_high_ok:
+    sw   t0, 0xD0(s1)
+    sw   t1, 0xD4(s1)
+
+    # Echo a new left press to the console with its client position.
+    lw   t3, 0xD8(s1)            # previous buttons
+    sw   t2, 0xD8(s1)
+    andi t4, t2, 1
+    beqz t4, event_loop
+    andi t4, t3, 1
+    bnez t4, event_loop
+
+    # Build "mouse: " at 0x100.
+    li   t3, 0x73756f6d          # "mous" little-endian
+    sw   t3, 0x100(s1)
+    li   t3, 0x65                # 'e'
+    sb   t3, 0x104(s1)
+    li   t3, 0x3a                # ':'
+    sb   t3, 0x105(s1)
+    li   t3, 0x20                # ' '
+    sb   t3, 0x106(s1)
+    lw   a0, 0xD0(s1)
+    addi a1, s1, 0x107
+    jal  ra, write_hex
+    li   t3, 0x2c                # ','
+    sb   t3, 0x10B(s1)
+    lw   a0, 0xD4(s1)
+    addi a1, s1, 0x10C
+    jal  ra, write_hex
+    li   t3, 10
+    sb   t3, 0x110(s1)
+    addi a0, s1, 0x100
+    li   a1, 17
+    li   a7, 2                   # CONSOLE_WRITE
+    ecall
+    j    event_loop
+
+# Write the low 16 bits of a0 as 4 hex digits at a1 and advance a1.
+write_hex:
+    li   t5, 12
+    li   t6, 4
+write_hex_loop:
+    srl  t4, a0, t5
+    andi t4, t4, 0xf
+    li   t3, 10
+    blt  t4, t3, write_hex_digit
+    addi t4, t4, 87              # 'a' - 10
+    j    write_hex_store
+write_hex_digit:
+    addi t4, t4, 48              # '0'
+write_hex_store:
+    sb   t4, 0(a1)
+    addi a1, a1, 1
+    addi t5, t5, -4
+    addi t6, t6, -1
+    bnez t6, write_hex_loop
+    ret
+
+draw_frame:
+    # Build a draw list at 0x4000_1000 for this window's surface.
     li   t0, 0x4c445653          # "SVDL"
     sw   t0, 0(s1)
     li   t0, 1                   # version
@@ -201,7 +347,7 @@ start_app:
     li   t0, 3
     sw   t0, 68(s1)
 
-    # TEXT 20,16, gray 15, data offset 112, length 5, scale 1
+    # TEXT 20,16, gray 15, label at offset 0xC0, length 5, scale 1
     li   t0, 4
     sw   t0, 72(s1)
     li   t0, 8
@@ -212,41 +358,60 @@ start_app:
     sw   t0, 84(s1)
     li   t0, 15
     sw   t0, 88(s1)
-    li   t0, 112
+    li   t0, 0xc0
     sw   t0, 92(s1)
     li   t0, 5
     sw   t0, 96(s1)
     li   t0, 1
     sw   t0, 100(s1)
 
+    # FILL cursor 12+mx, 44+my, 2x2 with gray 0
+    li   t0, 1
+    sw   t0, 104(s1)
+    li   t0, 7
+    sw   t0, 108(s1)
+    lw   t0, 0xD0(s1)
+    addi t0, t0, 12
+    sw   t0, 112(s1)
+    lw   t0, 0xD4(s1)
+    addi t0, t0, 44
+    sw   t0, 116(s1)
+    li   t0, 2
+    sw   t0, 120(s1)
+    sw   t0, 124(s1)
+    sw   zero, 128(s1)
+
+    # TEXT 160,16, gray 15, key char at offset 0xC8, length 1, scale 1
+    li   t0, 4
+    sw   t0, 132(s1)
+    li   t0, 8
+    sw   t0, 136(s1)
+    li   t0, 160
+    sw   t0, 140(s1)
+    li   t0, 16
+    sw   t0, 144(s1)
+    li   t0, 15
+    sw   t0, 148(s1)
+    li   t0, 0xc8
+    sw   t0, 152(s1)
+    li   t0, 1
+    sw   t0, 156(s1)
+    li   t0, 1
+    sw   t0, 160(s1)
+
     # END
     li   t0, 7
-    sw   t0, 104(s1)
+    sw   t0, 164(s1)
     li   t0, 2
-    sw   t0, 108(s1)
+    sw   t0, 168(s1)
 
-    # draw_submit(0x4000_1000, 0x78)
+    # draw_submit(0x4000_1000, 0xCC)
     mv   a0, s1
-    li   a1, 0x78
+    li   a1, 0xcc
     li   a7, 3
     ecall
     bne  a0, zero, fail
 
-loop:
-    # Check for a close event.
-    mv   a0, s0
-    li   a7, 7
-    ecall
-    beq  a0, zero, frame
-    li   t0, 1
-    bne  a0, t0, fail
-    li   a0, 0
-    li   a7, 1                   # EXIT(0)
-    ecall
-exit_zero:
-    j    exit_zero
-
-frame:
     # Composite and present, then yield.
     mv   a0, s0
     li   a7, 6
