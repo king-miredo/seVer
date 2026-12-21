@@ -6,7 +6,7 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-sver-abi = { path = "../../abi" }
+sver-sdk = { path = "../../sdk" }
 
 [profile.release]
 opt-level = "s"

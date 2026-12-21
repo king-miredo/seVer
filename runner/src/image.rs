@@ -682,6 +682,56 @@ impl ImageFiles {
         Ok(())
     }
 
+    fn write_file_bytes(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
+        HostFiles::create(self, path)
+            .map_err(|e| format!("cannot create {path}: {}", describe(e)))?;
+        let handle = HostFiles::open(self, path, true)
+            .map_err(|e| format!("cannot open {path}: {}", describe(e)))?;
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let end = (offset + COPY_CHUNK).min(data.len());
+            let written = match HostFiles::write(self, handle, &data[offset..end]) {
+                Ok(written) => written,
+                Err(error) => {
+                    let _ = HostFiles::close(self, handle);
+                    return Err(format!("cannot write {path}: {}", describe(error)));
+                }
+            };
+            if written == 0 {
+                let _ = HostFiles::close(self, handle);
+                return Err(format!("cannot write {path}: short write"));
+            }
+            offset += written;
+        }
+        HostFiles::close(self, handle)
+            .map_err(|e| format!("cannot close {path}: {}", describe(e)))
+    }
+
+    /// Install one built app into `apps/<id>/`. Existing files are overwritten.
+    pub fn install_app(
+        &mut self,
+        id: &str,
+        entry: &str,
+        manifest: &[u8],
+        elf: &[u8],
+    ) -> Result<(), String> {
+        if !valid_name(id) || !valid_name(entry) {
+            return Err("bad app id or entry name".to_string());
+        }
+        let apps = core::str::from_utf8(sver_vm::app::APP_FOLDER)
+            .map_err(|_| "bad app folder name".to_string())?;
+        let manifest_name = core::str::from_utf8(sver_vm::app::MANIFEST_NAME)
+            .map_err(|_| "bad manifest name".to_string())?;
+        let dir = format!("{apps}/{id}");
+        self.ensure_directory(apps)
+            .map_err(|e| format!("cannot create {apps}: {}", describe(e)))?;
+        self.ensure_directory(&dir)
+            .map_err(|e| format!("cannot create {dir}: {}", describe(e)))?;
+        self.write_file_bytes(&format!("{dir}/{manifest_name}"), manifest)?;
+        self.write_file_bytes(&format!("{dir}/{entry}"), elf)?;
+        Ok(())
+    }
+
     /// Export the image tree into a new or empty host folder.
     pub fn export_folder(&mut self, folder: &str) -> Result<(), String> {
         let target = Path::new(folder);

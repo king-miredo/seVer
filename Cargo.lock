@@ -62,6 +62,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sver-sdk"
+version = "0.1.0"
+dependencies = [
+ "sver-abi",
+]
+
+[[package]]
 name = "sver-vm"
 version = "0.1.0"
 dependencies = [

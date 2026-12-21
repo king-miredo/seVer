@@ -1,0 +1,253 @@
+//! Rust SDK for seVer apps.
+//!
+//! Call `sver_sdk::entry!();` in the app crate and define:
+//!
+//! ```ignore
+//! #[unsafe(no_mangle)]
+//! pub extern "C" fn sver_main() -> ! { ... }
+//! ```
+//!
+//! The SDK provides startup, panic handling, a window wrapper, decoded window
+//! events and a draw list helper. The raw `sver_abi` crate is re-exported as
+//! [`abi`] for file syscalls, input keys and drawing constants.
+
+#![no_std]
+
+pub use sver_abi as abi;
+
+/// Pull the SDK startup into the link. The linker script sets `ENTRY(_start)`.
+#[macro_export]
+macro_rules! entry {
+    () => {
+        const _: extern "C" fn() -> ! = $crate::_start;
+    };
+}
+
+#[cfg(target_arch = "riscv32")]
+mod imp {
+    use core::arch::naked_asm;
+    use core::cell::UnsafeCell;
+
+    use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
+    use sver_abi::syscall::{
+        self, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, is_error,
+    };
+
+    /// Single-threaded mutable static cell. Apps have one thread, so one cell
+    /// is safe to mutate from the main loop.
+    pub struct StaticCell<T>(UnsafeCell<T>);
+
+    // SAFETY: each app has one thread and one event loop.
+    unsafe impl<T> Sync for StaticCell<T> {}
+
+    impl<T> StaticCell<T> {
+        pub const fn new(value: T) -> Self {
+            Self(UnsafeCell::new(value))
+        }
+
+        pub fn get(&self) -> *mut T {
+            self.0.get()
+        }
+    }
+
+    /// Size of the app stack in bytes.
+    pub const STACK_SIZE: usize = 16 * 1024;
+
+    /// Draw list buffer: 8 KiB of words. The first 4 KiB hold the header and ops,
+    /// the rest holds text data referenced by byte offset.
+    pub const LIST_WORDS: usize = 2048;
+    const DATA_BASE: usize = 1024 * 4;
+
+    #[unsafe(link_section = ".bss.stack")]
+    static STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
+
+    /// Set `sp` to the top of the stack, clear `.bss`, call `sver_main`, then
+    /// exit with code 0 if it returns. A panic prints a message and exits 1.
+    #[unsafe(naked)]
+    #[unsafe(no_mangle)]
+    #[unsafe(link_section = ".text.entry")]
+    pub extern "C" fn _start() -> ! {
+        naked_asm!(
+            "la sp, {stack}",
+            "li t0, {stack_size}",
+            "add sp, sp, t0",
+            "la t0, __bss_start",
+            "la t1, __bss_end",
+            "2:",
+            "bgeu t0, t1, 3f",
+            "sw zero, 0(t0)",
+            "addi t0, t0, 4",
+            "j 2b",
+            "3:",
+            "call {main}",
+            "li a7, 1",
+            "li a0, 0",
+            "ecall",
+            "4:",
+            "j 4b",
+            stack = sym STACK,
+            stack_size = const STACK_SIZE,
+            main = sym sver_main,
+        );
+    }
+
+    unsafe extern "C" {
+        fn sver_main() -> !;
+    }
+
+    #[panic_handler]
+    fn panic(_info: &core::panic::PanicInfo) -> ! {
+        let _ = syscall::console_write(b"app panic\n");
+        syscall::exit(1)
+    }
+
+    /// A draw list buffer for one window surface.
+    pub struct DrawList {
+        base: *mut u8,
+        words: usize,
+        data: usize,
+    }
+
+    impl DrawList {
+        pub fn new(buffer: &'static mut [u32; LIST_WORDS]) -> Self {
+            Self {
+                base: buffer.as_mut_ptr().cast::<u8>(),
+                words: 0,
+                data: 0,
+            }
+        }
+
+        fn push_word(&mut self, word: u32) {
+            unsafe {
+                core::ptr::write_volatile((self.base as *mut u32).add(self.words), word);
+            }
+            self.words += 1;
+        }
+
+        fn push_op(&mut self, opcode: u32, fields: &[u32]) {
+            self.push_word(opcode);
+            self.push_word(fields.len() as u32 + 2);
+            for &field in fields {
+                self.push_word(field);
+            }
+        }
+
+        /// Start a new list for the target window surface.
+        pub fn begin(&mut self, target: u32) {
+            self.words = 0;
+            self.data = 0;
+            self.push_word(LIST_MAGIC);
+            self.push_word(LIST_VERSION);
+            self.push_word(target);
+            self.push_word(0);
+        }
+
+        pub fn fill(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
+            self.push_op(op::FILL, &[x as u32, y as u32, w, h, color]);
+        }
+
+        fn push_data(&mut self, bytes: &[u8]) -> u32 {
+            self.data = (self.data + 3) & !3;
+            let offset = DATA_BASE + self.data;
+            for (index, &byte) in bytes.iter().enumerate() {
+                unsafe {
+                    core::ptr::write_volatile(self.base.add(offset + index), byte);
+                }
+            }
+            self.data += bytes.len();
+            offset as u32
+        }
+
+        pub fn text(&mut self, x: i32, y: i32, color: u32, bytes: &[u8], scale: u32) {
+            if bytes.is_empty() {
+                return;
+            }
+            let offset = self.push_data(bytes);
+            self.push_op(
+                op::TEXT,
+                &[x as u32, y as u32, color, offset, bytes.len() as u32, scale],
+            );
+        }
+
+        /// Finish the list and submit it to the kernel. Returns the draw status
+        /// code on error.
+        pub fn submit(&mut self) -> Result<(), u32> {
+            self.push_op(op::END, &[]);
+            let length = DATA_BASE + ((self.data + 3) & !3);
+            let list =
+                unsafe { core::slice::from_raw_parts(self.base as *const u32, length / 4) };
+            let status = syscall::draw_submit(list);
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(status)
+            }
+        }
+    }
+
+    /// A window event decoded from the kernel record.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Event {
+        Close,
+        /// Raw keyboard event word. Use `abi::input` helpers to decode it.
+        Key(u32),
+        Mouse { x: i32, y: i32, buttons: u32 },
+    }
+
+    /// A handle to one app window.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Window {
+        handle: u32,
+    }
+
+    impl Window {
+        pub fn create(width: u16, height: u16, title: &[u8]) -> Result<Self, u32> {
+            let handle = syscall::window_create(width, height, title);
+            if is_error(handle) {
+                Err(handle)
+            } else {
+                Ok(Self { handle })
+            }
+        }
+
+        pub fn handle(self) -> u32 {
+            self.handle
+        }
+
+        pub fn set_title(&self, title: &[u8]) -> Result<(), u32> {
+            let result = syscall::window_set_title(self.handle, title);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        pub fn present(&self) -> Result<(), u32> {
+            let result = syscall::window_present(self.handle);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Pop the next event. Returns `Ok(None)` when no event is ready.
+        pub fn next_event(&self) -> Result<Option<Event>, u32> {
+            let mut record = [0u32; 4];
+            let result = syscall::window_get_event(self.handle, &mut record);
+            if is_error(result) {
+                return Err(result);
+            }
+            if result == 0 {
+                return Ok(None);
+            }
+            let event = match record[0] {
+                WINDOW_EVENT_CLOSE => Event::Close,
+                WINDOW_EVENT_KEY => Event::Key(record[1]),
+                WINDOW_EVENT_MOUSE => Event::Mouse {
+                    x: record[1] as i32,
+                    y: record[2] as i32,
+                    buttons: record[3],
+                },
+                _ => return Ok(None),
+            };
+            Ok(Some(event))
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv32")]
+pub use imp::*;

@@ -4,3 +4,4 @@ programs/*/target
 programs/c/*/*.bin
 programs/c/*/*.elf
 apps/*/target
+apps/*/dist

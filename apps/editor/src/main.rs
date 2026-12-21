@@ -6,14 +6,12 @@
 #![no_std]
 #![no_main]
 
-#[path = "../../ui.rs"]
-mod ui;
+use sver_sdk::abi::draw::gray;
+use sver_sdk::abi::input::{event_character, event_code, event_flags, key_code, key_flag};
+use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
+use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
-use sver_abi::draw::gray;
-use sver_abi::input::{event_character, event_code, event_flags, key_code, key_flag};
-use sver_abi::syscall::{
-    self, ERR_NOT_FOUND, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, is_error,
-};
+entry!();
 
 const WIN_W: u16 = 400;
 const WIN_H: u16 = 240;
@@ -308,7 +306,7 @@ impl Editor {
         }
     }
 
-    fn draw(&mut self, list: &mut ui::List, handle: u32) {
+    fn draw(&mut self, list: &mut DrawList, handle: u32) {
         let caret_line = self.line_number(self.caret);
         if caret_line < self.top_line {
             self.top_line = caret_line;
@@ -359,42 +357,36 @@ impl Editor {
     }
 }
 
-static EDITOR: ui::StaticCell<Editor> = ui::StaticCell::new(Editor::new());
-static LIST_BUF: ui::StaticCell<[u32; ui::LIST_WORDS]> =
-    ui::StaticCell::new([0; ui::LIST_WORDS]);
+static EDITOR: StaticCell<Editor> = StaticCell::new(Editor::new());
+static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sver_main() -> ! {
     let editor = unsafe { &mut *EDITOR.get() };
-    let mut list = ui::List::new(unsafe { &mut *LIST_BUF.get() });
-    let handle = syscall::window_create(WIN_W, WIN_H, b"Editor");
-    if is_error(handle) {
-        syscall::exit(1);
-    }
+    let mut list = DrawList::new(unsafe { &mut *LIST_BUF.get() });
+    let window = match Window::create(WIN_W, WIN_H, b"Editor") {
+        Ok(window) => window,
+        Err(_) => syscall::exit(1),
+    };
+    let handle = window.handle();
     editor.init_path();
     editor.load();
 
-    let mut event = [0u32; 4];
     loop {
         loop {
-            let result = syscall::window_get_event(handle, &mut event);
-            if result == 0 {
-                break;
-            }
-            if is_error(result) {
-                syscall::exit(1);
-            }
-            match event[0] {
-                WINDOW_EVENT_CLOSE => syscall::exit(0),
-                WINDOW_EVENT_KEY => editor.handle_key(event[1]),
-                _ => {}
+            match window.next_event() {
+                Ok(Some(Event::Close)) => syscall::exit(0),
+                Ok(Some(Event::Key(word))) => editor.handle_key(word),
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => syscall::exit(1),
             }
         }
         editor.draw(&mut list, handle);
-        if list.submit() != 0 {
+        if list.submit().is_err() {
             syscall::exit(1);
         }
-        if syscall::window_present(handle) != 0 {
+        if window.present().is_err() {
             syscall::exit(1);
         }
         syscall::yield_now();

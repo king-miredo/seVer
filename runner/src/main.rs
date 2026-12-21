@@ -1,3 +1,4 @@
+mod app;
 mod cli;
 mod clock;
 mod folder;
@@ -294,6 +295,18 @@ fn logical_size(width: u32, height: u32, display_scale: f32, pixel_scale: u32) -
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("app") {
+        return match app::run_tool(&args[1..]) {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("sver app: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("image") {
         return match image::run_tool(&args[1..]) {
             Ok(message) => {
