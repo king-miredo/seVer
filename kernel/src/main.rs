@@ -21,10 +21,10 @@ use core::cell::UnsafeCell;
 use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_REMOVE, CONTROL_SET,
-    CONTROL_SET_TEXT, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE,
-    FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE,
-    WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR,
+    CONTROL_REMOVE, CONTROL_SET, CONTROL_SET_TEXT, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER,
+    EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT,
+    FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
@@ -567,6 +567,10 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         CONTROL_SET_TEXT => {
             window::control_set_text(current, root_pa(state, current), arg0, arg1, arg2, arg3)
+        }
+        CONTROL_LIST_CLEAR => window::control_list_clear(current, arg0, arg1),
+        CONTROL_LIST_ADD => {
+            window::control_list_add(current, root_pa(state, current), arg0, arg1, arg2, arg3)
         }
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),

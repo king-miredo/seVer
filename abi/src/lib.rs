@@ -363,6 +363,8 @@ mod tests {
         assert_eq!(CONTROL_REMOVE, 19);
         assert_eq!(CONTROL_GET_TEXT, 20);
         assert_eq!(CONTROL_SET_TEXT, 21);
+        assert_eq!(CONTROL_LIST_CLEAR, 22);
+        assert_eq!(CONTROL_LIST_ADD, 23);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
         assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);

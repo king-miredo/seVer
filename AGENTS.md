@@ -76,7 +76,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `apps/` | - | Built-in apps for the kernel. They use `sver-sdk`; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app keeps `manifest` in its source folder. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
 | `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB, saves with Ctrl+S. |
 | `apps/files/` | - | File manager app: lists folders, opens files in Editor, creates and deletes files. |
-| `apps/controls/` | - | Controls demo app: system-drawn labels and two buttons with a counter. |
+| `apps/controls/` | - | Controls demo app: system-drawn labels, two buttons with a counter, a text field and a list. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |

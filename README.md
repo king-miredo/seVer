@@ -14,7 +14,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
-  - `apps/controls/` - demo of host-drawn labels, buttons and a text field.
+  - `apps/controls/` - demo of host-drawn labels, buttons, a text field and a list.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -382,10 +382,12 @@ mkdir -p /tmp/sver-controls
 ./target/release/sver --folder /tmp/sver-controls kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The host draws the labels, buttons and text field. Click `Add one` or focus it
-and press Enter or Space. Click `Reset` to set the count back to 0. Click the
-text field and type; use Backspace, Delete, arrows, Home and End to edit it.
-The app prints each read-back count and name text to the console.
+The host draws the labels, buttons, text field and list. Click `Add one` or
+focus it and press Enter or Space. Click `Reset` to set the count back to 0.
+Click the text field and type; use Backspace, Delete, arrows, Home and End to
+edit it. Click a list row, or focus the list and use Up/Down, Home/End or
+PageUp/PageDown; Enter activates the selected row. The app prints each
+read-back count, name text and selected list item to the console.
 
 The kernel starts one process per app folder in `/apps` and shows the Editor
 and Files windows. The task bar at the bottom shows one button per open window

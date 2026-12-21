@@ -8,18 +8,19 @@
 
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::syscall;
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_FIELD};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, TEXT_FIELD};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 320;
-const WIN_H: u16 = 160;
+const WIN_H: u16 = 200;
 const LABEL_ID: u32 = 1;
 const COUNT_ID: u32 = 2;
 const ADD_ID: u32 = 3;
 const RESET_ID: u32 = 4;
 const NAME_ID: u32 = 5;
+const LIST_ID: u32 = 6;
 
 fn format_count(mut value: u32, buf: &mut [u8; 10]) -> usize {
     if value == 0 {
@@ -56,6 +57,20 @@ fn show_count(window: &Window, count: u32) {
     }
 }
 
+fn show_selected(window: &Window) {
+    let mut picked = [0u8; 64];
+    match window.control_get_text(LIST_ID, &mut picked) {
+        Ok(n) => {
+            let _ = syscall::console_write(b"controls: picked=");
+            let _ = syscall::console_write(&picked[..n]);
+            let _ = syscall::console_write(b"\n");
+        }
+        Err(_) => {
+            let _ = syscall::console_write(b"controls: pick read failed\n");
+        }
+    }
+}
+
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
 #[unsafe(no_mangle)]
@@ -71,6 +86,16 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(BUTTON, ADD_ID, 12, 44, 96, 20, b"Add one");
     let _ = window.control_set(BUTTON, RESET_ID, 116, 44, 80, 20, b"Reset");
     let _ = window.control_set(TEXT_FIELD, NAME_ID, 12, 76, 200, 18, b"Your name");
+    let _ = window.control_set(LIST, LIST_ID, 12, 104, 200, 72, b"Pick one");
+    for item in [
+        b"Alpha".as_slice(),
+        b"Beta".as_slice(),
+        b"Gamma".as_slice(),
+        b"Delta".as_slice(),
+        b"Epsilon".as_slice(),
+    ] {
+        let _ = window.control_list_add(LIST_ID, item);
+    }
     let mut count = 0u32;
 
     loop {
@@ -84,6 +109,13 @@ pub extern "C" fn sver_main() -> ! {
                     } else if control == RESET_ID {
                         count = 0;
                         show_count(&window, count);
+                    } else if control == LIST_ID {
+                        show_selected(&window);
+                    }
+                }
+                Ok(Some(Event::Select { control, .. })) => {
+                    if control == LIST_ID {
+                        show_selected(&window);
                     }
                 }
                 Ok(Some(Event::Change { control, .. })) => {

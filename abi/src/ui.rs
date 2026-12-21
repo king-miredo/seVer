@@ -61,6 +61,8 @@ pub const CONTROL_MAX: usize = 32;
 pub const CONTROL_TEXT_MAX: usize = 255;
 /// Largest control id. Id 0 is invalid.
 pub const CONTROL_ID_MAX: u32 = 65535;
+/// Largest number of items in one list control.
+pub const LIST_ITEMS_MAX: usize = 256;
 
 /// Control kinds for control requests.
 pub mod control_kind {
@@ -71,6 +73,10 @@ pub mod control_kind {
     /// Single-line text field. The system edits its text value. The label is
     /// placeholder text shown while the value is empty.
     pub const TEXT_FIELD: u32 = 3;
+    /// List of text items. The system draws the items, handles selection and
+    /// sends select events. The label is placeholder text shown while the list
+    /// is empty. Items are added with `CONTROL_LIST_ADD`.
+    pub const LIST: u32 = 4;
 }
 
 /// Request opcodes. The first 8 words of a request slot are the header; the
@@ -106,6 +112,14 @@ pub mod request {
     /// the guest physical address of the text in kernel RAM. The host replies
     /// 1 when it stored the text and 0 when the control does not exist.
     pub const CONTROL_SET_TEXT: u32 = 8;
+    /// Remove all items from list control `arg0`. The host replies 1 when it
+    /// cleared the list and 0 when the control is not a list.
+    pub const CONTROL_LIST_CLEAR: u32 = 9;
+    /// Append an item to list control `arg0`. `arg1` is the byte length and
+    /// `arg2` is the guest physical address of the text in kernel RAM. The
+    /// host replies 1 when it added the item, `ERR_NO_SPACE` when the list is
+    /// full, or 0 when the control is not a list.
+    pub const CONTROL_LIST_ADD: u32 = 10;
 }
 
 /// Byte offset of the slots after the ring header.

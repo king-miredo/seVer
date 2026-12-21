@@ -66,6 +66,12 @@ pub const CONTROL_GET_TEXT: u32 = 20;
 /// Set the text of control `a1` in window `a0` from the user address `a2`,
 /// length `a3`. Returns 0 or an error.
 pub const CONTROL_SET_TEXT: u32 = 21;
+/// Remove all items from list control `a1` in window `a0`. Returns 0 or an
+/// error.
+pub const CONTROL_LIST_CLEAR: u32 = 22;
+/// Append an item to list control `a1` in window `a0` from the user address
+/// `a2`, length `a3`. Returns 0 or an error.
+pub const CONTROL_LIST_ADD: u32 = 23;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -359,6 +365,25 @@ pub fn control_get_text(window: u32, id: u32, buf: &mut [u8]) -> u32 {
 pub fn control_set_text(window: u32, id: u32, text: &[u8]) -> u32 {
     call(
         CONTROL_SET_TEXT,
+        window,
+        id,
+        text.as_ptr() as u32,
+        text.len() as u32,
+    )
+}
+
+/// Remove all items from list control `id` in `window`. Returns 0 or an
+/// error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_list_clear(window: u32, id: u32) -> u32 {
+    call(CONTROL_LIST_CLEAR, window, id, 0, 0)
+}
+
+/// Append an item to list control `id` in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_list_add(window: u32, id: u32, text: &[u8]) -> u32 {
+    call(
+        CONTROL_LIST_ADD,
         window,
         id,
         text.as_ptr() as u32,

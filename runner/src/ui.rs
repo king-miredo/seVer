@@ -10,14 +10,14 @@ use sver_vm::draw::{
     self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op,
 };
 use sver_vm::syscall::{
-    ERR_BAD_COMMAND, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE,
-    WINDOW_EVENT_PRESS,
+    ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
-    CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, REQUEST_HEADER_WORDS,
-    REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE,
-    RING_WRITE, UI_EVENT_RING, UI_REQUEST_RING, control_kind, event_slot_offset, request,
-    request_slot_offset,
+    CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX,
+    REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ,
+    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_EVENT_RING, UI_REQUEST_RING, control_kind,
+    event_slot_offset, request, request_slot_offset,
 };
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
@@ -51,6 +51,15 @@ struct Control {
     value_len: usize,
     /// Byte index of the caret in a text field value.
     caret: usize,
+}
+
+/// Items, selection and scroll position of one list control.
+struct ListItems {
+    window: u32,
+    control: u32,
+    items: Vec<Vec<u8>>,
+    selected: usize,
+    top: usize,
 }
 
 impl Control {
@@ -127,6 +136,7 @@ impl Reply {
 
 pub struct UiService {
     windows: [Window; MAX_WINDOWS],
+    lists: Vec<ListItems>,
     next_z: u32,
     focused: u32,
     drag_handle: u32,
@@ -150,6 +160,7 @@ impl UiService {
     pub fn new() -> Self {
         Self {
             windows: [Window::empty(); MAX_WINDOWS],
+            lists: Vec::new(),
             next_z: 0,
             focused: 0,
             drag_handle: 0,
@@ -288,7 +299,8 @@ impl UiService {
                     let window = &mut self.windows[index];
                     let valid_kind = kind == control_kind::LABEL
                         || kind == control_kind::BUTTON
-                        || kind == control_kind::TEXT_FIELD;
+                        || kind == control_kind::TEXT_FIELD
+                        || kind == control_kind::LIST;
                     let fits = w > 0
                         && h > 0
                         && x as u32 + w <= window.client_w
@@ -307,6 +319,9 @@ impl UiService {
                             let keep_value = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::TEXT_FIELD;
+                            let keep_items = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::LIST;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -321,8 +336,14 @@ impl UiService {
                                 control.value_len = 0;
                                 control.caret = 0;
                             }
+                            if !keep_items {
+                                self.lists.retain(|list| {
+                                    !(list.window == handle && list.control == id)
+                                });
+                            }
                             let focusable = kind == control_kind::BUTTON
-                                || kind == control_kind::TEXT_FIELD;
+                                || kind == control_kind::TEXT_FIELD
+                                || kind == control_kind::LIST;
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -346,6 +367,8 @@ impl UiService {
                         if window.focus_control == id {
                             window.focus_control = 0;
                         }
+                        self.lists
+                            .retain(|list| !(list.window == handle && list.control == id));
                         self.dirty = true;
                         value = 1;
                     }
@@ -364,10 +387,20 @@ impl UiService {
                     let window = &self.windows[index];
                     if let Some(slot) = find_control(window, id) {
                         let control = &window.controls[slot];
-                        let (text, text_len) = if control.kind == control_kind::TEXT_FIELD {
-                            (&control.value[..control.value_len], control.value_len)
-                        } else {
-                            (&control.text[..control.text_len], control.text_len)
+                        let (text, text_len): (&[u8], usize) = match control.kind {
+                            control_kind::TEXT_FIELD => {
+                                (&control.value[..control.value_len], control.value_len)
+                            }
+                            control_kind::LIST => match self
+                                .lists
+                                .iter()
+                                .find(|list| list.window == handle && list.control == id)
+                                .and_then(|list| list.items.get(list.selected))
+                            {
+                                Some(item) => (&item[..], item.len()),
+                                None => (&[], 0),
+                            },
+                            _ => (&control.text[..control.text_len], control.text_len),
                         };
                         let count = text_len.min(cap);
                         if count > 0 {
@@ -394,16 +427,98 @@ impl UiService {
                             ram_read_bytes(bus, stage_pa, &mut text[..len]);
                         }
                         let control = &mut window.controls[slot];
-                        if control.kind == control_kind::TEXT_FIELD {
-                            control.value = text;
-                            control.value_len = len;
-                            control.caret = len;
-                        } else {
-                            control.text = text;
-                            control.text_len = len;
+                        if control.kind != control_kind::LIST {
+                            if control.kind == control_kind::TEXT_FIELD {
+                                control.value = text;
+                                control.value_len = len;
+                                control.caret = len;
+                            } else {
+                                control.text = text;
+                                control.text_len = len;
+                            }
+                            self.dirty = true;
+                            value = 1;
                         }
-                        self.dirty = true;
-                        value = 1;
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_LIST_CLEAR => {
+                let id = words[3];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        if window.controls[slot].kind == control_kind::LIST {
+                            if let Some(list) = self
+                                .lists
+                                .iter_mut()
+                                .find(|list| list.window == handle && list.control == id)
+                            {
+                                list.items.clear();
+                                list.selected = 0;
+                                list.top = 0;
+                            }
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_LIST_ADD => {
+                let id = words[3];
+                let len = (words[4] as usize).min(CONTROL_TEXT_MAX);
+                let stage_pa = words[5];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        if window.controls[slot].kind == control_kind::LIST {
+                            let list_pos = self
+                                .lists
+                                .iter()
+                                .position(|list| list.window == handle && list.control == id);
+                            let has_room = match list_pos {
+                                Some(pos) => self.lists[pos].items.len() < LIST_ITEMS_MAX,
+                                None => true,
+                            };
+                            if !has_room {
+                                value = ERR_NO_SPACE;
+                            } else {
+                                let mut text = vec![0u8; len];
+                                if len > 0 {
+                                    ram_read_bytes(bus, stage_pa, &mut text[..len]);
+                                }
+                                let list_pos = match list_pos {
+                                    Some(pos) => pos,
+                                    None => {
+                                        self.lists.push(ListItems {
+                                            window: handle,
+                                            control: id,
+                                            items: Vec::new(),
+                                            selected: 0,
+                                            top: 0,
+                                        });
+                                        self.lists.len() - 1
+                                    }
+                                };
+                                let list = &mut self.lists[list_pos];
+                                list.items.push(text);
+                                if list.items.len() == 1 {
+                                    list.selected = 0;
+                                    list.top = 0;
+                                }
+                                self.dirty = true;
+                                value = 1;
+                            }
+                        }
                     }
                 }
                 Reply {
@@ -473,6 +588,7 @@ impl UiService {
         let handle = self.windows[index].handle;
         let _ = bus.ui_destroy_surface(handle);
         self.windows[index] = Window::empty();
+        self.lists.retain(|list| list.window != handle);
         if self.focused == handle {
             self.focused = 0;
         }
@@ -593,6 +709,94 @@ impl UiService {
         true
     }
 
+    /// Apply one keyboard event to the focused list. Returns true when the
+    /// list used the event. Selection moves send a select event; Enter sends
+    /// a press event for the list.
+    fn handle_list_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let flags = event_flags(event);
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return false;
+        }
+        if event_character(event) != 0 {
+            return false;
+        }
+        let code = event_code(event);
+        let handle = self.windows[index].handle;
+        let control = self.windows[index].controls[slot];
+        let id = control.id;
+        let visible = list_visible_rows(control.h);
+        let list_pos = match self
+            .lists
+            .iter()
+            .position(|list| list.window == handle && list.control == id)
+        {
+            Some(pos) => pos,
+            None => {
+                return matches!(
+                    code,
+                    key_code::UP
+                        | key_code::DOWN
+                        | key_code::LEFT
+                        | key_code::RIGHT
+                        | key_code::HOME
+                        | key_code::END
+                        | key_code::PAGE_UP
+                        | key_code::PAGE_DOWN
+                        | key_code::ENTER
+                );
+            }
+        };
+        let list = &mut self.lists[list_pos];
+        let count = list.items.len();
+        if code == key_code::ENTER {
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+            return true;
+        }
+        if count == 0 {
+            return matches!(
+                code,
+                key_code::UP
+                    | key_code::DOWN
+                    | key_code::LEFT
+                    | key_code::RIGHT
+                    | key_code::HOME
+                    | key_code::END
+                    | key_code::PAGE_UP
+                    | key_code::PAGE_DOWN
+            );
+        }
+        let selected = list.selected.min(count - 1);
+        let new_selected = match code {
+            key_code::UP => selected.saturating_sub(1),
+            key_code::DOWN => (selected + 1).min(count - 1),
+            key_code::HOME => 0,
+            key_code::END => count - 1,
+            key_code::PAGE_UP => selected.saturating_sub(visible),
+            key_code::PAGE_DOWN => (selected + visible).min(count - 1),
+            _ => return false,
+        };
+        let changed = new_selected != selected;
+        list.selected = new_selected;
+        adjust_list_scroll(list, visible);
+        if changed {
+            self.dirty = true;
+            push_event(
+                bus,
+                event_addr,
+                handle,
+                [WINDOW_EVENT_SELECT, id, new_selected as u32, 0],
+            );
+        }
+        true
+    }
+
     /// Topmost control under the client point `(client_x, client_y)`.
     fn control_at(&self, index: usize, client_x: i32, client_y: i32) -> Option<usize> {
         let window = &self.windows[index];
@@ -687,6 +891,8 @@ impl UiService {
                         let kind = self.windows[index].controls[slot].kind;
                         if kind == control_kind::TEXT_FIELD {
                             consumed = self.handle_text_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::LIST {
+                            consumed = self.handle_list_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::BUTTON {
                             let code = event_code(event);
                             let character = event_character(event);
@@ -762,22 +968,56 @@ impl UiService {
                     let client_y = my - (window.y + TITLE_BAR_H as i32);
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
-                        if control.kind == control_kind::BUTTON
-                            || control.kind == control_kind::TEXT_FIELD
-                        {
-                            let window = &mut self.windows[index];
-                            window.focus_control = control.id;
-                            if control.kind == control_kind::TEXT_FIELD {
-                                let field = &mut window.controls[slot];
-                                field.caret = field.value_len;
+                        match control.kind {
+                            control_kind::BUTTON | control_kind::TEXT_FIELD => {
+                                let window = &mut self.windows[index];
+                                window.focus_control = control.id;
+                                if control.kind == control_kind::TEXT_FIELD {
+                                    let field = &mut window.controls[slot];
+                                    field.caret = field.value_len;
+                                }
+                                self.dirty = true;
+                                push_event(
+                                    bus,
+                                    event_addr,
+                                    window.handle,
+                                    [WINDOW_EVENT_PRESS, control.id, 1, 0],
+                                );
                             }
-                            self.dirty = true;
-                            push_event(
-                                bus,
-                                event_addr,
-                                window.handle,
-                                [WINDOW_EVENT_PRESS, control.id, 1, 0],
-                            );
+                            control_kind::LIST => {
+                                let window = &mut self.windows[index];
+                                let handle = window.handle;
+                                window.focus_control = control.id;
+                                if let Some(list) = self.lists.iter_mut().find(|list| {
+                                    list.window == handle && list.control == control.id
+                                }) {
+                                    let rel = client_y - control.y - 1;
+                                    if rel >= 0 && !list.items.is_empty() {
+                                        let row = (rel as u32 / 16) as usize;
+                                        let item = list.top + row;
+                                        if item < list.items.len() {
+                                            let changed = item != list.selected;
+                                            list.selected = item;
+                                            adjust_list_scroll(list, list_visible_rows(control.h));
+                                            self.dirty = true;
+                                            if changed {
+                                                push_event(
+                                                    bus,
+                                                    event_addr,
+                                                    handle,
+                                                    [
+                                                        WINDOW_EVENT_SELECT,
+                                                        control.id,
+                                                        item as u32,
+                                                        0,
+                                                    ],
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -925,7 +1165,7 @@ impl UiService {
         }
         for &index in &order[..count] {
             let window = &self.windows[index];
-            draw_window(&mut list, window, self.focused == window.handle);
+            draw_window(&mut list, window, self.focused == window.handle, &self.lists);
         }
         self.draw_taskbar(&mut list, clock_minute);
 
@@ -1036,6 +1276,31 @@ fn truncate_utf8_chars(bytes: &[u8], mut max_chars: usize) -> &[u8] {
         max_chars -= 1;
     }
     &bytes[..index]
+}
+
+fn find_list(lists: &[ListItems], window: u32, control: u32) -> Option<&ListItems> {
+    lists
+        .iter()
+        .find(|list| list.window == window && list.control == control)
+}
+
+/// Number of list rows that fit in a control of height `h`.
+fn list_visible_rows(h: u32) -> usize {
+    (h.saturating_sub(2) / 16).max(1) as usize
+}
+
+/// Move a list's scroll position so the selected item stays visible.
+fn adjust_list_scroll(list: &mut ListItems, visible: usize) {
+    if list.selected < list.top {
+        list.top = list.selected;
+    }
+    if visible > 0 && list.selected >= list.top + visible {
+        list.top = list.selected + 1 - visible;
+    }
+    let max_top = list.items.len().saturating_sub(visible);
+    if list.top > max_top {
+        list.top = max_top;
+    }
 }
 
 fn find_control(window: &Window, id: u32) -> Option<usize> {
@@ -1233,7 +1498,7 @@ impl List {
     }
 }
 
-fn draw_window(list: &mut List, window: &Window, focused: bool) {
+fn draw_window(list: &mut List, window: &Window, focused: bool, lists: &[ListItems]) {
     if !window.open {
         return;
     }
@@ -1272,12 +1537,18 @@ fn draw_window(list: &mut List, window: &Window, focused: bool) {
     );
     for control in &window.controls {
         if control.used {
-            draw_control(list, window, control, focused);
+            draw_control(list, window, control, focused, lists);
         }
     }
 }
 
-fn draw_control(list: &mut List, window: &Window, control: &Control, window_focused: bool) {
+fn draw_control(
+    list: &mut List,
+    window: &Window,
+    control: &Control,
+    window_focused: bool,
+    lists: &[ListItems],
+) {
     let x = window.x + BORDER as i32 + control.x;
     let y = window.y + TITLE_BAR_H as i32 + control.y;
     let text_y = y + (control.h.saturating_sub(16) / 2) as i32;
@@ -1340,6 +1611,55 @@ fn draw_control(list: &mut List, window: &Window, control: &Control, window_focu
                 let col = caret_chars.saturating_sub(scroll).min(cols);
                 let caret_x = x + padding as i32 + (col as i32) * 8;
                 list.fill(caret_x, text_y, 2, 16, draw::gray(0));
+            }
+        }
+        control_kind::LIST => {
+            let focused = window_focused && window.focus_control == control.id;
+            let border = draw::gray(if focused { 0 } else { 8 });
+            list.fill(x, y, control.w, control.h, border);
+            if control.w > 2 && control.h > 2 {
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+            }
+            let padding = 4u32;
+            let max_chars = (control.w.saturating_sub(padding + 4) / 8) as usize;
+            let visible = list_visible_rows(control.h);
+            match find_list(lists, window.handle, control.id) {
+                Some(entry) if !entry.items.is_empty() => {
+                    let top = entry.top.min(entry.items.len().saturating_sub(1));
+                    for row in 0..visible {
+                        let item_index = top + row;
+                        if item_index >= entry.items.len() {
+                            break;
+                        }
+                        let row_y = y + 1 + (row as i32) * 16;
+                        let selected = item_index == entry.selected;
+                        if selected {
+                            list.fill(
+                                x + 1,
+                                row_y,
+                                control.w.saturating_sub(2),
+                                16,
+                                draw::gray(5),
+                            );
+                        }
+                        let item = &entry.items[item_index];
+                        let len = item.len().min(max_chars);
+                        if len > 0 {
+                            list.text(
+                                x + padding as i32,
+                                row_y,
+                                draw::gray(if selected { 15 } else { 0 }),
+                                &item[..len],
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    let placeholder = &control.text[..control.text_len.min(max_chars)];
+                    if !placeholder.is_empty() {
+                        list.text(x + padding as i32, y + 1, draw::gray(9), placeholder);
+                    }
+                }
             }
         }
         _ => {}
@@ -1460,11 +1780,12 @@ mod tests {
         index: u32,
         words: &[u32; REQUEST_WORDS],
     ) {
+        let slot = index % REQUEST_SLOTS as u32;
         for (word_index, &word) in words.iter().enumerate() {
             machine
                 .bus
                 .write_ram32(
-                    request_addr + request_slot_offset(index) + word_index as u32 * 4,
+                    request_addr + request_slot_offset(slot) + word_index as u32 * 4,
                     word,
                 )
                 .unwrap();
@@ -1491,6 +1812,18 @@ mod tests {
     fn push_key(machine: &mut sver_vm::Machine, ui: &mut UiService, event: u32) {
         machine.bus.push_key_event(event);
         let _ = ui.service(&mut machine.bus, 0);
+    }
+
+    fn stage_bytes(machine: &sver_vm::Machine, stage_addr: u32, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| {
+                let word = machine
+                    .bus
+                    .read_ram32(stage_addr + ((index as u32) & !3))
+                    .unwrap();
+                ((word >> ((index % 4) * 8)) & 0xff) as u8
+            })
+            .collect()
     }
 
     /// Return the newest event slot: handle, type, word 1, word 2, word 3.
@@ -1659,6 +1992,214 @@ mod tests {
             machine.bus.read_ram32(stage_addr).unwrap() & 0x00ff_ffff,
             u32::from_le_bytes(*b"abc\0") & 0x00ff_ffff
         );
+    }
+
+    #[test]
+    fn list_scroll_keeps_selection_visible() {
+        let mut list = ListItems {
+            window: 1,
+            control: 1,
+            items: vec![Vec::new(); 6],
+            selected: 0,
+            top: 0,
+        };
+        adjust_list_scroll(&mut list, 4);
+        assert_eq!(list.top, 0);
+        list.selected = 5;
+        adjust_list_scroll(&mut list, 4);
+        assert_eq!(list.top, 2);
+        list.selected = 1;
+        adjust_list_scroll(&mut list, 4);
+        assert_eq!(list.top, 1);
+        list.items.truncate(2);
+        list.top = 5;
+        adjust_list_scroll(&mut list, 4);
+        assert_eq!(list.top, 0);
+    }
+
+    #[test]
+    fn service_list_items_selection_scroll_and_keys() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (120u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        // List control 4 at client (8, 8), 120 x 72, placeholder "Pick".
+        write_stage_text(&mut machine, stage_addr, b"Pick");
+        let mut set_list = [0u32; REQUEST_WORDS];
+        set_list[0] = request::CONTROL_SET;
+        set_list[1] = 1;
+        set_list[2] = handle;
+        set_list[3] = (4 << 16) | control_kind::LIST;
+        set_list[4] = 4;
+        set_list[5] = (8 << 16) | 8;
+        set_list[6] = (72 << 16) | 120;
+        set_list[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_list);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        for (index, text) in [(2u32, "Alpha"), (3, "Beta"), (4, "Gamma")] {
+            write_stage_text(&mut machine, stage_addr, text.as_bytes());
+            let mut add = [0u32; REQUEST_WORDS];
+            add[0] = request::CONTROL_LIST_ADD;
+            add[1] = 1;
+            add[2] = handle;
+            add[3] = 4;
+            add[4] = text.len() as u32;
+            add[5] = stage_addr;
+            write_request(&mut machine, request_addr, index, &add);
+            let _ = ui.service(&mut machine.bus, 0);
+            assert_eq!(
+                machine
+                    .bus
+                    .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                    .unwrap(),
+                1
+            );
+        }
+
+        // Click row 1 ("Beta"): list top-left is at (49, 64), row 1 at y 81..97.
+        machine.bus.push_mouse_sample(61, 89, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(61, 89, 0);
+        machine.bus.set_mouse(61, 89, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
+        assert_eq!(machine.bus.read_ram32(slot + 4).unwrap(), WINDOW_EVENT_SELECT);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 4);
+        assert_eq!(machine.bus.read_ram32(slot + 12).unwrap(), 1);
+
+        let mut get_text = [0u32; REQUEST_WORDS];
+        get_text[0] = request::CONTROL_GET_TEXT;
+        get_text[1] = 1;
+        get_text[2] = handle;
+        get_text[3] = 4;
+        get_text[4] = 16;
+        get_text[5] = stage_addr;
+        let mut req = 5u32;
+        let read_selected = |machine: &mut Machine, ui: &mut UiService, req: u32| -> Vec<u8> {
+            write_request(machine, request_addr, req, &get_text);
+            let _ = ui.service(&mut machine.bus, 0);
+            let len = machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap();
+            stage_bytes(machine, stage_addr, len as usize)
+        };
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"Beta");
+        req += 1;
+
+        // Down selects Gamma, Up twice selects Alpha.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_SELECT);
+        assert_eq!(event[3], 2);
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"Gamma");
+        req += 1;
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[3], 0);
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"Alpha");
+        req += 1;
+
+        // Enter sends a press event for the list.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_PRESS);
+        assert_eq!(event[2], 4);
+
+        // Clear, add one item, update the same control: items are kept.
+        let mut clear = [0u32; REQUEST_WORDS];
+        clear[0] = request::CONTROL_LIST_CLEAR;
+        clear[1] = 1;
+        clear[2] = handle;
+        clear[3] = 4;
+        write_request(&mut machine, request_addr, req, &clear);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"");
+        req += 1;
+
+        write_stage_text(&mut machine, stage_addr, b"One");
+        let mut add = [0u32; REQUEST_WORDS];
+        add[0] = request::CONTROL_LIST_ADD;
+        add[1] = 1;
+        add[2] = handle;
+        add[3] = 4;
+        add[4] = 3;
+        add[5] = stage_addr;
+        write_request(&mut machine, request_addr, req, &add);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"One");
+        req += 1;
+
+        write_stage_text(&mut machine, stage_addr, b"Other");
+        set_list[5] = (32 << 16) | 8;
+        write_request(&mut machine, request_addr, req, &set_list);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_selected(&mut machine, &mut ui, req), b"One");
+        req += 1;
+
+        // control_set_text is not valid for a list.
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 4;
+        set_text[4] = 2;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, req, &set_text);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            0
+        );
+
+        // Removing the control clears its items.
+        let mut remove = [0u32; REQUEST_WORDS];
+        remove[0] = request::CONTROL_REMOVE;
+        remove[1] = 1;
+        remove[2] = handle;
+        remove[3] = 4;
+        write_request(&mut machine, request_addr, req, &remove);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        write_request(&mut machine, request_addr, req, &add);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            0
+        );
+        assert!(ui.lists.is_empty());
     }
 
     #[test]

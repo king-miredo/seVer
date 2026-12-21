@@ -264,9 +264,22 @@ mod imp {
             }
         }
 
-        /// Set the text of control `id`.
+        /// Set the text of control `id`. For a list control this fails with
+        /// `ERR_BAD_COMMAND`; use `control_list_clear` and `control_list_add`.
         pub fn control_set_text(&self, id: u32, text: &[u8]) -> Result<(), u32> {
             let result = syscall::control_set_text(self.handle, id, text);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Remove all items from list control `id`.
+        pub fn control_list_clear(&self, id: u32) -> Result<(), u32> {
+            let result = syscall::control_list_clear(self.handle, id);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Append an item to list control `id`.
+        pub fn control_list_add(&self, id: u32, text: &[u8]) -> Result<(), u32> {
+            let result = syscall::control_list_add(self.handle, id, text);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 

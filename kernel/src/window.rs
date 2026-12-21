@@ -486,7 +486,10 @@ pub fn close_owned_by(owner: usize) {
 }
 
 fn valid_control_kind(kind: u32) -> bool {
-    kind == control_kind::LABEL || kind == control_kind::BUTTON || kind == control_kind::TEXT_FIELD
+    kind == control_kind::LABEL
+        || kind == control_kind::BUTTON
+        || kind == control_kind::TEXT_FIELD
+        || kind == control_kind::LIST
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -627,6 +630,63 @@ pub fn control_set_text(
         0,
     );
     if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Remove all items from list control `id` in the window owned by `owner`.
+pub fn control_list_clear(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::CONTROL_LIST_CLEAR, owner, handle, id, 0, 0, 0);
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Append the user text at `ptr`, length `len`, as an item to list control
+/// `id` in the window owned by `owner`.
+pub fn control_list_add(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    id: u32,
+    ptr: u32,
+    len: u32,
+) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX || len as usize > CONTROL_TEXT_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let words = request_header(
+        request::CONTROL_LIST_ADD,
+        owner,
+        handle,
+        id,
+        len,
+        stage_addr(),
+        0,
+    );
+    let reply = post_and_wait(&words);
+    if is_error(reply) {
+        return reply;
+    }
+    if reply == 1 {
         0
     } else {
         ERR_BAD_COMMAND
