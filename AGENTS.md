@@ -37,16 +37,19 @@ If unsure, ask. A wrong guess costs more than a question.
   Co-Authored-By: Codebuff <noreply@codebuff.com>
   ```
 
+- (only do that if you *are* a Codebuff agent; if you are a different agent, replace "Codebuff" with your own info)
 - Do not commit code that fails its checks.
+- For uncommitted user edits, ask whether to include them in the commit. The agent typically does all commits, so uncommitted user edits are not surprising.
 
 ## Hard limits
 
 - The user does all `sudo` work. Never run `sudo` or install system packages. Ask the user.
 - Do not add a dependency or crate without asking.
+- Do not write a new solution purely to avoid adding a dependency. Ask first and explain the tradeoffs.
 - Do not edit the original notes at the top of `seVer-design-doc`. Add new content below them.
 - Do not mark a **Proposed** item as **Decided** without the user's agreement.
 - Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
-- Do not silently widen the scope of a task.
+- Do not silently widen the scope of a task. Ask.
 
 ## Definition of done
 
@@ -66,7 +69,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | --- | --- | --- |
 | `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM, file bridge), `files.rs` (host file backend trait), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs` and `vm/tests/files.rs`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
-| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`, host folder backend in `src/folder.rs`, image backend and `sver image` tools in `src/image.rs`, app new/build/install in `src/app.rs`, debug monitor in `src/debug.rs`. |
+| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`, host folder backend in `src/folder.rs`, image backend and `sver image` tools in `src/image.rs`, app new/build/install in `src/app.rs`, debug monitor in `src/debug.rs`, local wall clock helper in `src/clock.rs`. |
 | `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), app manifest/ELF loader and launcher (`apps.rs`), window server with key/mouse event queues (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
 | `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), syscall numbers/errors and helpers. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic handling, window/event wrappers, draw list helper and `abi` re-export. `sdk/template/` is the `sver app new` source template. |
