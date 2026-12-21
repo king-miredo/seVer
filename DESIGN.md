@@ -17,11 +17,11 @@ How to read this file:
 
 ## System pieces
 
-1. **Runner** - a Rust program on the host. It opens a window, passes keyboard and mouse to the machine, syncs the clipboard, and runs the VM. The framebuffer has its own pixel size. By default the runner shows one framebuffer pixel per host physical pixel; an optional integer runner scale magnifies each framebuffer pixel for HiDPI screens.
+1. **Runner** - a Rust program on the host and the seVer runtime. It opens a window, passes pixels and input, runs the VM, and offers debug and agent text access. In the target design, the seVer UI service (windows, task bar, controls and dialogs) runs here as native host code and draws its own controls. It does not use host widget libraries. The current window server still runs in the guest kernel; the move is planned.
 2. **Machine** - the virtual hardware: CPU, RAM, timer, disk images, display and draw engine, input, sound, a network and a host bridge. Guest code sees only this.
-3. **Environment** - the OS inside the machine: kernel, window server, file system and built-in apps.
+3. **Environment** - the seVer runtime exposed to apps. Apps are RV32 code. The guest kernel currently provides processes, memory, files and syscalls. It can later shrink or move into the runtime one service at a time.
 
-The runner is the only part that knows the host OS. The same disk image runs on every host.
+The runner is the only part that knows the host OS. The same disk image runs on every host with the runtime.
 
 ## Decided
 
@@ -165,9 +165,26 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Building apps
 
-- Rust `no_std` SDK for the VM, plus a `sver` CLI: build, pack an image, run in the emulator with a debugger (breakpoints, memory view, syscall log).
-- **Built-in apps (current):** `apps/editor` and `apps/files` are `no_std` Rust binaries. They share `apps/ui.rs` (startup, panic handler and draw list helper) and link with `apps/app.ld` as ELF32 at `0x4000_0000`. Build each from its own folder with cargo. They stay at top level in `apps/`, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates.
+- **SDK:** `sdk/` is the `sver-sdk` crate for `no_std` RV32 apps. It provides startup and panic handling, window and event wrappers, draw list helpers and raw `sver-abi` access. It is the home for system control wrappers later. Apps do not copy `apps/ui.rs`.
+- **App project:** a source folder has `manifest`, `Cargo.toml`, `.cargo/config.toml`, `app.ld` and `src/main.rs`. The manifest lives in the source root. The folder name is the app id. A template app depends on `sver-sdk` by local path. `sver app new` uses the SDK path compiled into `sver`, with `--sdk <path>` as an override. A published SDK crate can come later.
+- **CLI:** `sver app new <dir>` writes the template. `sver app build [dir]` builds the ELF and writes `dist/apps/<id>/manifest` plus the entry ELF named by the manifest. `sver app install --folder <dir> [app-dir]` and `sver app install --image <file> [app-dir]` copy a built app into a volume `apps/<id>/` folder. Build output `dist/` is itself a valid folder volume.
+- **Built-in apps (current):** `apps/editor` and `apps/files` are `no_std` Rust binaries built with `sver-sdk`. They link with `apps/app.ld` as ELF32 at `0x4000_0000`. Build each from its own folder with cargo. They stay at top level in `apps/`, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates.
+- **Debugger:** `sver debug [run options] <program>` starts paused and accepts text commands: breakpoints, continue, step, registers, memory and syscall trace. Breakpoints use virtual instruction addresses. Memory view reads physical RAM. The monitor core is separate from the terminal front end, so a local socket and GDB can use it later.
+- **SeVer debug commands (current plan):** `b <addr>`, `b` (list), `bd <addr>`, `c`, `s`, `r`, `x <addr> [words]`, `trace syscalls on|off`, `help` and `q`.
 - C is not the main path, but is not blocked. TCC or GCC can still produce VM code for experiments. A small C runtime and example live in `programs/c/`. The C flags use RV32IM and no C library, so C apps link only libgcc (for soft-float when they use floats).
+
+### Runtime, UI and accessibility (decided)
+
+- **Runtime is the OS.** The runner/runtime is the seVer environment exposed to apps. Apps are emulated code. The guest kernel is an implementation layer; it can shrink or move into the runtime service by service.
+- **Native seVer UI.** The target UI service runs in the runner as native host code. It uses seVer's own widget system and drawing code, not GTK or Qt. The runner still owns the host window and pixel output.
+- **One window per app.** Each app gets one window. It can ask for system dialogs. Dialogs are owned by the runtime, are modal to the requesting app and have no task bar button. Start with message and yes/no/cancel dialogs. File dialogs come once the host UI can get directory lists from the file service. A closed window or an exited app cancels its dialogs.
+- **No raw app framebuffer access.** Apps draw only through draw lists. The UI service owns pixels, window frames, the task bar, controls and dialogs. When the UI moves to the host, the guest framebuffer and input devices can go away.
+- **System-owned controls.** Standard controls are kept by the system between frames. An app declares a control with a stable id, position, size and label. The system draws it, handles focus, editing and scrolling, and sends events to the app. The app keeps its file data and meaning, reads or changes control values, and handles press and change events. The system never calls app code directly. Start with label, button, single-line text field, list and scroll area, using fixed rectangles first. Row and column containers follow later. Custom content uses a custom drawing area with a clipped draw list.
+- **Control values and limits.** The runtime owns control values and text. Apps copy values in and out. Text is UTF-8. Limits on controls, text and queued events protect the runtime. No clipboard at first.
+- **UI service channel.** Guest requests and host events use fixed-size request and event queues. Requests are non-blocking: the guest posts a request and returns, and the host handles it between VM chunks. The kernel still validates app pointers and window ownership before it forwards a request.
+- **Accessibility and agent access.** The system control tree is the single source for agents and assistive use. A text control channel in the runner has a terminal monitor and, later, a local socket with one client. It shares the debugger core. A snapshot lists windows and controls with id, role, name, value, screen rectangle, size, focus, enabled state and list items. Actions can focus a control, press a button, set text or select a list item. The system turns an action into the same events as real input. Draw lists are not the accessibility path. Screenshots can follow for vision agents.
+- **Guest text console.** Guest console output exists now. A host-to-guest input side comes with the shell, as a separate ABI change.
+- **Order.** Item 1: SDK core, app CLI and debugger core. Next: host UI service, control tree, first controls, dialogs, agent control list and actions. Later: more controls, layout containers, socket front end, guest console input, screenshots and possibly GDB.
 
 ### Memory protection and multitasking
 
