@@ -665,7 +665,60 @@ impl UiService {
     }
 
     fn poll_input(&mut self, bus: &mut Bus, event_addr: u32) {
+        // Process each queued button change first, so a fast click keeps its
+        // press and release even when both happened between host frames.
+        while let Some((mouse_x, mouse_y, raw_buttons)) = bus.take_mouse_sample() {
+            self.poll_mouse_sample(bus, event_addr, mouse_x, mouse_y, raw_buttons);
+        }
         let (mouse_x, mouse_y, raw_buttons) = bus.ui_mouse();
+        self.poll_mouse_sample(bus, event_addr, mouse_x, mouse_y, raw_buttons);
+
+        loop {
+            let event = bus.ui_take_key_event();
+            if event == 0 {
+                break;
+            }
+            if let Some(index) = self.find_window(self.focused) {
+                let handle = self.windows[index].handle;
+                let focus_id = self.windows[index].focus_control;
+                let mut consumed = false;
+                if focus_id != 0 && event_flags(event) & key_flag::RELEASED == 0 {
+                    if let Some(slot) = find_control(&self.windows[index], focus_id) {
+                        let kind = self.windows[index].controls[slot].kind;
+                        if kind == control_kind::TEXT_FIELD {
+                            consumed = self.handle_text_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::BUTTON {
+                            let code = event_code(event);
+                            let character = event_character(event);
+                            if code == key_code::ENTER || character == b' ' as u32 {
+                                push_event(
+                                    bus,
+                                    event_addr,
+                                    handle,
+                                    [WINDOW_EVENT_PRESS, focus_id, 1, 0],
+                                );
+                                consumed = true;
+                            }
+                        }
+                    }
+                }
+                if !consumed {
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_KEY, event, 0, 0]);
+                }
+            }
+        }
+    }
+
+    /// Apply one mouse sample (position and button bits) to the windows,
+    /// controls and input events.
+    fn poll_mouse_sample(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        mouse_x: u32,
+        mouse_y: u32,
+        raw_buttons: u32,
+    ) {
         let mx = mouse_x as i32;
         let my = mouse_y as i32;
         let buttons = raw_buttons & 0x7;
@@ -788,41 +841,6 @@ impl UiService {
         self.prev_y = my;
         self.prev_buttons = buttons;
         self.prev_left = left;
-
-        loop {
-            let event = bus.ui_take_key_event();
-            if event == 0 {
-                break;
-            }
-            if let Some(index) = self.find_window(self.focused) {
-                let handle = self.windows[index].handle;
-                let focus_id = self.windows[index].focus_control;
-                let mut consumed = false;
-                if focus_id != 0 && event_flags(event) & key_flag::RELEASED == 0 {
-                    if let Some(slot) = find_control(&self.windows[index], focus_id) {
-                        let kind = self.windows[index].controls[slot].kind;
-                        if kind == control_kind::TEXT_FIELD {
-                            consumed = self.handle_text_key(index, slot, event, bus, event_addr);
-                        } else if kind == control_kind::BUTTON {
-                            let code = event_code(event);
-                            let character = event_character(event);
-                            if code == key_code::ENTER || character == b' ' as u32 {
-                                push_event(
-                                    bus,
-                                    event_addr,
-                                    handle,
-                                    [WINDOW_EVENT_PRESS, focus_id, 1, 0],
-                                );
-                                consumed = true;
-                            }
-                        }
-                    }
-                }
-                if !consumed {
-                    push_event(bus, event_addr, handle, [WINDOW_EVENT_KEY, event, 0, 0]);
-                }
-            }
-        }
     }
 
     fn taskbar_button_at(&self, mx: i32, my: i32) -> Option<usize> {
@@ -1641,6 +1659,66 @@ mod tests {
             machine.bus.read_ram32(stage_addr).unwrap() & 0x00ff_ffff,
             u32::from_le_bytes(*b"abc\0") & 0x00ff_ffff
         );
+    }
+
+    #[test]
+    fn service_keeps_fast_clicks_from_the_sample_queue() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        write_stage_text(&mut machine, stage_addr, b"Go");
+        let mut set_button = [0u32; REQUEST_WORDS];
+        set_button[0] = request::CONTROL_SET;
+        set_button[1] = 1;
+        set_button[2] = handle;
+        set_button[3] = (2 << 16) | control_kind::BUTTON;
+        set_button[4] = 2;
+        set_button[5] = (32 << 16) | 8;
+        set_button[6] = (20 << 16) | 80;
+        set_button[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_button);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Two full clicks happen between host frames: only samples are queued
+        // and the current button state is already released.
+        for _ in 0..2 {
+            machine.bus.push_mouse_sample(54, 93, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(54, 93, 0);
+        }
+        machine.bus.set_mouse(54, 93, 0);
+        assert!(ui.service(&mut machine.bus, 0));
+        assert_eq!(machine.bus.take_mouse_sample(), None);
+        let press_slot = |index: usize| {
+            let addr = event_addr + event_slot_offset(index as u32);
+            [
+                machine.bus.read_ram32(addr).unwrap(),
+                machine.bus.read_ram32(addr + 4).unwrap(),
+                machine.bus.read_ram32(addr + 8).unwrap(),
+            ]
+        };
+        // Each click queues press, mouse down and mouse up events.
+        assert_eq!(press_slot(0), [handle, WINDOW_EVENT_PRESS, 2]);
+        assert_eq!(press_slot(3), [handle, WINDOW_EVENT_PRESS, 2]);
     }
 
     #[test]

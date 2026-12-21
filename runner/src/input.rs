@@ -1,9 +1,9 @@
 //! Feed SDL3 keyboard and mouse state into the VM input registers.
 
 use sdl3::keyboard::{Keycode, Mod};
-use sdl3::mouse::MouseState;
+use sdl3::mouse::{MouseButton, MouseState};
 use sver_vm::Machine;
-use sver_vm::input::{key_code, key_event, key_flag};
+use sver_vm::input::{key_code, key_event, key_flag, mouse_button};
 
 /// Input events and pointer state collected from SDL.
 pub struct Input {
@@ -11,6 +11,9 @@ pub struct Input {
     x: u32,
     y: u32,
     buttons: u32,
+    /// Button transitions since the last feed: position and button bits
+    /// after the change.
+    mouse_samples: Vec<(u32, u32, u32)>,
 }
 
 impl Input {
@@ -20,7 +23,37 @@ impl Input {
             x: 0,
             y: 0,
             buttons: 0,
+            mouse_samples: Vec::new(),
         }
+    }
+
+    /// Record one SDL mouse button change before the next feed, so a fast
+    /// click is not lost when the button is released before the next poll.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_mouse_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        button: MouseButton,
+        pressed: bool,
+        density: f32,
+        pixel_scale: u32,
+        width: u32,
+        height: u32,
+    ) {
+        let bit = match button {
+            MouseButton::Left => mouse_button::LEFT,
+            MouseButton::Right => mouse_button::RIGHT,
+            MouseButton::Middle => mouse_button::MIDDLE,
+            _ => return,
+        };
+        if pressed {
+            self.buttons |= bit;
+        } else {
+            self.buttons &= !bit;
+        }
+        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height);
+        self.mouse_samples.push((mx, my, self.buttons));
     }
 
     pub fn push_key(&mut self, key: Option<Keycode>, mods: Mod, released: bool) {
@@ -46,47 +79,65 @@ impl Input {
         height: u32,
         buttons: u32,
     ) {
-        let density = if density.is_finite() && density > 0.0 {
-            density
-        } else {
-            1.0
-        };
-        let pixel_scale = pixel_scale.max(1) as f32;
-        let framebuffer_density = density / pixel_scale;
-        let clamp = |value: f32, limit: u32| -> u32 {
-            if !value.is_finite() {
-                return 0;
-            }
-            let limit = limit.saturating_sub(1) as f32;
-            (value.max(0.0) * framebuffer_density)
-                .round()
-                .min(limit) as u32
-        };
-        self.x = clamp(x, width);
-        self.y = clamp(y, height);
+        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height);
+        self.x = mx;
+        self.y = my;
         self.buttons = buttons;
     }
 
-    /// Push new key events and the current mouse state into the machine.
+    /// Push new key events, queued button changes and the current mouse state
+    /// into the machine.
     pub fn feed(&mut self, machine: &mut Machine) {
         for event in self.pending.drain(..) {
             machine.bus.push_key_event(event);
         }
+        for (x, y, buttons) in self.mouse_samples.drain(..) {
+            machine.bus.push_mouse_sample(x, y, buttons);
+        }
         machine.bus.set_mouse(self.x, self.y, self.buttons);
     }
+}
+
+/// Convert window points to framebuffer pixels, including the runner pixel
+/// scale, and clamp to the framebuffer.
+fn framebuffer_position(
+    x: f32,
+    y: f32,
+    density: f32,
+    pixel_scale: u32,
+    width: u32,
+    height: u32,
+) -> (u32, u32) {
+    let density = if density.is_finite() && density > 0.0 {
+        density
+    } else {
+        1.0
+    };
+    let pixel_scale = pixel_scale.max(1) as f32;
+    let framebuffer_density = density / pixel_scale;
+    let clamp = |value: f32, limit: u32| -> u32 {
+        if !value.is_finite() {
+            return 0;
+        }
+        let limit = limit.saturating_sub(1) as f32;
+        (value.max(0.0) * framebuffer_density)
+            .round()
+            .min(limit) as u32
+    };
+    (clamp(x, width), clamp(y, height))
 }
 
 /// Map SDL mouse buttons to the VM mouse button bits.
 pub fn mouse_buttons(mouse: &MouseState) -> u32 {
     let mut buttons = 0;
     if mouse.left() {
-        buttons |= sver_vm::input::mouse_button::LEFT;
+        buttons |= mouse_button::LEFT;
     }
     if mouse.right() {
-        buttons |= sver_vm::input::mouse_button::RIGHT;
+        buttons |= mouse_button::RIGHT;
     }
     if mouse.middle() {
-        buttons |= sver_vm::input::mouse_button::MIDDLE;
+        buttons |= mouse_button::MIDDLE;
     }
     buttons
 }
@@ -299,6 +350,16 @@ mod tests {
         assert_eq!(input.x, 100);
         assert_eq!(input.y, 50);
         assert_eq!(input.buttons, 1);
+    }
+
+    #[test]
+    fn mouse_button_changes_are_queued_in_order() {
+        let mut input = Input::new();
+        input.update_mouse(0.0, 0.0, 1.0, 1, 640, 360, 0);
+        input.push_mouse_button(160.0, 80.0, MouseButton::Left, true, 1.25, 2, 640, 360);
+        input.push_mouse_button(160.0, 80.0, MouseButton::Left, false, 1.25, 2, 640, 360);
+        assert_eq!(input.mouse_samples, vec![(100, 50, 1), (100, 50, 0)]);
+        assert_eq!(input.buttons, 0);
     }
 
     #[test]

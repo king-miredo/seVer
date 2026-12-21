@@ -373,6 +373,8 @@ pub struct Bus {
     mouse_x: u32,
     mouse_y: u32,
     mouse_buttons: u32,
+    /// Button transitions waiting for the host UI service.
+    mouse_samples: VecDeque<(u32, u32, u32)>,
     files: Option<Box<dyn HostFiles>>,
     file_op: u32,
     file_args: [u32; 4],
@@ -420,6 +422,7 @@ impl Bus {
             mouse_x: 0,
             mouse_y: 0,
             mouse_buttons: 0,
+            mouse_samples: VecDeque::new(),
             files: None,
             file_op: 0,
             file_args: [0; 4],
@@ -459,6 +462,24 @@ impl Bus {
     /// Mouse position and button bits for the host UI service.
     pub fn ui_mouse(&self) -> (u32, u32, u32) {
         (self.mouse_x, self.mouse_y, self.mouse_buttons)
+    }
+
+    /// Queue one mouse button sample for the host UI service. The position is
+    /// clamped to the display and the button mask keeps the low three bits.
+    /// The queue holds up to 64 samples; the oldest sample is dropped when it
+    /// is full.
+    pub fn push_mouse_sample(&mut self, x: u32, y: u32, buttons: u32) {
+        if self.mouse_samples.len() >= 64 {
+            self.mouse_samples.pop_front();
+        }
+        let x = x.min(self.display.width.saturating_sub(1));
+        let y = y.min(self.display.height.saturating_sub(1));
+        self.mouse_samples.push_back((x, y, buttons & 0x7));
+    }
+
+    /// Pop the next queued mouse sample for the host UI service.
+    pub fn take_mouse_sample(&mut self) -> Option<(u32, u32, u32)> {
+        self.mouse_samples.pop_front()
     }
 
     /// Attach the host file backend. The file bridge registers are always

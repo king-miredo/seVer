@@ -125,6 +125,7 @@ impl HostWindow {
     /// window size when the display scale changes, so the host pixel size stays
     /// framebuffer size times pixel scale.
     fn poll(&mut self) {
+        let density = self.window.pixel_density();
         while let Some(event) = self.pump.poll_event() {
             match event {
                 Event::Quit { .. } => self.closed = true,
@@ -145,6 +146,30 @@ impl HostWindow {
                 Event::KeyUp {
                     keycode, keymod, ..
                 } => self.input.push_key(keycode, keymod, true),
+                Event::MouseButtonDown {
+                    mouse_btn, x, y, ..
+                } => self.input.push_mouse_button(
+                    x,
+                    y,
+                    mouse_btn,
+                    true,
+                    density,
+                    self.pixel_scale,
+                    self.framebuffer_width,
+                    self.framebuffer_height,
+                ),
+                Event::MouseButtonUp {
+                    mouse_btn, x, y, ..
+                } => self.input.push_mouse_button(
+                    x,
+                    y,
+                    mouse_btn,
+                    false,
+                    density,
+                    self.pixel_scale,
+                    self.framebuffer_width,
+                    self.framebuffer_height,
+                ),
                 _ => {}
             }
         }
@@ -157,7 +182,6 @@ impl HostWindow {
         }
 
         let mouse = self.pump.mouse_state();
-        let density = self.window.pixel_density();
         self.input.update_mouse(
             mouse.x(),
             mouse.y(),
