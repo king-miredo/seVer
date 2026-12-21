@@ -382,13 +382,16 @@ mkdir -p /tmp/sver-controls
 ./target/release/sver --folder /tmp/sver-controls kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The host draws the labels, buttons, text field and list. Click `Add one` or
-focus it and press Enter or Space. Click `Reset` to set the count back to 0.
-Click the text field and type; use Backspace, Delete, arrows, Home and End to
-edit it. Click a list row, or focus the list and use Up/Down, Home/End or
-PageUp/PageDown; Enter activates the selected row. Drag the list scrollbar
-thumb or click its track to scroll. The app prints each
-read-back count, name text and selected list item to the console.
+The host draws the labels, buttons, text field, list and scroll area. Click
+`Add one` or focus it and press Enter or Space. Click `Reset` to set the count
+back to 0. Click the text field and type; use Backspace, Delete, arrows, Home
+and End to edit it. Click a list row, or focus the list and use Up/Down,
+Home/End or PageUp/PageDown; Enter activates the selected row. The scroll area
+shows twenty rows of app-drawn content. Each scrollbar has an up button and a
+down button at its ends; drag the thumb or click the track to scroll a page,
+and use Up/Down, Home/End or PageUp/PageDown on a focused scroll area. The app
+prints each read-back count, name text, selected list item and scroll position
+to the console.
 
 The kernel starts one process per app folder in `/apps` and shows the Editor
 and Files windows. The task bar at the bottom shows one button per open window

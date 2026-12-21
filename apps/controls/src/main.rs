@@ -8,7 +8,7 @@
 
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::syscall;
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, TEXT_FIELD};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, SCROLL_AREA, TEXT_FIELD};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
@@ -21,6 +21,15 @@ const ADD_ID: u32 = 3;
 const RESET_ID: u32 = 4;
 const NAME_ID: u32 = 5;
 const LIST_ID: u32 = 6;
+const AREA_ID: u32 = 7;
+const AREA_X: i32 = 224;
+const AREA_Y: i32 = 12;
+const AREA_W: u32 = 84;
+const AREA_H: u32 = 164;
+const AREA_VIEW_W: u32 = AREA_W - 2 - 14;
+const AREA_ROWS: u32 = 20;
+const AREA_ROW_H: u32 = 16;
+const AREA_CONTENT_H: u32 = AREA_ROWS * AREA_ROW_H;
 
 fn format_count(mut value: u32, buf: &mut [u8; 10]) -> usize {
     if value == 0 {
@@ -53,6 +62,50 @@ fn show_count(window: &Window, count: u32) {
         }
         Err(_) => {
             let _ = syscall::console_write(b"controls: read failed\n");
+        }
+    }
+}
+
+fn draw_area_content(list: &mut DrawList, top: u32) {
+    for row in 0..AREA_ROWS {
+        let y = AREA_Y + 1 + (row as i32) * AREA_ROW_H as i32 - top as i32;
+        let dark = row % 2 == 0;
+        list.fill(
+            AREA_X + 1,
+            y,
+            AREA_VIEW_W,
+            AREA_ROW_H,
+            gray(if dark { 7 } else { 12 }),
+        );
+        let mut text = [0u8; 10];
+        text[0] = b'R';
+        text[1] = b'o';
+        text[2] = b'w';
+        text[3] = b' ';
+        let mut digits = [0u8; 10];
+        let digit_len = format_count(row + 1, &mut digits);
+        text[4..4 + digit_len].copy_from_slice(&digits[..digit_len]);
+        list.text(
+            AREA_X + 3,
+            y,
+            gray(if dark { 15 } else { 0 }),
+            &text[..4 + digit_len],
+            1,
+        );
+    }
+}
+
+fn show_scroll(window: &Window) {
+    match window.control_scroll_get(AREA_ID) {
+        Ok(top) => {
+            let mut digits = [0u8; 10];
+            let len = format_count(top, &mut digits);
+            let _ = syscall::console_write(b"controls: scroll=");
+            let _ = syscall::console_write(&digits[..len]);
+            let _ = syscall::console_write(b"\n");
+        }
+        Err(_) => {
+            let _ = syscall::console_write(b"controls: scroll read failed\n");
         }
     }
 }
@@ -96,6 +149,16 @@ pub extern "C" fn sver_main() -> ! {
     ] {
         let _ = window.control_list_add(LIST_ID, item);
     }
+    let _ = window.control_set(
+        SCROLL_AREA,
+        AREA_ID,
+        AREA_X as u16,
+        AREA_Y as u16,
+        AREA_W as u16,
+        AREA_H as u16,
+        b"Scroll",
+    );
+    let _ = window.control_scroll_set(AREA_ID, AREA_CONTENT_H);
     let mut count = 0u32;
 
     loop {
@@ -116,6 +179,11 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Select { control, .. })) => {
                     if control == LIST_ID {
                         show_selected(&window);
+                    }
+                }
+                Ok(Some(Event::Scroll { control, .. })) => {
+                    if control == AREA_ID {
+                        show_scroll(&window);
                     }
                 }
                 Ok(Some(Event::Change { control, .. })) => {
@@ -140,6 +208,18 @@ pub extern "C" fn sver_main() -> ! {
         }
         list.begin(handle);
         list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
+        if list.submit().is_err() {
+            syscall::exit(1);
+        }
+        let top = window.control_scroll_get(AREA_ID).unwrap_or(0);
+        list.begin(handle);
+        list.clip(
+            AREA_X + 1,
+            AREA_Y + 1,
+            AREA_VIEW_W,
+            AREA_H - 2,
+        );
+        draw_area_content(&mut list, top);
         if list.submit().is_err() {
             syscall::exit(1);
         }

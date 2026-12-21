@@ -365,6 +365,8 @@ mod tests {
         assert_eq!(CONTROL_SET_TEXT, 21);
         assert_eq!(CONTROL_LIST_CLEAR, 22);
         assert_eq!(CONTROL_LIST_ADD, 23);
+        assert_eq!(CONTROL_SCROLL_SET, 24);
+        assert_eq!(CONTROL_SCROLL_GET, 25);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
         assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);
@@ -386,6 +388,7 @@ mod tests {
         assert_eq!(WINDOW_EVENT_PRESS, 4);
         assert_eq!(WINDOW_EVENT_CHANGE, 5);
         assert_eq!(WINDOW_EVENT_SELECT, 6);
+        assert_eq!(WINDOW_EVENT_SCROLL, 7);
         assert_eq!(WINDOW_EVENT_BYTES, 16);
         assert_eq!(WINDOW_TITLE_MAX, 31);
     }

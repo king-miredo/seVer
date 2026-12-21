@@ -490,6 +490,7 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::BUTTON
         || kind == control_kind::TEXT_FIELD
         || kind == control_kind::LIST
+        || kind == control_kind::SCROLL_AREA
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -691,4 +692,52 @@ pub fn control_list_add(
     } else {
         ERR_BAD_COMMAND
     }
+}
+
+/// Set the content height in pixels of scroll area `id` in the window owned by
+/// `owner`.
+pub fn control_scroll_set(owner: usize, handle: u32, id: u32, content_h: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SCROLL_SET,
+        owner,
+        handle,
+        id,
+        content_h,
+        0,
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Read the scroll position in pixels of scroll area `id` in the window owned
+/// by `owner`.
+pub fn control_scroll_get(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SCROLL_GET,
+        owner,
+        handle,
+        id,
+        0,
+        0,
+        0,
+    );
+    post_and_wait(&words)
 }

@@ -72,6 +72,12 @@ pub const CONTROL_LIST_CLEAR: u32 = 22;
 /// Append an item to list control `a1` in window `a0` from the user address
 /// `a2`, length `a3`. Returns 0 or an error.
 pub const CONTROL_LIST_ADD: u32 = 23;
+/// Set the content height in pixels of scroll area `a1` in window `a0` to
+/// `a2`. Returns 0 or an error.
+pub const CONTROL_SCROLL_SET: u32 = 24;
+/// Read the scroll position in pixels of scroll area `a1` in window `a0`.
+/// Returns the scroll position or an error.
+pub const CONTROL_SCROLL_GET: u32 = 25;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -117,6 +123,9 @@ pub const WINDOW_EVENT_CHANGE: u32 = 5;
 /// A list item was selected. Word 1 is the control id, word 2 is the item
 /// index and word 3 is 0.
 pub const WINDOW_EVENT_SELECT: u32 = 6;
+/// A scroll area was scrolled. Word 1 is the control id, word 2 is the new
+/// scroll position in pixels and word 3 is 0.
+pub const WINDOW_EVENT_SCROLL: u32 = 7;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -389,4 +398,18 @@ pub fn control_list_add(window: u32, id: u32, text: &[u8]) -> u32 {
         text.as_ptr() as u32,
         text.len() as u32,
     )
+}
+
+/// Set the content height in pixels of scroll area `id` in `window`. Returns 0
+/// or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_scroll_set(window: u32, id: u32, content_h: u32) -> u32 {
+    call(CONTROL_SCROLL_SET, window, id, content_h, 0)
+}
+
+/// Read the scroll position in pixels of scroll area `id` in `window`. Returns
+/// the scroll position or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_scroll_get(window: u32, id: u32) -> u32 {
+    call(CONTROL_SCROLL_GET, window, id, 0, 0)
 }

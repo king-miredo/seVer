@@ -77,6 +77,13 @@ pub mod control_kind {
     /// sends select events. The label is placeholder text shown while the list
     /// is empty. Items are added with `CONTROL_LIST_ADD`.
     pub const LIST: u32 = 4;
+    /// Scroll area for app-drawn content. The app draws content on its window
+    /// surface in the control rectangle. The system clips the content to the
+    /// control and draws a scrollbar. The label is placeholder text shown
+    /// while the content height is zero. Set the content height with
+    /// `CONTROL_SCROLL_SET`; the app reads the scroll position with
+    /// `CONTROL_SCROLL_GET` and gets scroll events.
+    pub const SCROLL_AREA: u32 = 5;
 }
 
 /// Request opcodes. The first 8 words of a request slot are the header; the
@@ -120,6 +127,15 @@ pub mod request {
     /// host replies 1 when it added the item, `ERR_NO_SPACE` when the list is
     /// full, or 0 when the control is not a list.
     pub const CONTROL_LIST_ADD: u32 = 10;
+    /// Set the content height in pixels of scroll area control `arg0`. `arg1`
+    /// is the content height. The host clamps the scroll position to the new
+    /// range. The host replies 1 when it stored the height and 0 when the
+    /// control is not a scroll area.
+    pub const CONTROL_SCROLL_SET: u32 = 11;
+    /// Read the scroll position in pixels of scroll area control `arg0`. The
+    /// host replies with the scroll position, or `ERR_BAD_COMMAND` when the
+    /// control is not a scroll area.
+    pub const CONTROL_SCROLL_GET: u32 = 12;
 }
 
 /// Byte offset of the slots after the ring header.

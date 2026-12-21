@@ -31,7 +31,7 @@ mod imp {
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
         self, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE,
-        WINDOW_EVENT_PRESS, WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -143,6 +143,23 @@ mod imp {
             self.push_word(0);
         }
 
+        /// Add one clip rectangle to the current list. Call it right after
+        /// `begin` and before any draw op. Up to 64 clips. Every op in the list
+        /// draws only inside the clip rectangles.
+        pub fn clip(&mut self, x: i32, y: i32, w: u32, h: u32) {
+            let count = unsafe { core::ptr::read_volatile((self.base as *const u32).add(3)) };
+            if count >= 64 || self.words != 4 + 4 * count as usize {
+                return;
+            }
+            self.push_word(x as u32);
+            self.push_word(y as u32);
+            self.push_word(w);
+            self.push_word(h);
+            unsafe {
+                core::ptr::write_volatile((self.base as *mut u32).add(3), count + 1);
+            }
+        }
+
         pub fn fill(&mut self, x: i32, y: i32, w: u32, h: u32, color: u32) {
             self.push_op(op::FILL, &[x as u32, y as u32, w, h, color]);
         }
@@ -199,6 +216,9 @@ mod imp {
         Change { control: u32, data: u32 },
         /// A list item was selected. `data` is the item index.
         Select { control: u32, data: u32 },
+        /// A scroll area was scrolled. `data` is the new scroll position in
+        /// pixels.
+        Scroll { control: u32, data: u32 },
     }
 
     /// A handle to one app window.
@@ -283,6 +303,18 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Set the content height in pixels of scroll area `id`.
+        pub fn control_scroll_set(&self, id: u32, content_h: u32) -> Result<(), u32> {
+            let result = syscall::control_scroll_set(self.handle, id, content_h);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the scroll position in pixels of scroll area `id`.
+        pub fn control_scroll_get(&self, id: u32) -> Result<u32, u32> {
+            let result = syscall::control_scroll_get(self.handle, id);
+            if is_error(result) { Err(result) } else { Ok(result) }
+        }
+
         /// Pop the next event. Returns `Ok(None)` when no event is ready.
         pub fn next_event(&self) -> Result<Option<Event>, u32> {
             let mut record = [0u32; 4];
@@ -310,6 +342,10 @@ mod imp {
                     data: record[2],
                 },
                 WINDOW_EVENT_SELECT => Event::Select {
+                    control: record[1],
+                    data: record[2],
+                },
+                WINDOW_EVENT_SCROLL => Event::Scroll {
                     control: record[1],
                     data: record[2],
                 },

@@ -11,7 +11,7 @@ use sver_vm::draw::{
 };
 use sver_vm::syscall::{
     ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY,
-    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SELECT,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX,
@@ -34,7 +34,10 @@ const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
 const CLOCK_WIDTH: i32 = 40;
 const LIST_ROW_H: u32 = 16;
-const SCROLLBAR_W: u32 = 8;
+const SCROLLBAR_W: u32 = 12;
+const SCROLLBAR_BTN_H: u32 = 12;
+const SCROLLBAR_MIN_THUMB: u32 = 8;
+const SCROLL_STEP: u32 = 16;
 
 #[derive(Clone, Copy)]
 struct Control {
@@ -62,6 +65,14 @@ struct ListItems {
     items: Vec<Vec<u8>>,
     selected: usize,
     top: usize,
+}
+
+/// Content height and scroll position of one scroll area control.
+struct ScrollAreaState {
+    window: u32,
+    control: u32,
+    content_h: u32,
+    top: u32,
 }
 
 impl Control {
@@ -139,6 +150,7 @@ impl Reply {
 pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
+    scrolls: Vec<ScrollAreaState>,
     scroll_drag: u32,
     scroll_drag_control: u32,
     scroll_drag_offset: i32,
@@ -166,6 +178,7 @@ impl UiService {
         Self {
             windows: [Window::empty(); MAX_WINDOWS],
             lists: Vec::new(),
+            scrolls: Vec::new(),
             scroll_drag: 0,
             scroll_drag_control: 0,
             scroll_drag_offset: 0,
@@ -308,7 +321,8 @@ impl UiService {
                     let valid_kind = kind == control_kind::LABEL
                         || kind == control_kind::BUTTON
                         || kind == control_kind::TEXT_FIELD
-                        || kind == control_kind::LIST;
+                        || kind == control_kind::LIST
+                        || kind == control_kind::SCROLL_AREA;
                     let fits = w > 0
                         && h > 0
                         && x as u32 + w <= window.client_w
@@ -330,6 +344,9 @@ impl UiService {
                             let keep_items = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::LIST;
+                            let keep_scroll = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::SCROLL_AREA;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -349,11 +366,30 @@ impl UiService {
                                     !(list.window == handle && list.control == id)
                                 });
                             }
+                            if !keep_scroll {
+                                self.scrolls.retain(|state| {
+                                    !(state.window == handle && state.control == id)
+                                });
+                            }
                             let focusable = kind == control_kind::BUTTON
                                 || kind == control_kind::TEXT_FIELD
-                                || kind == control_kind::LIST;
+                                || kind == control_kind::LIST
+                                || kind == control_kind::SCROLL_AREA;
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
+                            }
+                            if kind == control_kind::SCROLL_AREA {
+                                let view = scroll_view_h(h);
+                                if let Some(state) = self
+                                    .scrolls
+                                    .iter_mut()
+                                    .find(|state| state.window == handle && state.control == id)
+                                {
+                                    let max_top = state.content_h.saturating_sub(view);
+                                    if state.top > max_top {
+                                        state.top = max_top;
+                                    }
+                                }
                             }
                             self.dirty = true;
                             value = 1;
@@ -377,6 +413,8 @@ impl UiService {
                         }
                         self.lists
                             .retain(|list| !(list.window == handle && list.control == id));
+                        self.scrolls
+                            .retain(|state| !(state.window == handle && state.control == id));
                         if self.scroll_drag == handle && self.scroll_drag_control == id {
                             self.scroll_drag = 0;
                         }
@@ -438,7 +476,9 @@ impl UiService {
                             ram_read_bytes(bus, stage_pa, &mut text[..len]);
                         }
                         let control = &mut window.controls[slot];
-                        if control.kind != control_kind::LIST {
+                        if control.kind != control_kind::LIST
+                            && control.kind != control_kind::SCROLL_AREA
+                        {
                             if control.kind == control_kind::TEXT_FIELD {
                                 control.value = text;
                                 control.value_len = len;
@@ -537,6 +577,63 @@ impl UiService {
                     value,
                 }
             }
+            request::CONTROL_SCROLL_SET => {
+                let id = words[3];
+                let content_h = words[4];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        if window.controls[slot].kind == control_kind::SCROLL_AREA {
+                            let view = scroll_view_h(window.controls[slot].h);
+                            let max_top = content_h.saturating_sub(view);
+                            match self.scrolls.iter_mut().find(|state| {
+                                state.window == handle && state.control == id
+                            }) {
+                                Some(state) => {
+                                    state.content_h = content_h;
+                                    if state.top > max_top {
+                                        state.top = max_top;
+                                    }
+                                }
+                                None => self.scrolls.push(ScrollAreaState {
+                                    window: handle,
+                                    control: id,
+                                    content_h,
+                                    top: 0,
+                                }),
+                            }
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_SCROLL_GET => {
+                let id = words[3];
+                let mut value = ERR_BAD_COMMAND;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        if window.controls[slot].kind == control_kind::SCROLL_AREA {
+                            value = self
+                                .scrolls
+                                .iter()
+                                .find(|state| state.window == handle && state.control == id)
+                                .map(|state| state.top)
+                                .unwrap_or(0);
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
             _ => Reply::none(),
         }
     }
@@ -600,6 +697,7 @@ impl UiService {
         let _ = bus.ui_destroy_surface(handle);
         self.windows[index] = Window::empty();
         self.lists.retain(|list| list.window != handle);
+        self.scrolls.retain(|state| state.window != handle);
         if self.focused == handle {
             self.focused = 0;
         }
@@ -811,6 +909,71 @@ impl UiService {
         true
     }
 
+    /// Apply one keyboard event to the focused scroll area. Returns true when
+    /// the scroll area used the event. Scroll changes send a scroll event.
+    fn handle_scroll_area_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let flags = event_flags(event);
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return false;
+        }
+        if event_character(event) != 0 {
+            return false;
+        }
+        let code = event_code(event);
+        let handle = self.windows[index].handle;
+        let control = self.windows[index].controls[slot];
+        let id = control.id;
+        let page = scroll_view_h(control.h).max(1);
+        let step = match code {
+            key_code::UP => Some(-(SCROLL_STEP as i32)),
+            key_code::DOWN => Some(SCROLL_STEP as i32),
+            key_code::PAGE_UP => Some(-(page as i32)),
+            key_code::PAGE_DOWN => Some(page as i32),
+            key_code::HOME => Some(i32::MIN),
+            key_code::END => Some(i32::MAX),
+            _ => None,
+        };
+        let step = match step {
+            Some(step) => step,
+            None => return false,
+        };
+        if let Some(state) = self
+            .scrolls
+            .iter_mut()
+            .find(|state| state.window == handle && state.control == id)
+        {
+            let max_top = state.content_h.saturating_sub(page);
+            let old = state.top;
+            let new_top = if step == i32::MIN {
+                0
+            } else if step == i32::MAX {
+                max_top
+            } else if step < 0 {
+                old.saturating_sub(step.unsigned_abs())
+            } else {
+                (old + step as u32).min(max_top)
+            };
+            if new_top != old {
+                state.top = new_top;
+                self.dirty = true;
+                push_event(
+                    bus,
+                    event_addr,
+                    handle,
+                    [WINDOW_EVENT_SCROLL, id, new_top, 0],
+                );
+            }
+        }
+        true
+    }
+
     /// Topmost control under the client point `(client_x, client_y)`.
     fn control_at(&self, index: usize, client_x: i32, client_y: i32) -> Option<usize> {
         let window = &self.windows[index];
@@ -907,6 +1070,9 @@ impl UiService {
                             consumed = self.handle_text_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::LIST {
                             consumed = self.handle_list_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::SCROLL_AREA {
+                            consumed =
+                                self.handle_scroll_area_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::BUTTON {
                             let code = event_code(event);
                             let character = event_character(event);
@@ -1014,7 +1180,26 @@ impl UiService {
                                         if client_x >= sb_x && client_x < sb_right {
                                             on_scrollbar = true;
                                             let rel_y = client_y - control.y;
-                                            if rel_y >= sb.thumb_y
+                                            let max_top = sb.max_top as usize;
+                                            if rel_y >= sb.up_y
+                                                && rel_y < sb.up_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                let list = &mut self.lists[list_pos];
+                                                let old = list.top;
+                                                list.top = old.saturating_sub(1);
+                                                if list.top != old {
+                                                    self.dirty = true;
+                                                }
+                                            } else if rel_y >= sb.down_y
+                                                && rel_y < sb.down_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                let list = &mut self.lists[list_pos];
+                                                let old = list.top;
+                                                list.top = (old + 1).min(max_top);
+                                                if list.top != old {
+                                                    self.dirty = true;
+                                                }
+                                            } else if rel_y >= sb.thumb_y
                                                 && rel_y < sb.thumb_y + sb.thumb_h as i32
                                             {
                                                 self.scroll_drag = handle;
@@ -1022,14 +1207,15 @@ impl UiService {
                                                 self.scroll_drag_offset = rel_y - sb.thumb_y;
                                             } else {
                                                 let list = &mut self.lists[list_pos];
-                                                let top = list.top.min(sb.max_top);
-                                                let new_top = if rel_y < sb.thumb_y {
-                                                    top.saturating_sub(sb.visible)
+                                                let old = list.top;
+                                                let top = old.min(max_top);
+                                                let visible = sb.visible as usize;
+                                                list.top = if rel_y < sb.thumb_y {
+                                                    top.saturating_sub(visible)
                                                 } else {
-                                                    (top + sb.visible).min(sb.max_top)
+                                                    (top + visible).min(max_top)
                                                 };
-                                                if new_top != list.top {
-                                                    list.top = new_top;
+                                                if list.top != old {
                                                     self.dirty = true;
                                                 }
                                             }
@@ -1062,6 +1248,73 @@ impl UiService {
                                                         ],
                                                     );
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            control_kind::SCROLL_AREA => {
+                                let window = &mut self.windows[index];
+                                let handle = window.handle;
+                                window.focus_control = control.id;
+                                if let Some(state_pos) = self.scrolls.iter().position(|state| {
+                                    state.window == handle && state.control == control.id
+                                }) {
+                                    let sb = scroll_area_scrollbar(
+                                        &control,
+                                        &self.scrolls[state_pos],
+                                    );
+                                    if let Some(sb) = sb {
+                                        let sb_x = control.x + control.w as i32 - 1
+                                            - SCROLLBAR_W as i32;
+                                        let sb_right = control.x + control.w as i32 - 1;
+                                        if client_x >= sb_x && client_x < sb_right {
+                                            let rel_y = client_y - control.y;
+                                            let max_top = sb.max_top;
+                                            let mut new_top: Option<u32> = None;
+                                            if rel_y >= sb.up_y
+                                                && rel_y < sb.up_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                let state = &self.scrolls[state_pos];
+                                                let top = state.top.saturating_sub(SCROLL_STEP);
+                                                if top != state.top {
+                                                    new_top = Some(top);
+                                                }
+                                            } else if rel_y >= sb.down_y
+                                                && rel_y < sb.down_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                let state = &self.scrolls[state_pos];
+                                                let top = (state.top + SCROLL_STEP).min(max_top);
+                                                if top != state.top {
+                                                    new_top = Some(top);
+                                                }
+                                            } else if rel_y >= sb.thumb_y
+                                                && rel_y < sb.thumb_y + sb.thumb_h as i32
+                                            {
+                                                self.scroll_drag = handle;
+                                                self.scroll_drag_control = control.id;
+                                                self.scroll_drag_offset = rel_y - sb.thumb_y;
+                                            } else {
+                                                let state = &self.scrolls[state_pos];
+                                                let top = state.top.min(max_top);
+                                                let top = if rel_y < sb.thumb_y {
+                                                    top.saturating_sub(sb.visible)
+                                                } else {
+                                                    (top + sb.visible).min(max_top)
+                                                };
+                                                if top != state.top {
+                                                    new_top = Some(top);
+                                                }
+                                            }
+                                            if let Some(top) = new_top {
+                                                self.scrolls[state_pos].top = top;
+                                                self.dirty = true;
+                                                push_event(
+                                                    bus,
+                                                    event_addr,
+                                                    handle,
+                                                    [WINDOW_EVENT_SCROLL, control.id, top, 0],
+                                                );
                                             }
                                         }
                                     }
@@ -1112,29 +1365,56 @@ impl UiService {
                 if let Some(slot) = find_control(&window, control_id) {
                     let control = window.controls[slot];
                     if control.kind == control_kind::LIST {
-                        if let Some(list) = self
+                        let list_pos = self
                             .lists
-                            .iter_mut()
-                            .find(|list| list.window == handle && list.control == control_id)
-                        {
-                            let visible = list_visible_rows(control.h);
-                            let total = list.items.len();
-                            if total > visible {
-                                let inner_h = control.h.saturating_sub(2);
-                                let max_top = total - visible;
-                                let thumb_h = ((inner_h as usize * visible) / total)
-                                    .max(8)
-                                    .min(inner_h as usize) as u32;
-                                let track_h = inner_h.saturating_sub(thumb_h);
-                                if track_h > 0 {
-                                    let rel_y = client_y - (control.y + 1) - offset;
-                                    let clamped = rel_y.clamp(0, track_h as i32) as usize;
-                                    let top = ((clamped * max_top + track_h as usize / 2)
-                                        / track_h as usize)
-                                        .min(max_top);
+                            .iter()
+                            .position(|list| list.window == handle && list.control == control_id);
+                        if let Some(list_pos) = list_pos {
+                            let sb = list_scrollbar(&control, &self.lists[list_pos]);
+                            if let Some(sb) = sb {
+                                let track_range = sb.track_h.saturating_sub(sb.thumb_h);
+                                if track_range > 0 {
+                                    let rel_y = client_y - (control.y + sb.track_y) - offset;
+                                    let clamped = rel_y.clamp(0, track_range as i32) as u64;
+                                    let top = ((clamped * sb.max_top as u64
+                                        + track_range as u64 / 2)
+                                        / track_range as u64)
+                                        .min(sb.max_top as u64) as usize;
+                                    let list = &mut self.lists[list_pos];
                                     if list.top != top {
                                         list.top = top;
                                         self.dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if control.kind == control_kind::SCROLL_AREA {
+                        let state_pos = self.scrolls.iter().position(|state| {
+                            state.window == handle && state.control == control_id
+                        });
+                        if let Some(state_pos) = state_pos {
+                            let sb = scroll_area_scrollbar(&control, &self.scrolls[state_pos]);
+                            if let Some(sb) = sb {
+                                let track_range = sb.track_h.saturating_sub(sb.thumb_h);
+                                if track_range > 0 {
+                                    let rel_y = client_y - (control.y + sb.track_y) - offset;
+                                    let clamped = rel_y.clamp(0, track_range as i32) as u64;
+                                    let new_top = ((clamped * sb.max_top as u64
+                                        + track_range as u64 / 2)
+                                        / track_range as u64)
+                                        .min(sb.max_top as u64) as u32;
+                                    let changed = self.scrolls[state_pos].top != new_top;
+                                    if changed {
+                                        self.scrolls[state_pos].top = new_top;
+                                        self.dirty = true;
+                                    }
+                                    if changed {
+                                        push_event(
+                                            bus,
+                                            event_addr,
+                                            handle,
+                                            [WINDOW_EVENT_SCROLL, control_id, new_top, 0],
+                                        );
                                     }
                                 }
                             }
@@ -1259,7 +1539,13 @@ impl UiService {
         }
         for &index in &order[..count] {
             let window = &self.windows[index];
-            draw_window(&mut list, window, self.focused == window.handle, &self.lists);
+            draw_window(
+                &mut list,
+                window,
+                self.focused == window.handle,
+                &self.lists,
+                &self.scrolls,
+            );
         }
         self.draw_taskbar(&mut list, clock_minute);
 
@@ -1383,41 +1669,81 @@ fn list_visible_rows(h: u32) -> usize {
     (h.saturating_sub(2) / LIST_ROW_H).max(1) as usize
 }
 
-/// Scrollbar geometry of a list, relative to the control's top-left corner.
-struct ListScrollbar {
-    /// Top of the thumb, including the 1px control border.
-    thumb_y: i32,
-    thumb_h: u32,
-    /// Rows that fit in the list.
-    visible: usize,
-    /// Largest valid scroll position.
-    max_top: usize,
+/// Height in pixels of the inside of a scroll area control.
+fn scroll_view_h(h: u32) -> u32 {
+    h.saturating_sub(2)
 }
 
-fn list_scrollbar(control: &Control, list: &ListItems) -> Option<ListScrollbar> {
-    let visible = list_visible_rows(control.h);
-    let total = list.items.len();
-    if control.h <= 2 || total <= visible {
+/// Scrollbar geometry inside a control, relative to the control's top-left
+/// corner. Has an up button, a track with a thumb and a down button.
+struct ScrollGeom {
+    up_y: i32,
+    track_y: i32,
+    track_h: u32,
+    thumb_y: i32,
+    thumb_h: u32,
+    down_y: i32,
+    /// Rows for a list, or pixels for a scroll area, that fit in the view.
+    visible: u32,
+    /// Largest valid scroll position.
+    max_top: u32,
+}
+
+fn scroll_geom(h: u32, total: u32, visible: u32, top: u32) -> Option<ScrollGeom> {
+    if h <= 2 || visible == 0 || total <= visible {
         return None;
     }
-    let inner_h = control.h - 2;
+    let inner_h = h - 2;
+    if inner_h < 2 * SCROLLBAR_BTN_H + 4 {
+        return None;
+    }
+    let up_y = 1;
+    let track_y = 1 + SCROLLBAR_BTN_H as i32;
+    let track_h = inner_h - 2 * SCROLLBAR_BTN_H;
+    let down_y = 1 + inner_h as i32 - SCROLLBAR_BTN_H as i32;
     let max_top = total - visible;
-    let thumb_h = ((inner_h as usize * visible) / total)
-        .max(8)
-        .min(inner_h as usize) as u32;
-    let track_h = inner_h - thumb_h;
-    let top = list.top.min(max_top);
+    let min_thumb = SCROLLBAR_MIN_THUMB.min(track_h) as u64;
+    let thumb_h = ((track_h as u64 * visible as u64) / total as u64)
+        .max(min_thumb)
+        .min(track_h as u64) as u32;
+    let track_range = track_h - thumb_h;
+    let top = top.min(max_top);
     let thumb_y = if max_top > 0 {
-        1 + ((track_h as usize * top) / max_top) as i32
+        track_y + ((track_range as u64 * top as u64) / max_top as u64) as i32
     } else {
-        1
+        track_y
     };
-    Some(ListScrollbar {
+    Some(ScrollGeom {
+        up_y,
+        track_y,
+        track_h,
         thumb_y,
         thumb_h,
+        down_y,
         visible,
         max_top,
     })
+}
+
+fn list_scrollbar(control: &Control, list: &ListItems) -> Option<ScrollGeom> {
+    let visible = list_visible_rows(control.h) as u32;
+    let total = list.items.len() as u32;
+    scroll_geom(control.h, total, visible, list.top as u32)
+}
+
+fn scroll_area_scrollbar(control: &Control, state: &ScrollAreaState) -> Option<ScrollGeom> {
+    scroll_geom(
+        control.h,
+        state.content_h,
+        scroll_view_h(control.h),
+        state.top,
+    )
+}
+
+fn find_scroll(scrolls: &[ScrollAreaState], window: u32, control: u32) -> Option<&ScrollAreaState> {
+    scrolls
+        .iter()
+        .find(|state| state.window == window && state.control == control)
 }
 
 /// Move a list's scroll position so the selected item stays visible.
@@ -1629,7 +1955,13 @@ impl List {
     }
 }
 
-fn draw_window(list: &mut List, window: &Window, focused: bool, lists: &[ListItems]) {
+fn draw_window(
+    list: &mut List,
+    window: &Window,
+    focused: bool,
+    lists: &[ListItems],
+    scrolls: &[ScrollAreaState],
+) {
     if !window.open {
         return;
     }
@@ -1668,7 +2000,7 @@ fn draw_window(list: &mut List, window: &Window, focused: bool, lists: &[ListIte
     );
     for control in &window.controls {
         if control.used {
-            draw_control(list, window, control, focused, lists);
+            draw_control(list, window, control, focused, lists, scrolls);
         }
     }
 }
@@ -1679,6 +2011,7 @@ fn draw_control(
     control: &Control,
     window_focused: bool,
     lists: &[ListItems],
+    scrolls: &[ScrollAreaState],
 ) {
     let x = window.x + BORDER as i32 + control.x;
     let y = window.y + TITLE_BAR_H as i32 + control.y;
@@ -1796,14 +2129,7 @@ fn draw_control(
                     }
                     if let Some(sb) = list_scrollbar(control, entry) {
                         let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
-                        list.fill(sb_x, y + 1, SCROLLBAR_W, control.h - 2, draw::gray(13));
-                        list.fill(
-                            sb_x + 1,
-                            y + sb.thumb_y,
-                            SCROLLBAR_W - 2,
-                            sb.thumb_h,
-                            draw::gray(if focused { 4 } else { 8 }),
-                        );
+                        draw_scrollbar(list, sb_x, y, &sb, focused);
                     }
                 }
                 _ => {
@@ -1822,7 +2148,88 @@ fn draw_control(
                 list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
             }
         }
+        control_kind::SCROLL_AREA => {
+            let focused = window_focused && window.focus_control == control.id;
+            let border = draw::gray(if focused { 0 } else { 8 });
+            list.fill(x, y, control.w, control.h, border);
+            if control.w > 2 && control.h > 2 {
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+            }
+            let state = find_scroll(scrolls, window.handle, control.id);
+            let sb = state.and_then(|state| scroll_area_scrollbar(control, state));
+            let inner_w = control.w.saturating_sub(2);
+            let view_w = inner_w.saturating_sub(if sb.is_some() {
+                SCROLLBAR_W + 2
+            } else {
+                0
+            });
+            let content_h = state.map(|state| state.content_h).unwrap_or(0);
+            if content_h == 0 {
+                let max_chars = (view_w.saturating_sub(4) / 8) as usize;
+                let placeholder = &control.text[..control.text_len.min(max_chars)];
+                if !placeholder.is_empty() {
+                    list.text(x + 2, y + 1, draw::gray(9), placeholder);
+                }
+            } else if view_w > 0 && control.h > 2 {
+                let visible = scroll_view_h(control.h);
+                let view_h = visible.min(content_h);
+                if view_h > 0 {
+                    // The app draws the visible part of its content on its own
+                    // surface inside the control rectangle. The host copies
+                    // only the viewport, so content outside it is clipped.
+                    list.copy(
+                        x + 1,
+                        y + 1,
+                        view_w,
+                        view_h,
+                        window.handle,
+                        control.x + 1,
+                        control.y + 1,
+                    );
+                }
+            }
+            if let Some(sb) = sb {
+                let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
+                draw_scrollbar(list, sb_x, y, &sb, focused);
+            }
+            if focused && control.w > 2 && control.h > 2 {
+                let frame_w = control.w - 2;
+                let frame_h = control.h - 2;
+                list.fill(x + 1, y + 1, frame_w, 1, draw::gray(0));
+                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, draw::gray(0));
+                list.fill(x + 1, y + 1, 1, frame_h, draw::gray(0));
+                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
+            }
+        }
         _ => {}
+    }
+}
+
+/// Draw one scrollbar with an up button, a track with a thumb and a down
+/// button. `x` is the left edge of the bar and `y` the top of the control.
+fn draw_scrollbar(list: &mut List, x: i32, y: i32, sb: &ScrollGeom, focused: bool) {
+    list.fill(x, y + sb.up_y, SCROLLBAR_W, SCROLLBAR_BTN_H, draw::gray(12));
+    list.fill(x, y + sb.track_y, SCROLLBAR_W, sb.track_h, draw::gray(13));
+    list.fill(x, y + sb.down_y, SCROLLBAR_W, SCROLLBAR_BTN_H, draw::gray(12));
+    list.fill(x, y + sb.track_y - 1, SCROLLBAR_W, 1, draw::gray(8));
+    list.fill(x, y + sb.down_y, SCROLLBAR_W, 1, draw::gray(8));
+    draw_arrow(list, x, y + sb.up_y, true);
+    draw_arrow(list, x, y + sb.down_y, false);
+    list.fill(
+        x + 1,
+        y + sb.thumb_y,
+        SCROLLBAR_W - 2,
+        sb.thumb_h,
+        draw::gray(if focused { 4 } else { 8 }),
+    );
+}
+
+/// Draw a small triangle arrow centered in one scrollbar button.
+fn draw_arrow(list: &mut List, x: i32, y: i32, up: bool) {
+    for row in 0..4u32 {
+        let width = if up { 1 + 2 * row } else { 7 - 2 * row };
+        let left = x + (SCROLLBAR_W as i32 - width as i32) / 2;
+        list.fill(left, y + 4 + row as i32, width, 1, draw::gray(0));
     }
 }
 
@@ -1984,6 +2391,32 @@ mod tests {
                 ((word >> ((index % 4) * 8)) & 0xff) as u8
             })
             .collect()
+    }
+
+    /// Return the newest event slot of `kind`: handle, type, word 1, word 2,
+    /// word 3, or zeros when none is queued.
+    fn last_event_of(machine: &sver_vm::Machine, event_addr: u32, kind: u32) -> [u32; 5] {
+        let write = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        let read = machine
+            .bus
+            .read_ram32(event_addr + (RING_READ as u32) * 4)
+            .unwrap();
+        let count = write.wrapping_sub(read).min(EVENT_SLOTS as u32);
+        for step in 0..count {
+            let slot = (write - 1 - step) % EVENT_SLOTS as u32;
+            let addr = event_addr + event_slot_offset(slot);
+            if machine.bus.read_ram32(addr + 4).unwrap() == kind {
+                let mut words = [0u32; 5];
+                for (index, word) in words.iter_mut().enumerate() {
+                    *word = machine.bus.read_ram32(addr + index as u32 * 4).unwrap();
+                }
+                return words;
+            }
+        }
+        [0; 5]
     }
 
     /// Return the newest event slot: handle, type, word 1, word 2, word 3.
@@ -2215,31 +2648,246 @@ mod tests {
         assert_eq!(ui.lists[0].items.len(), 6);
         assert!(list_scrollbar(&ui.windows[0].controls[0], &ui.lists[0]).is_some());
 
-        // List at frame (49, 64); the scrollbar thumb at top 0 covers
-        // control rows 1..47 and columns 112..117.
+        // List at frame (49, 64), 120 x 72. The 12px scrollbar has an up
+        // button at control rows 1..12, a track at 13..58 and a down button at
+        // 59..70. The thumb at top 0 covers track rows 13..42.
         let list_y = 64;
-        let sb_x = 49 + 114;
+        let sb_x = 49 + 120 - 1 - 12 + 6;
+        let click = |machine: &mut Machine, ui: &mut UiService, y: u32| {
+            machine.bus.push_mouse_sample(sb_x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(sb_x, y, 0);
+            machine.bus.set_mouse(sb_x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        // Down button moves one item, up button moves back.
+        click(&mut machine, &mut ui, list_y + 65);
+        assert_eq!(ui.lists[0].top, 1);
+        click(&mut machine, &mut ui, list_y + 65);
+        assert_eq!(ui.lists[0].top, 2);
+        click(&mut machine, &mut ui, list_y + 65);
+        assert_eq!(ui.lists[0].top, 2);
+        click(&mut machine, &mut ui, list_y + 6);
+        assert_eq!(ui.lists[0].top, 1);
+        click(&mut machine, &mut ui, list_y + 6);
+        assert_eq!(ui.lists[0].top, 0);
         // Click the track below the thumb: page down to the last page.
-        machine.bus.push_mouse_sample(sb_x, (list_y + 60) as u32, mouse_button::LEFT);
-        machine.bus.push_mouse_sample(sb_x, (list_y + 60) as u32, 0);
-        machine.bus.set_mouse(sb_x, (list_y + 60) as u32, 0);
-        let _ = ui.service(&mut machine.bus, 0);
+        click(&mut machine, &mut ui, list_y + 55);
         assert_eq!(ui.lists[0].top, 2);
         assert_eq!(ui.lists[0].selected, 0);
         // Click the track above the thumb: page back to the top.
-        machine.bus.push_mouse_sample(sb_x, (list_y + 5) as u32, mouse_button::LEFT);
-        machine.bus.push_mouse_sample(sb_x, (list_y + 5) as u32, 0);
-        machine.bus.set_mouse(sb_x, (list_y + 5) as u32, 0);
-        let _ = ui.service(&mut machine.bus, 0);
+        click(&mut machine, &mut ui, list_y + 20);
         assert_eq!(ui.lists[0].top, 0);
         // Drag the thumb to the bottom of the track.
-        machine.bus.push_mouse_sample(sb_x, (list_y + 20) as u32, mouse_button::LEFT);
-        machine.bus.push_mouse_sample(sb_x, (list_y + 65) as u32, mouse_button::LEFT);
-        machine.bus.push_mouse_sample(sb_x, (list_y + 65) as u32, 0);
-        machine.bus.set_mouse(sb_x, (list_y + 65) as u32, 0);
+        machine
+            .bus
+            .push_mouse_sample(sb_x, list_y + 20, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(sb_x, list_y + 55, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, list_y + 55, 0);
+        machine.bus.set_mouse(sb_x, list_y + 55, 0);
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(ui.lists[0].top, 2);
         assert_eq!(ui.scroll_drag, 0);
+    }
+
+    #[test]
+    fn service_scroll_area_syscalls_input_and_events() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (120u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        // Scroll area 5 at client (8, 8), 120 x 72, placeholder "Area".
+        write_stage_text(&mut machine, stage_addr, b"Area");
+        let mut set_area = [0u32; REQUEST_WORDS];
+        set_area[0] = request::CONTROL_SET;
+        set_area[1] = 1;
+        set_area[2] = handle;
+        set_area[3] = (4 << 16) | control_kind::SCROLL_AREA;
+        set_area[4] = 5;
+        set_area[5] = (8 << 16) | 8;
+        set_area[6] = (72 << 16) | 120;
+        set_area[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_area);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+
+        let mut set_scroll = [0u32; REQUEST_WORDS];
+        set_scroll[0] = request::CONTROL_SCROLL_SET;
+        set_scroll[1] = 1;
+        set_scroll[2] = handle;
+        set_scroll[3] = 5;
+        set_scroll[4] = 100;
+        let mut get_scroll = [0u32; REQUEST_WORDS];
+        get_scroll[0] = request::CONTROL_SCROLL_GET;
+        get_scroll[1] = 1;
+        get_scroll[2] = handle;
+        get_scroll[3] = 5;
+        let mut req = 2u32;
+        write_request(&mut machine, request_addr, req, &set_scroll);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        let read_top = |machine: &mut Machine, ui: &mut UiService, req: u32| -> u32 {
+            write_request(machine, request_addr, req, &get_scroll);
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        assert_eq!(read_top(&mut machine, &mut ui, req), 0);
+        req += 1;
+        assert!(scroll_area_scrollbar(&ui.windows[0].controls[0], &ui.scrolls[0]).is_some());
+
+        // Control at frame (49, 64), 120 x 72. The scrollbar center is at
+        // x 162; the down button is at y 123..134 and the up button at 65..76.
+        let sb_x = 162;
+        let top_y = 64;
+        let click = |machine: &mut Machine, ui: &mut UiService, y: u32| {
+            machine.bus.push_mouse_sample(sb_x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(sb_x, y, 0);
+            machine.bus.set_mouse(sb_x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        click(&mut machine, &mut ui, top_y + 65);
+        assert_eq!(read_top(&mut machine, &mut ui, req), 16);
+        req += 1;
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL);
+        assert_eq!(event[1], WINDOW_EVENT_SCROLL);
+        assert_eq!(event[2], 5);
+        assert_eq!(event[3], 16);
+        click(&mut machine, &mut ui, top_y + 6);
+        assert_eq!(read_top(&mut machine, &mut ui, req), 0);
+        req += 1;
+        assert_eq!(last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3], 0);
+
+        // Keys scroll the focused area: Down 16, PageDown clamps to 30, Home
+        // returns to 0.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(ui.scrolls[0].top, 16);
+        assert_eq!(last_event(&machine, event_addr)[1], WINDOW_EVENT_SCROLL);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::PAGE_DOWN, 0));
+        assert_eq!(ui.scrolls[0].top, 30);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::HOME, 0));
+        assert_eq!(ui.scrolls[0].top, 0);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        assert_eq!(ui.scrolls[0].top, 0);
+
+        // Track click below the thumb pages down to the end; drag back to 0.
+        click(&mut machine, &mut ui, top_y + 55);
+        assert_eq!(ui.scrolls[0].top, 30);
+        assert_eq!(last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3], 30);
+        machine
+            .bus
+            .push_mouse_sample(sb_x, top_y + 40, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(sb_x, top_y + 15, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, top_y + 15, 0);
+        machine.bus.set_mouse(sb_x, top_y + 15, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.scrolls[0].top, 0);
+        assert_eq!(ui.scroll_drag, 0);
+
+        // Down button, then update the same control: scroll state is kept.
+        click(&mut machine, &mut ui, top_y + 65);
+        assert_eq!(ui.scrolls[0].top, 16);
+        set_area[5] = (16 << 16) | 8;
+        write_request(&mut machine, request_addr, req, &set_area);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_top(&mut machine, &mut ui, req), 16);
+        req += 1;
+        assert_eq!(ui.scrolls.len(), 1);
+        assert_eq!(ui.scrolls[0].content_h, 100);
+
+        // control_set_text is not valid for a scroll area.
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 5;
+        set_text[4] = 2;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, req, &set_text);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            0
+        );
+
+        // A smaller content height clamps the scroll position to 0.
+        set_scroll[4] = 50;
+        write_request(&mut machine, request_addr, req, &set_scroll);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_top(&mut machine, &mut ui, req), 0);
+        req += 1;
+
+        // Removing the control clears its scroll state; a read then fails.
+        let mut remove = [0u32; REQUEST_WORDS];
+        remove[0] = request::CONTROL_REMOVE;
+        remove[1] = 1;
+        remove[2] = handle;
+        remove[3] = 5;
+        write_request(&mut machine, request_addr, req, &remove);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(read_top(&mut machine, &mut ui, req), ERR_BAD_COMMAND);
+        req += 1;
+        assert!(ui.scrolls.is_empty());
+
+        // Closing the window clears scroll state too.
+        write_request(&mut machine, request_addr, req, &set_area);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        write_request(&mut machine, request_addr, req, &set_scroll);
+        req += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.scrolls.len(), 1);
+        let mut close = [0u32; REQUEST_WORDS];
+        close[0] = request::WINDOW_CLOSE;
+        close[2] = handle;
+        write_request(&mut machine, request_addr, req, &close);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.scrolls.is_empty());
     }
 
     #[test]
