@@ -171,6 +171,11 @@ impl Cpu {
         self.regs[index & 31]
     }
 
+    /// The current `satp` value (paging mode and root page table).
+    pub fn satp(&self) -> u32 {
+        self.csrs.satp
+    }
+
     fn set_reg(&mut self, index: usize, value: u32) {
         if index != 0 {
             self.regs[index] = value;

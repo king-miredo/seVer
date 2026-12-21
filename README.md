@@ -6,11 +6,12 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 
 - `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants, syscall numbers and errors, and small helpers for the console, halt, framebuffer and syscalls.
 - `rt/` - `sver-rt` crate: the `no_std` program runtime. Sets up the stack, clears `.bss`, calls `sver_main`, and handles panics.
+- `sdk/` - `sver-sdk` crate: the app SDK. Provides startup, panic handling, window and event wrappers, draw list helpers and the raw `sver-abi` re-export. `sdk/template/` holds the `sver app new` source template.
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
-- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window and feeds keyboard/mouse input.
+- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window, feeds keyboard/mouse input, and has the app CLI (`src/app.rs`), debug monitor (`src/debug.rs`), image backend/tools (`src/image.rs`) and folder backend (`src/folder.rs`).
 - `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to four user-mode processes with their own page tables, switches them on the timer interrupt, handles draw, window, file and app syscalls, and composites floating windows with a small window server. It builds to a flat binary at `0x8000_0000`.
-- `apps/` - built-in apps for the kernel. `apps/ui.rs` is the shared app startup, panic handler and draw list helper; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app builds from its own folder.
+- `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
@@ -161,6 +162,8 @@ coordinates and input stay unchanged.
 
 ```sh
 sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>
+sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>
+sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
 
@@ -176,6 +179,57 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 - `--image` sets a host file used as the guest disk image. If the file does
   not exist, the runner creates an empty image. Use either `--folder` or
   `--image`, not both. Without a volume, file syscalls return `ERR_IO`.
+
+## App projects and SDK
+
+`sver-sdk` is the Rust `no_std` app SDK. It provides startup and panic
+handling, `Window` and `Event` wrappers, and the `DrawList` helper. The SDK
+re-exports `sver-abi` as `sver_sdk::abi` for file syscalls, input and drawing
+constants. Standard system controls and dialogs will be added to the SDK
+later.
+
+Create and build a new app:
+
+```sh
+sver app new hello
+sver app build hello
+mkdir -p /tmp/hello-volume
+sver app install --folder /tmp/hello-volume hello
+sver --folder /tmp/hello-volume kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+A new app folder has `manifest`, `Cargo.toml`, `.cargo/config.toml`, `app.ld`
+and `src/main.rs`. The folder name is the app id. `sver app new` uses the SDK
+path compiled into `sver`; use `--sdk <path>` to choose another SDK path.
+
+`sver app build [dir]` builds the app and writes `dist/apps/<id>/manifest` plus
+the entry ELF. `dist/` is a valid folder volume by itself. `sver app install`
+copies a built app into a folder volume or image under `apps/<id>/`:
+
+```sh
+sver app install --folder /tmp/volume [app-dir]
+sver app install --image /tmp/disk.img [app-dir]
+```
+
+## Debugger
+
+`sver debug` starts the machine paused and reads text commands from stdin.
+It uses the same options as a normal run.
+
+```sh
+sver debug --folder /tmp/volume kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+Commands:
+
+- `b [addr]` lists breakpoints or sets one at a virtual instruction address.
+- `bd addr` deletes a breakpoint.
+- `c` continues; continuing from a breakpoint steps past it first.
+- `s` steps one instruction.
+- `r` shows registers, PC, privilege and `satp`.
+- `x addr [words]` dumps physical RAM words (default 16, max 256).
+- `trace syscalls on|off` prints user syscalls, arguments and return values.
+- `help` lists commands and `q` quits.
 
 ## Writing a program
 
@@ -283,26 +337,29 @@ cd programs/demo && cargo build --release && cd ../..
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move
 the box. Move and click the mouse to see the crosshair and button state.
 
-Build the kernel and the two apps:
+Build the kernel and install the two apps with the app CLI:
 
 ```sh
 cd kernel && cargo build --release && cd ..
-(cd apps/editor && cargo build --release)
-(cd apps/files && cargo build --release)
+./target/release/sver app build apps/editor
+./target/release/sver app build apps/files
+mkdir -p /tmp/sver-share
+./target/release/sver app install --folder /tmp/sver-share apps/editor
+./target/release/sver app install --folder /tmp/sver-share apps/files
+./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-Each app is a folder under `<volume>/apps/<id>/` with a `manifest` and an ELF32
-entry file. The manifest has `name=...` (up to 31 bytes) and `entry=...` (the
-binary file name); it is at most 512 bytes. `#` comments and blank lines are
-allowed; unknown keys are rejected. Make a test volume:
+Each installed app is a folder under `<volume>/apps/<id>/` with a `manifest`
+and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes) and
+`entry=...` (the binary file name); it is at most 512 bytes. `#` comments and
+blank lines are allowed; unknown keys are rejected. The source manifest lives
+in the app source folder and is copied on build and install.
+
+Build an app from its folder with cargo alone if needed:
 
 ```sh
-mkdir -p /tmp/sver-share/apps/editor /tmp/sver-share/apps/files
-cp apps/editor/target/riscv32i-unknown-none-elf/release/editor /tmp/sver-share/apps/editor/editor.elf
-printf 'name=Editor\nentry=editor.elf\n' > /tmp/sver-share/apps/editor/manifest
-cp apps/files/target/riscv32i-unknown-none-elf/release/files /tmp/sver-share/apps/files/files.elf
-printf 'name=Files\nentry=files.elf\n' > /tmp/sver-share/apps/files/manifest
-./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
+(cd apps/editor && cargo build --release)
+(cd apps/files && cargo build --release)
 ```
 
 The kernel starts one process per app folder in `/apps` and shows the Editor

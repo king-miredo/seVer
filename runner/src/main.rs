@@ -1,6 +1,7 @@
 mod app;
 mod cli;
 mod clock;
+mod debug;
 mod folder;
 mod image;
 mod input;
@@ -295,6 +296,25 @@ fn logical_size(width: u32, height: u32, display_scale: f32, pixel_scale: u32) -
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("debug") {
+        return match cli::parse(args[1..].to_vec()) {
+            Ok(Command::Help) => {
+                println!("{USAGE}");
+                ExitCode::SUCCESS
+            }
+            Ok(Command::Run(config)) => match debug::run(config) {
+                Ok(code) => ExitCode::from(code),
+                Err(message) => {
+                    eprintln!("sver debug: {message}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(error) => {
+                eprintln!("sver debug: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("app") {
         return match app::run_tool(&args[1..]) {
             Ok(message) => {
@@ -338,7 +358,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(config: Config) -> Result<u8, String> {
+fn prepare_machine(config: &Config) -> Result<Machine, String> {
     let image = fs::read(&config.path).map_err(|e| format!("cannot read {}: {e}", config.path))?;
 
     let mut machine = Machine::with_display(
@@ -359,6 +379,11 @@ fn run(config: Config) -> Result<u8, String> {
         (None, None) => {}
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
+    Ok(machine)
+}
+
+fn run(config: Config) -> Result<u8, String> {
+    let mut machine = prepare_machine(&config)?;
 
     let mut window: Option<HostWindow> = None;
     let mut pixels: Vec<u32> = Vec::new();
@@ -396,6 +421,9 @@ fn run(config: Config) -> Result<u8, String> {
                     }
                     win.feed(&mut machine);
                 }
+            }
+            RunResult::Breakpoint { .. } => {
+                unreachable!("normal run does not use breakpoints")
             }
         }
     }

@@ -3,7 +3,7 @@ use std::fmt;
 use sver_abi::RAM_BASE;
 
 use crate::bus::{Bus, Console, DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH};
-use crate::cpu::{Cpu, Trap, cause};
+use crate::cpu::{Cpu, Privilege, Trap, cause};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadError {
@@ -31,6 +31,22 @@ pub enum RunResult {
     Presented { steps: u64 },
     /// The step budget for this call ran out.
     StepLimit { steps: u64 },
+    /// A debug breakpoint matched the virtual PC before this instruction.
+    Breakpoint { pc: u32, steps: u64 },
+}
+
+/// A debug trace event from guest execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugEvent {
+    /// A user-mode `ecall` entered supervisor mode.
+    Syscall {
+        satp: u32,
+        pc: u32,
+        number: u32,
+        args: [u32; 4],
+    },
+    /// An `sret` returned from supervisor mode to user mode.
+    SyscallReturn { satp: u32, result: u32 },
 }
 
 /// A CPU plus its bus. The CPU resets in supervisor mode at `RAM_BASE`.
@@ -79,6 +95,93 @@ impl Machine {
             .load(RAM_BASE, image)
             .expect("image fits in RAM after the size check");
         Ok(())
+    }
+
+    /// Run with debugger support: stop before a virtual PC in `breakpoints`,
+    /// and optionally report user syscalls and their return values.
+    ///
+    /// Breakpoint checks happen before an instruction executes. A breakpoint
+    /// at the current PC returns immediately; step past it with a one-step
+    /// call and no breakpoints.
+    pub fn run_debug<F>(
+        &mut self,
+        max_steps: u64,
+        breakpoints: &[u32],
+        trace_syscalls: bool,
+        on_event: &mut F,
+    ) -> Result<RunResult, Trap>
+    where
+        F: FnMut(DebugEvent),
+    {
+        let mut steps = 0;
+        loop {
+            if let Some(code) = self.bus.halted() {
+                return Ok(RunResult::Halted { code, steps });
+            }
+            if steps >= max_steps {
+                return Ok(RunResult::StepLimit { steps });
+            }
+            if breakpoints.contains(&self.cpu.pc) {
+                return Ok(RunResult::Breakpoint {
+                    pc: self.cpu.pc,
+                    steps,
+                });
+            }
+            if let Some(code) = self.cpu.pending_interrupt(&self.bus) {
+                let trap = Trap {
+                    scause: cause::INTERRUPT_BIT | code,
+                    pc: self.cpu.pc,
+                    tval: 0,
+                };
+                if !self.cpu.enter_trap(trap, true) {
+                    return Err(trap);
+                }
+                continue;
+            }
+            let was_supervisor = self.cpu.privilege == Privilege::Supervisor;
+            match self.cpu.step(&mut self.bus) {
+                Ok(()) => {
+                    steps += 1;
+                    self.bus.tick();
+                    if trace_syscalls
+                        && was_supervisor
+                        && self.cpu.privilege == Privilege::User
+                    {
+                        on_event(DebugEvent::SyscallReturn {
+                            satp: self.cpu.satp(),
+                            result: self.cpu.reg(10),
+                        });
+                    }
+                    if self.bus.take_frame() {
+                        return Ok(RunResult::Presented { steps });
+                    }
+                }
+                Err(exception) => {
+                    steps += 1;
+                    if trace_syscalls && exception.cause == cause::ECALL_FROM_U {
+                        on_event(DebugEvent::Syscall {
+                            satp: self.cpu.satp(),
+                            pc: self.cpu.pc,
+                            number: self.cpu.reg(17),
+                            args: [
+                                self.cpu.reg(10),
+                                self.cpu.reg(11),
+                                self.cpu.reg(12),
+                                self.cpu.reg(13),
+                            ],
+                        });
+                    }
+                    let trap = Trap {
+                        scause: exception.cause,
+                        pc: self.cpu.pc,
+                        tval: exception.tval,
+                    };
+                    if !self.cpu.enter_trap(trap, false) {
+                        return Err(trap);
+                    }
+                }
+            }
+        }
     }
 
     /// Run until a present, a halt, an unhandled trap, or `max_steps`

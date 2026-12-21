@@ -19,7 +19,7 @@ pub use bus::{
 pub use files::{DirEntry, FileError, FileKind, FileStat, HostFiles};
 pub use sver_abi::{app, draw, file, input, syscall};
 pub use cpu::{Cpu, Privilege, Trap, cause};
-pub use machine::{LoadError, Machine, RunResult};
+pub use machine::{DebugEvent, LoadError, Machine, RunResult};
 pub use sver_abi::{
     CONSOLE_ADDR, DEFAULT_RAM_SIZE, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE,
     DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,

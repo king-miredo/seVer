@@ -4,7 +4,7 @@ use std::rc::Rc;
 use sver_vm::{
     BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
-    HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RunResult, TIMER_MTIMECMP_HI,
+    DebugEvent, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RunResult, TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
     WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
 };
@@ -825,6 +825,94 @@ fn paging_runs_user_code_and_ecall_returns_to_kernel() {
     assert_eq!(values[2], 0);
     // The trap came from user mode, so SPP is 0.
     assert_eq!(values[3] & (1 << 8), 0);
+}
+
+#[test]
+fn debug_run_stops_before_a_breakpoint() {
+    let program = [
+        i_type(1, 0, 0, 1, ADDI),
+        i_type(2, 0, 0, 2, ADDI),
+        u_type(0x1000_0000, 3, LUI),
+        s_type(4, 0, 3, 2, STORE),
+    ];
+    let mut machine = Machine::new(64 * 1024);
+    machine.load_flat(&image(&program)).unwrap();
+    let mut events = Vec::new();
+    let result = machine
+        .run_debug(100, &[RAM_BASE + 8], false, &mut |event| events.push(event))
+        .unwrap();
+    assert_eq!(
+        result,
+        RunResult::Breakpoint {
+            pc: RAM_BASE + 8,
+            steps: 2
+        }
+    );
+    assert_eq!(machine.cpu.reg(1), 1);
+    assert_eq!(machine.cpu.reg(2), 2);
+    assert!(events.is_empty());
+    let result = machine
+        .run_debug(100, &[], false, &mut |event| events.push(event))
+        .unwrap();
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 2 });
+}
+
+#[test]
+fn debug_run_traces_user_syscall_and_return_value() {
+    const TRACE_HANDLER_IDX: u32 = 12;
+    let kernel = [
+        u_type(0x8000_0000, 1, LUI),                          // 0
+        i_type(TRACE_HANDLER_IDX as i32 * 4, 1, 0, 1, ADDI), // 1
+        csrrw(0, CSR_STVEC, 1),                              // 2
+        u_type(0x8008_0000, 3, LUI),                         // 3
+        i_type(4, 3, 0, 3, ADDI),                            // 4: satp
+        csrrw(0, CSR_SATP, 3),                               // 5
+        u_type(USER_CODE_VA, 4, LUI),                        // 6
+        csrrw(0, CSR_SEPC, 4),                               // 7
+        csrrw(0, CSR_SSTATUS, 0),                            // 8
+        SRET,                                                // 9: enter user mode
+        NOP,                                                 // 10
+        NOP,                                                 // 11
+        i_type(99, 0, 0, 10, ADDI),                          // 12: handler result
+        csrrs(5, CSR_SEPC, 0),                               // 13
+        i_type(4, 5, 0, 5, ADDI),                            // 14: sepc += 4
+        csrrw(0, CSR_SEPC, 5),                               // 15
+        SRET,                                                // 16: return to user
+    ];
+    let user_code = [
+        i_type(2, 0, 0, 17, ADDI), // a7 = 2
+        i_type(42, 0, 0, 10, ADDI), // a0 = 42
+        i_type(7, 0, 0, 11, ADDI), // a1 = 7
+        ECALL,                     // syscall
+        j_type(0, 0, JAL),         // spin
+    ];
+    let mut machine = new_paged_machine();
+    map_user_region(&mut machine, USER_CODE_FLAGS, USER_DATA_FLAGS);
+    write_words(&mut machine, USER_CODE_PA, &user_code);
+    machine.load_flat(&image(&kernel)).unwrap();
+    let satp = (1 << 31) | (ROOT_PA >> 12);
+    let mut events = Vec::new();
+    let result = machine
+        .run_debug(1000, &[], true, &mut |event| events.push(event))
+        .unwrap();
+    assert_eq!(result, RunResult::StepLimit { steps: 1000 });
+    let syscall_index = events
+        .iter()
+        .position(|event| matches!(event, DebugEvent::Syscall { .. }))
+        .expect("user syscall event");
+    assert_eq!(
+        events[syscall_index],
+        DebugEvent::Syscall {
+            satp,
+            pc: USER_CODE_VA + 12,
+            number: 2,
+            args: [42, 7, 0, 0]
+        }
+    );
+    assert_eq!(
+        events[syscall_index + 1],
+        DebugEvent::SyscallReturn { satp, result: 99 }
+    );
 }
 
 #[test]

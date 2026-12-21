@@ -6,12 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (88 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (97 passed, 2 ignored doctest examples). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs up to four user-mode processes with per-process Sv32 page tables and 128 KiB user areas, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls, `app_launch`, `app_arg`) and a window server. Boot reads `<volume>/apps/<id>/manifest` and ELF32 RISC-V binaries and starts one process per app folder. Two floating windows with title bars, a task bar with an open-window button per window and a local clock, drag, focus and close work under Xvfb. The task bar spans the bottom edge and windows stay above it. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. `apps/editor` and `apps/files` are Rust `no_std` apps: Editor opens, edits and saves text; Files lists folders, creates and deletes files and starts Editor on a file. Both apps work under Xvfb with `--folder` and `--image`. No sound or Lua yet.
+- Kernel runs up to four user-mode processes with per-process Sv32 page tables and 128 KiB user areas, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls, `app_launch`, `app_arg`) and a window server. Boot reads `<volume>/apps/<id>/manifest` and ELF32 RISC-V binaries and starts one process per app folder. Two floating windows with title bars, a task bar with an open-window button per window and a local clock, drag, focus and close work under Xvfb. The task bar spans the bottom edge and windows stay above it. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. The `sver-sdk` crate provides app startup, windows, events and draw lists. `sver app new/build/install` creates, builds and installs app projects. `sver debug` provides breakpoints, stepping, registers, physical RAM dump and user syscall trace. `apps/editor` and `apps/files` are Rust `no_std` apps built with the SDK: Editor opens, edits and saves text; Files lists folders, creates and deletes files and starts Editor on a file. Both apps work under Xvfb with `--folder` and `--image`. No sound or Lua yet.
 
 ## Milestones
 
@@ -54,7 +54,8 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 5. Rust SDK, CLI, boot to desktop - in progress
 
-- [ ] Rust SDK and `sver` CLI (build, pack image, run with debugger).
+- [x] Rust SDK and `sver` CLI: app new/build/install, debug monitor with breakpoints, registers, memory and syscall trace.
+- [ ] Host UI service: move windows and task bar to the runner, add the service channel, system-owned controls, dialogs and agent control access.
 - [ ] Boot to shell and editor from an image.
 - [x] Task bar with open-window buttons and a local clock; windows stay above it.
 
@@ -88,4 +89,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Start milestone 5: build the Rust SDK and `sver` CLI, then add the shell/terminal and settings.
+Build the host UI service and the system-owned control unit: move windows and the task bar to the runner, add the guest↔host service channel, first controls, dialogs and the agent control list/actions. Then add the shell/terminal and settings.
