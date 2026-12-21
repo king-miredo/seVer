@@ -10,7 +10,8 @@ use sver_vm::draw::{
     self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op,
 };
 use sver_vm::syscall::{
-    ERR_BAD_COMMAND, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS,
+    ERR_BAD_COMMAND, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE,
+    WINDOW_EVENT_PRESS,
 };
 use sver_vm::ui::{
     CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, REQUEST_HEADER_WORDS,
@@ -42,8 +43,14 @@ struct Control {
     y: i32,
     w: u32,
     h: u32,
+    /// Label for a label or button; placeholder text for a text field.
     text: [u8; CONTROL_TEXT_MAX],
     text_len: usize,
+    /// Text field value. Labels and buttons do not use it.
+    value: [u8; CONTROL_TEXT_MAX],
+    value_len: usize,
+    /// Byte index of the caret in a text field value.
+    caret: usize,
 }
 
 impl Control {
@@ -58,6 +65,9 @@ impl Control {
             h: 0,
             text: [0; CONTROL_TEXT_MAX],
             text_len: 0,
+            value: [0; CONTROL_TEXT_MAX],
+            value_len: 0,
+            caret: 0,
         }
     }
 }
@@ -276,19 +286,27 @@ impl UiService {
                 let mut value = 0u32;
                 if let Some(index) = self.find_window(handle) {
                     let window = &mut self.windows[index];
-                    let valid_kind = kind == control_kind::LABEL || kind == control_kind::BUTTON;
+                    let valid_kind = kind == control_kind::LABEL
+                        || kind == control_kind::BUTTON
+                        || kind == control_kind::TEXT_FIELD;
                     let fits = w > 0
                         && h > 0
                         && x as u32 + w <= window.client_w
                         && y as u32 + h <= window.client_h;
                     if valid_kind && id != 0 && id <= CONTROL_ID_MAX && fits {
-                        let slot = find_control(window, id).or_else(|| free_control(window));
+                        let existing = find_control(window, id);
+                        let slot = existing.or_else(|| free_control(window));
                         if let Some(slot) = slot {
                             let mut text = [0u8; CONTROL_TEXT_MAX];
                             if text_len > 0 {
                                 ram_read_bytes(bus, stage_pa, &mut text[..text_len]);
                             }
                             let control = &mut window.controls[slot];
+                            // Updating an existing control keeps its value. A new
+                            // control, or a kind change, starts with an empty value.
+                            let keep_value = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::TEXT_FIELD;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -298,7 +316,14 @@ impl UiService {
                             control.h = h;
                             control.text = text;
                             control.text_len = text_len;
-                            if window.focus_control == id && kind != control_kind::BUTTON {
+                            if !keep_value {
+                                control.value = [0; CONTROL_TEXT_MAX];
+                                control.value_len = 0;
+                                control.caret = 0;
+                            }
+                            let focusable = kind == control_kind::BUTTON
+                                || kind == control_kind::TEXT_FIELD;
+                            if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
                             self.dirty = true;
@@ -339,11 +364,16 @@ impl UiService {
                     let window = &self.windows[index];
                     if let Some(slot) = find_control(window, id) {
                         let control = &window.controls[slot];
-                        let count = control.text_len.min(cap);
+                        let (text, text_len) = if control.kind == control_kind::TEXT_FIELD {
+                            (&control.value[..control.value_len], control.value_len)
+                        } else {
+                            (&control.text[..control.text_len], control.text_len)
+                        };
+                        let count = text_len.min(cap);
                         if count > 0 {
-                            ram_write_bytes(bus, stage_pa, &control.text[..count]);
+                            ram_write_bytes(bus, stage_pa, &text[..count]);
                         }
-                        value = control.text_len as u32;
+                        value = text_len as u32;
                     }
                 }
                 Reply {
@@ -364,8 +394,14 @@ impl UiService {
                             ram_read_bytes(bus, stage_pa, &mut text[..len]);
                         }
                         let control = &mut window.controls[slot];
-                        control.text = text;
-                        control.text_len = len;
+                        if control.kind == control_kind::TEXT_FIELD {
+                            control.value = text;
+                            control.value_len = len;
+                            control.caret = len;
+                        } else {
+                            control.text = text;
+                            control.text_len = len;
+                        }
                         self.dirty = true;
                         value = 1;
                     }
@@ -458,6 +494,103 @@ impl UiService {
             let window = &self.windows[index];
             window.open && window.handle == handle
         })
+    }
+
+    /// Apply one keyboard event to the focused text field. Returns true when
+    /// the field used the event. Sends a change event on edits and a press
+    /// event on Enter.
+    fn handle_text_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let flags = event_flags(event);
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return false;
+        }
+        let handle = self.windows[index].handle;
+        let control = &mut self.windows[index].controls[slot];
+        let id = control.id;
+        let character = event_character(event);
+        let code = event_code(event);
+        if character != 0 {
+            if character < 0x20 || character == 0x7f {
+                return false;
+            }
+            let mut bytes = [0u8; 4];
+            let count = encode_utf8(character, &mut bytes);
+            if control.value_len + count > CONTROL_TEXT_MAX {
+                return true;
+            }
+            let caret = control.caret.min(control.value_len);
+            control
+                .value
+                .copy_within(caret..control.value_len, caret + count);
+            control.value[caret..caret + count].copy_from_slice(&bytes[..count]);
+            control.value_len += count;
+            control.caret = caret + count;
+            let len = control.value_len as u32;
+            self.dirty = true;
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            return true;
+        }
+        match code {
+            key_code::BACKSPACE => {
+                let caret = control.caret.min(control.value_len);
+                if caret == 0 {
+                    return true;
+                }
+                let start = prev_char_boundary(&control.value[..control.value_len], caret);
+                control
+                    .value
+                    .copy_within(caret..control.value_len, start);
+                control.value_len -= caret - start;
+                control.caret = start;
+                let len = control.value_len as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::DELETE => {
+                let caret = control.caret.min(control.value_len);
+                if caret >= control.value_len {
+                    return true;
+                }
+                let end = next_char_boundary(&control.value[..control.value_len], caret);
+                control
+                    .value
+                    .copy_within(end..control.value_len, caret);
+                control.value_len -= end - caret;
+                let len = control.value_len as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::LEFT => {
+                let caret = control.caret.min(control.value_len);
+                control.caret = prev_char_boundary(&control.value[..control.value_len], caret);
+                self.dirty = true;
+            }
+            key_code::RIGHT => {
+                let caret = control.caret.min(control.value_len);
+                control.caret = next_char_boundary(&control.value[..control.value_len], caret);
+                self.dirty = true;
+            }
+            key_code::HOME => {
+                control.caret = 0;
+                self.dirty = true;
+            }
+            key_code::END => {
+                control.caret = control.value_len;
+                self.dirty = true;
+            }
+            key_code::ENTER => {
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Topmost control under the client point `(client_x, client_y)`.
@@ -576,8 +709,15 @@ impl UiService {
                     let client_y = my - (window.y + TITLE_BAR_H as i32);
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
-                        if control.kind == control_kind::BUTTON {
-                            self.windows[index].focus_control = control.id;
+                        if control.kind == control_kind::BUTTON
+                            || control.kind == control_kind::TEXT_FIELD
+                        {
+                            let window = &mut self.windows[index];
+                            window.focus_control = control.id;
+                            if control.kind == control_kind::TEXT_FIELD {
+                                let field = &mut window.controls[slot];
+                                field.caret = field.value_len;
+                            }
                             self.dirty = true;
                             push_event(
                                 bus,
@@ -657,27 +797,28 @@ impl UiService {
             if let Some(index) = self.find_window(self.focused) {
                 let handle = self.windows[index].handle;
                 let focus_id = self.windows[index].focus_control;
-                let mut activated = 0u32;
+                let mut consumed = false;
                 if focus_id != 0 && event_flags(event) & key_flag::RELEASED == 0 {
                     if let Some(slot) = find_control(&self.windows[index], focus_id) {
-                        let control = self.windows[index].controls[slot];
-                        if control.kind == control_kind::BUTTON {
+                        let kind = self.windows[index].controls[slot].kind;
+                        if kind == control_kind::TEXT_FIELD {
+                            consumed = self.handle_text_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::BUTTON {
                             let code = event_code(event);
                             let character = event_character(event);
                             if code == key_code::ENTER || character == b' ' as u32 {
-                                activated = focus_id;
+                                push_event(
+                                    bus,
+                                    event_addr,
+                                    handle,
+                                    [WINDOW_EVENT_PRESS, focus_id, 1, 0],
+                                );
+                                consumed = true;
                             }
                         }
                     }
                 }
-                if activated != 0 {
-                    push_event(
-                        bus,
-                        event_addr,
-                        handle,
-                        [WINDOW_EVENT_PRESS, activated, 1, 0],
-                    );
-                } else {
+                if !consumed {
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_KEY, event, 0, 0]);
                 }
             }
@@ -810,6 +951,73 @@ impl UiService {
             &clock,
         );
     }
+}
+
+/// Encode one Unicode code point as UTF-8. Returns the byte count.
+fn encode_utf8(code: u32, out: &mut [u8; 4]) -> usize {
+    if code < 0x80 {
+        out[0] = code as u8;
+        1
+    } else if code < 0x800 {
+        out[0] = (0xc0 | (code >> 6)) as u8;
+        out[1] = (0x80 | (code & 0x3f)) as u8;
+        2
+    } else if code < 0x10000 {
+        out[0] = (0xe0 | (code >> 12)) as u8;
+        out[1] = (0x80 | ((code >> 6) & 0x3f)) as u8;
+        out[2] = (0x80 | (code & 0x3f)) as u8;
+        3
+    } else {
+        out[0] = (0xf0 | (code >> 18)) as u8;
+        out[1] = (0x80 | ((code >> 12) & 0x3f)) as u8;
+        out[2] = (0x80 | ((code >> 6) & 0x3f)) as u8;
+        out[3] = (0x80 | (code & 0x3f)) as u8;
+        4
+    }
+}
+
+fn prev_char_boundary(text: &[u8], mut index: usize) -> usize {
+    if index == 0 {
+        return 0;
+    }
+    index -= 1;
+    while index > 0 && (text[index] & 0xc0) == 0x80 {
+        index -= 1;
+    }
+    index
+}
+
+fn next_char_boundary(text: &[u8], mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    index += 1;
+    while index < text.len() && (text[index] & 0xc0) == 0x80 {
+        index += 1;
+    }
+    index
+}
+
+fn count_utf8_chars(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| (byte & 0xc0) != 0x80).count()
+}
+
+fn skip_utf8_chars(bytes: &[u8], mut count: usize) -> usize {
+    let mut index = 0;
+    while index < bytes.len() && count > 0 {
+        index = next_char_boundary(bytes, index);
+        count -= 1;
+    }
+    index
+}
+
+fn truncate_utf8_chars(bytes: &[u8], mut max_chars: usize) -> &[u8] {
+    let mut index = 0;
+    while index < bytes.len() && max_chars > 0 {
+        index = next_char_boundary(bytes, index);
+        max_chars -= 1;
+    }
+    &bytes[..index]
 }
 
 fn find_control(window: &Window, id: u32) -> Option<usize> {
@@ -1083,6 +1291,39 @@ fn draw_control(list: &mut List, window: &Window, control: &Control, window_focu
                 );
             }
         }
+        control_kind::TEXT_FIELD => {
+            let focused = window_focused && window.focus_control == control.id;
+            let border = draw::gray(if focused { 0 } else { 8 });
+            list.fill(x, y, control.w, control.h, border);
+            if control.w > 2 && control.h > 2 {
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+            }
+            let padding = 4u32;
+            let cols = (control.w.saturating_sub(padding * 2) / 8) as usize;
+            let value = &control.value[..control.value_len];
+            let (display, color) = if control.value_len > 0 {
+                (value, draw::gray(0))
+            } else {
+                (&control.text[..control.text_len], draw::gray(9))
+            };
+            let caret = control.caret.min(control.value_len);
+            let caret_chars = count_utf8_chars(&value[..caret]);
+            let scroll = if cols == 0 || caret_chars < cols {
+                0
+            } else {
+                caret_chars + 1 - cols
+            };
+            let start = skip_utf8_chars(display, scroll);
+            let visible = truncate_utf8_chars(&display[start..], cols);
+            if !visible.is_empty() {
+                list.text(x + padding as i32, text_y, color, visible);
+            }
+            if focused {
+                let col = caret_chars.saturating_sub(scroll).min(cols);
+                let caret_x = x + padding as i32 + (col as i32) * 8;
+                list.fill(caret_x, text_y, 2, 16, draw::gray(0));
+            }
+        }
         _ => {}
     }
 }
@@ -1227,6 +1468,179 @@ mod tests {
                 .write_ram32(stage_addr + index as u32 * 4, word)
                 .unwrap();
         }
+    }
+
+    fn push_key(machine: &mut sver_vm::Machine, ui: &mut UiService, event: u32) {
+        machine.bus.push_key_event(event);
+        let _ = ui.service(&mut machine.bus, 0);
+    }
+
+    /// Return the newest event slot: handle, type, word 1, word 2, word 3.
+    fn last_event(machine: &sver_vm::Machine, event_addr: u32) -> [u32; 5] {
+        let write = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        let slot = (write - 1) % EVENT_SLOTS as u32;
+        let addr = event_addr + event_slot_offset(slot);
+        let mut words = [0u32; 5];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = machine.bus.read_ram32(addr + index as u32 * 4).unwrap();
+        }
+        words
+    }
+
+    #[test]
+    fn service_text_field_edits_and_keeps_value_on_update() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        use sver_vm::syscall::WINDOW_EVENT_CHANGE;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        write_stage_text(&mut machine, stage_addr, b"Name");
+        let mut set_field = [0u32; REQUEST_WORDS];
+        set_field[0] = request::CONTROL_SET;
+        set_field[1] = 1;
+        set_field[2] = handle;
+        set_field[3] = (4 << 16) | control_kind::TEXT_FIELD;
+        set_field[4] = 3;
+        set_field[5] = (8 << 16) | 8;
+        set_field[6] = (18 << 16) | 120;
+        set_field[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_field);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+
+        // Click in the field: window at (40, 40), client (20, 10) is (61, 66).
+        machine.bus.set_mouse(61, 66, mouse_button::LEFT);
+        assert!(ui.service(&mut machine.bus, 0));
+        // The press event comes before the mouse event for this click.
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
+        assert_eq!(machine.bus.read_ram32(slot + 4).unwrap(), WINDOW_EVENT_PRESS);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 3);
+        machine.bus.set_mouse(61, 66, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        push_key(&mut machine, &mut ui, key_event(b'h' as u32, 0, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_CHANGE);
+        assert_eq!(event[2], 3);
+        assert_eq!(event[3], 1);
+        push_key(&mut machine, &mut ui, key_event(b'i' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(b'!' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_PRESS);
+        assert_eq!(event[2], 3);
+
+        let mut get_text = [0u32; REQUEST_WORDS];
+        get_text[0] = request::CONTROL_GET_TEXT;
+        get_text[1] = 1;
+        get_text[2] = handle;
+        get_text[3] = 3;
+        get_text[4] = 16;
+        get_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &get_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap() & 0x00ff_ffff,
+            u32::from_le_bytes(*b"hi!\0") & 0x00ff_ffff
+        );
+
+        // Move the caret left and backspace: "hi!" becomes "h!".
+        push_key(&mut machine, &mut ui, key_event(0, key_code::LEFT, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
+        write_request(&mut machine, request_addr, 3, &get_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap() & 0xffff,
+            u32::from_le_bytes(*b"h!\0\0")
+        );
+
+        // Updating the same control keeps its value; only the label changes.
+        write_stage_text(&mut machine, stage_addr, b"Other");
+        set_field[5] = (32 << 16) | 8;
+        write_request(&mut machine, request_addr, 4, &set_field);
+        let _ = ui.service(&mut machine.bus, 0);
+        write_request(&mut machine, request_addr, 5, &get_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap() & 0xffff,
+            u32::from_le_bytes(*b"h!\0\0")
+        );
+
+        // control_set_text replaces the value.
+        write_stage_text(&mut machine, stage_addr, b"abc");
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 3;
+        set_text[4] = 3;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 6, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        write_request(&mut machine, request_addr, 7, &get_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap() & 0x00ff_ffff,
+            u32::from_le_bytes(*b"abc\0") & 0x00ff_ffff
+        );
     }
 
     #[test]

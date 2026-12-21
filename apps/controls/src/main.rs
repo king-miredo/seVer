@@ -8,7 +8,7 @@
 
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::syscall;
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_FIELD};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
@@ -19,6 +19,7 @@ const LABEL_ID: u32 = 1;
 const COUNT_ID: u32 = 2;
 const ADD_ID: u32 = 3;
 const RESET_ID: u32 = 4;
+const NAME_ID: u32 = 5;
 
 fn format_count(mut value: u32, buf: &mut [u8; 10]) -> usize {
     if value == 0 {
@@ -69,6 +70,7 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(LABEL, COUNT_ID, 108, 12, 80, 16, b"0");
     let _ = window.control_set(BUTTON, ADD_ID, 12, 44, 96, 20, b"Add one");
     let _ = window.control_set(BUTTON, RESET_ID, 116, 44, 80, 20, b"Reset");
+    let _ = window.control_set(TEXT_FIELD, NAME_ID, 12, 76, 200, 18, b"Your name");
     let mut count = 0u32;
 
     loop {
@@ -82,6 +84,21 @@ pub extern "C" fn sver_main() -> ! {
                     } else if control == RESET_ID {
                         count = 0;
                         show_count(&window, count);
+                    }
+                }
+                Ok(Some(Event::Change { control, .. })) => {
+                    if control == NAME_ID {
+                        let mut name = [0u8; 64];
+                        match window.control_get_text(NAME_ID, &mut name) {
+                            Ok(n) => {
+                                let _ = syscall::console_write(b"controls: name=");
+                                let _ = syscall::console_write(&name[..n]);
+                                let _ = syscall::console_write(b"\n");
+                            }
+                            Err(_) => {
+                                let _ = syscall::console_write(b"controls: name read failed\n");
+                            }
+                        }
                     }
                 }
                 Ok(Some(_)) => {}

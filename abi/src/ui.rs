@@ -68,6 +68,9 @@ pub mod control_kind {
     pub const LABEL: u32 = 1;
     /// Push button. A click focuses it and sends a press event.
     pub const BUTTON: u32 = 2;
+    /// Single-line text field. The system edits its text value. The label is
+    /// placeholder text shown while the value is empty.
+    pub const TEXT_FIELD: u32 = 3;
 }
 
 /// Request opcodes. The first 8 words of a request slot are the header; the

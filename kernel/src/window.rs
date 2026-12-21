@@ -486,7 +486,7 @@ pub fn close_owned_by(owner: usize) {
 }
 
 fn valid_control_kind(kind: u32) -> bool {
-    kind == control_kind::LABEL || kind == control_kind::BUTTON
+    kind == control_kind::LABEL || kind == control_kind::BUTTON || kind == control_kind::TEXT_FIELD
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
