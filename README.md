@@ -386,7 +386,8 @@ The host draws the labels, buttons, text field and list. Click `Add one` or
 focus it and press Enter or Space. Click `Reset` to set the count back to 0.
 Click the text field and type; use Backspace, Delete, arrows, Home and End to
 edit it. Click a list row, or focus the list and use Up/Down, Home/End or
-PageUp/PageDown; Enter activates the selected row. The app prints each
+PageUp/PageDown; Enter activates the selected row. Drag the list scrollbar
+thumb or click its track to scroll. The app prints each
 read-back count, name text and selected list item to the console.
 
 The kernel starts one process per app folder in `/apps` and shows the Editor

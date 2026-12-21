@@ -33,6 +33,8 @@ const TASKBAR_PAD: i32 = 4;
 const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
 const CLOCK_WIDTH: i32 = 40;
+const LIST_ROW_H: u32 = 16;
+const SCROLLBAR_W: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct Control {
@@ -137,6 +139,9 @@ impl Reply {
 pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
+    scroll_drag: u32,
+    scroll_drag_control: u32,
+    scroll_drag_offset: i32,
     next_z: u32,
     focused: u32,
     drag_handle: u32,
@@ -161,6 +166,9 @@ impl UiService {
         Self {
             windows: [Window::empty(); MAX_WINDOWS],
             lists: Vec::new(),
+            scroll_drag: 0,
+            scroll_drag_control: 0,
+            scroll_drag_offset: 0,
             next_z: 0,
             focused: 0,
             drag_handle: 0,
@@ -369,6 +377,9 @@ impl UiService {
                         }
                         self.lists
                             .retain(|list| !(list.window == handle && list.control == id));
+                        if self.scroll_drag == handle && self.scroll_drag_control == id {
+                            self.scroll_drag = 0;
+                        }
                         self.dirty = true;
                         value = 1;
                     }
@@ -597,6 +608,9 @@ impl UiService {
         }
         if self.mouse_capture == handle {
             self.mouse_capture = 0;
+        }
+        if self.scroll_drag == handle {
+            self.scroll_drag = 0;
         }
         self.dirty = true;
     }
@@ -988,30 +1002,66 @@ impl UiService {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
                                 window.focus_control = control.id;
-                                if let Some(list) = self.lists.iter_mut().find(|list| {
+                                if let Some(list_pos) = self.lists.iter().position(|list| {
                                     list.window == handle && list.control == control.id
                                 }) {
-                                    let rel = client_y - control.y - 1;
-                                    if rel >= 0 && !list.items.is_empty() {
-                                        let row = (rel as u32 / 16) as usize;
-                                        let item = list.top + row;
-                                        if item < list.items.len() {
-                                            let changed = item != list.selected;
-                                            list.selected = item;
-                                            adjust_list_scroll(list, list_visible_rows(control.h));
-                                            self.dirty = true;
-                                            if changed {
-                                                push_event(
-                                                    bus,
-                                                    event_addr,
-                                                    handle,
-                                                    [
-                                                        WINDOW_EVENT_SELECT,
-                                                        control.id,
-                                                        item as u32,
-                                                        0,
-                                                    ],
+                                    let mut on_scrollbar = false;
+                                    if let Some(sb) = list_scrollbar(&control, &self.lists[list_pos])
+                                    {
+                                        let sb_x = control.x + control.w as i32 - 1
+                                            - SCROLLBAR_W as i32;
+                                        let sb_right = control.x + control.w as i32 - 1;
+                                        if client_x >= sb_x && client_x < sb_right {
+                                            on_scrollbar = true;
+                                            let rel_y = client_y - control.y;
+                                            if rel_y >= sb.thumb_y
+                                                && rel_y < sb.thumb_y + sb.thumb_h as i32
+                                            {
+                                                self.scroll_drag = handle;
+                                                self.scroll_drag_control = control.id;
+                                                self.scroll_drag_offset = rel_y - sb.thumb_y;
+                                            } else {
+                                                let list = &mut self.lists[list_pos];
+                                                let top = list.top.min(sb.max_top);
+                                                let new_top = if rel_y < sb.thumb_y {
+                                                    top.saturating_sub(sb.visible)
+                                                } else {
+                                                    (top + sb.visible).min(sb.max_top)
+                                                };
+                                                if new_top != list.top {
+                                                    list.top = new_top;
+                                                    self.dirty = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !on_scrollbar {
+                                        let list = &mut self.lists[list_pos];
+                                        let rel = client_y - control.y - 1;
+                                        if rel >= 0 && !list.items.is_empty() {
+                                            let row = (rel as u32 / LIST_ROW_H) as usize;
+                                            let item = list.top + row;
+                                            if item < list.items.len() {
+                                                let changed = item != list.selected;
+                                                list.selected = item;
+                                                adjust_list_scroll(
+                                                    list,
+                                                    list_visible_rows(control.h),
                                                 );
+                                                self.dirty = true;
+                                                if changed {
+                                                    push_event(
+                                                        bus,
+                                                        event_addr,
+                                                        handle,
+                                                        [
+                                                            WINDOW_EVENT_SELECT,
+                                                            control.id,
+                                                            item as u32,
+                                                            0,
+                                                        ],
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -1050,6 +1100,50 @@ impl UiService {
             }
         } else {
             self.drag_handle = 0;
+        }
+
+        if left && self.scroll_drag != 0 {
+            let handle = self.scroll_drag;
+            let control_id = self.scroll_drag_control;
+            let offset = self.scroll_drag_offset;
+            if let Some(index) = self.find_window(handle) {
+                let window = self.windows[index];
+                let client_y = my - (window.y + TITLE_BAR_H as i32);
+                if let Some(slot) = find_control(&window, control_id) {
+                    let control = window.controls[slot];
+                    if control.kind == control_kind::LIST {
+                        if let Some(list) = self
+                            .lists
+                            .iter_mut()
+                            .find(|list| list.window == handle && list.control == control_id)
+                        {
+                            let visible = list_visible_rows(control.h);
+                            let total = list.items.len();
+                            if total > visible {
+                                let inner_h = control.h.saturating_sub(2);
+                                let max_top = total - visible;
+                                let thumb_h = ((inner_h as usize * visible) / total)
+                                    .max(8)
+                                    .min(inner_h as usize) as u32;
+                                let track_h = inner_h.saturating_sub(thumb_h);
+                                if track_h > 0 {
+                                    let rel_y = client_y - (control.y + 1) - offset;
+                                    let clamped = rel_y.clamp(0, track_h as i32) as usize;
+                                    let top = ((clamped * max_top + track_h as usize / 2)
+                                        / track_h as usize)
+                                        .min(max_top);
+                                    if list.top != top {
+                                        list.top = top;
+                                        self.dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !left && self.scroll_drag != 0 {
+            self.scroll_drag = 0;
         }
 
         let new_press = buttons & !self.prev_buttons != 0;
@@ -1286,7 +1380,44 @@ fn find_list(lists: &[ListItems], window: u32, control: u32) -> Option<&ListItem
 
 /// Number of list rows that fit in a control of height `h`.
 fn list_visible_rows(h: u32) -> usize {
-    (h.saturating_sub(2) / 16).max(1) as usize
+    (h.saturating_sub(2) / LIST_ROW_H).max(1) as usize
+}
+
+/// Scrollbar geometry of a list, relative to the control's top-left corner.
+struct ListScrollbar {
+    /// Top of the thumb, including the 1px control border.
+    thumb_y: i32,
+    thumb_h: u32,
+    /// Rows that fit in the list.
+    visible: usize,
+    /// Largest valid scroll position.
+    max_top: usize,
+}
+
+fn list_scrollbar(control: &Control, list: &ListItems) -> Option<ListScrollbar> {
+    let visible = list_visible_rows(control.h);
+    let total = list.items.len();
+    if control.h <= 2 || total <= visible {
+        return None;
+    }
+    let inner_h = control.h - 2;
+    let max_top = total - visible;
+    let thumb_h = ((inner_h as usize * visible) / total)
+        .max(8)
+        .min(inner_h as usize) as u32;
+    let track_h = inner_h - thumb_h;
+    let top = list.top.min(max_top);
+    let thumb_y = if max_top > 0 {
+        1 + ((track_h as usize * top) / max_top) as i32
+    } else {
+        1
+    };
+    Some(ListScrollbar {
+        thumb_y,
+        thumb_h,
+        visible,
+        max_top,
+    })
 }
 
 /// Move a list's scroll position so the selected item stays visible.
@@ -1621,25 +1752,35 @@ fn draw_control(
                 list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
             }
             let padding = 4u32;
-            let max_chars = (control.w.saturating_sub(padding + 4) / 8) as usize;
             let visible = list_visible_rows(control.h);
-            match find_list(lists, window.handle, control.id) {
+            let inner_w = control.w.saturating_sub(2);
+            let entry = find_list(lists, window.handle, control.id);
+            let has_scrollbar = entry
+                .map(|entry| entry.items.len() > visible && control.h > 2)
+                .unwrap_or(false);
+            let row_w = inner_w.saturating_sub(if has_scrollbar {
+                SCROLLBAR_W + 2
+            } else {
+                0
+            });
+            let max_chars = (row_w.saturating_sub(padding + 4) / 8) as usize;
+            match entry {
                 Some(entry) if !entry.items.is_empty() => {
-                    let top = entry.top.min(entry.items.len().saturating_sub(1));
+                    let top = entry.top.min(entry.items.len().saturating_sub(visible));
                     for row in 0..visible {
                         let item_index = top + row;
                         if item_index >= entry.items.len() {
                             break;
                         }
-                        let row_y = y + 1 + (row as i32) * 16;
+                        let row_y = y + 1 + (row as i32) * LIST_ROW_H as i32;
                         let selected = item_index == entry.selected;
                         if selected {
                             list.fill(
                                 x + 1,
                                 row_y,
-                                control.w.saturating_sub(2),
-                                16,
-                                draw::gray(5),
+                                row_w,
+                                LIST_ROW_H,
+                                draw::gray(if focused { 5 } else { 11 }),
                             );
                         }
                         let item = &entry.items[item_index];
@@ -1648,10 +1789,21 @@ fn draw_control(
                             list.text(
                                 x + padding as i32,
                                 row_y,
-                                draw::gray(if selected { 15 } else { 0 }),
+                                draw::gray(if selected && focused { 15 } else { 0 }),
                                 &item[..len],
                             );
                         }
+                    }
+                    if let Some(sb) = list_scrollbar(control, entry) {
+                        let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
+                        list.fill(sb_x, y + 1, SCROLLBAR_W, control.h - 2, draw::gray(13));
+                        list.fill(
+                            sb_x + 1,
+                            y + sb.thumb_y,
+                            SCROLLBAR_W - 2,
+                            sb.thumb_h,
+                            draw::gray(if focused { 4 } else { 8 }),
+                        );
                     }
                 }
                 _ => {
@@ -1660,6 +1812,14 @@ fn draw_control(
                         list.text(x + padding as i32, y + 1, draw::gray(9), placeholder);
                     }
                 }
+            }
+            if focused && control.w > 2 && control.h > 2 {
+                let frame_w = control.w - 2;
+                let frame_h = control.h - 2;
+                list.fill(x + 1, y + 1, frame_w, 1, draw::gray(0));
+                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, draw::gray(0));
+                list.fill(x + 1, y + 1, 1, frame_h, draw::gray(0));
+                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
             }
         }
         _ => {}
@@ -1992,6 +2152,94 @@ mod tests {
             machine.bus.read_ram32(stage_addr).unwrap() & 0x00ff_ffff,
             u32::from_le_bytes(*b"abc\0") & 0x00ff_ffff
         );
+    }
+
+    #[test]
+    fn list_scrollbar_pages_and_drags() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (120u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        write_stage_text(&mut machine, stage_addr, b"Pick");
+        let mut set_list = [0u32; REQUEST_WORDS];
+        set_list[0] = request::CONTROL_SET;
+        set_list[1] = 1;
+        set_list[2] = handle;
+        set_list[3] = (4 << 16) | control_kind::LIST;
+        set_list[4] = 4;
+        set_list[5] = (8 << 16) | 8;
+        set_list[6] = (72 << 16) | 120;
+        set_list[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_list);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        for (index, text) in [
+            (2u32, "One"),
+            (3, "Two"),
+            (4, "Three"),
+            (5, "Four"),
+            (6, "Five"),
+            (7, "Six"),
+        ] {
+            write_stage_text(&mut machine, stage_addr, text.as_bytes());
+            let mut add = [0u32; REQUEST_WORDS];
+            add[0] = request::CONTROL_LIST_ADD;
+            add[1] = 1;
+            add[2] = handle;
+            add[3] = 4;
+            add[4] = text.len() as u32;
+            add[5] = stage_addr;
+            write_request(&mut machine, request_addr, index, &add);
+            let _ = ui.service(&mut machine.bus, 0);
+        }
+        assert_eq!(ui.lists.len(), 1);
+        assert_eq!(ui.lists[0].items.len(), 6);
+        assert!(list_scrollbar(&ui.windows[0].controls[0], &ui.lists[0]).is_some());
+
+        // List at frame (49, 64); the scrollbar thumb at top 0 covers
+        // control rows 1..47 and columns 112..117.
+        let list_y = 64;
+        let sb_x = 49 + 114;
+        // Click the track below the thumb: page down to the last page.
+        machine.bus.push_mouse_sample(sb_x, (list_y + 60) as u32, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, (list_y + 60) as u32, 0);
+        machine.bus.set_mouse(sb_x, (list_y + 60) as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.lists[0].top, 2);
+        assert_eq!(ui.lists[0].selected, 0);
+        // Click the track above the thumb: page back to the top.
+        machine.bus.push_mouse_sample(sb_x, (list_y + 5) as u32, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, (list_y + 5) as u32, 0);
+        machine.bus.set_mouse(sb_x, (list_y + 5) as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.lists[0].top, 0);
+        // Drag the thumb to the bottom of the track.
+        machine.bus.push_mouse_sample(sb_x, (list_y + 20) as u32, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, (list_y + 65) as u32, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, (list_y + 65) as u32, 0);
+        machine.bus.set_mouse(sb_x, (list_y + 65) as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.lists[0].top, 2);
+        assert_eq!(ui.scroll_drag, 0);
     }
 
     #[test]
