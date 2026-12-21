@@ -68,11 +68,16 @@ Device map:
 | `0x1000_0300` | Draw engine and surfaces | 32-bit registers, see below |
 | `0x1000_0400` | Input | 32-bit registers, see below |
 | `0x1000_0500` | Host file bridge | 32-bit registers, see below |
+| `0x1000_0600` | Wall clock seconds low | 32-bit load: seconds since 1970, low word |
+| `0x1000_0604` | Wall clock seconds high | 32-bit load: seconds since 1970, high word |
+| `0x1000_0608` | Wall clock local UTC offset | 32-bit load: signed minutes, for example -300 for UTC-5 |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
 `mtime` counts executed instructions, one per step. The timer interrupt is
-pending while `mtime >= mtimecmp`.
+pending while `mtime >= mtimecmp`. The wall-clock registers are read-only and
+supervisor-only. The runner sets them from the host clock before each run
+chunk. Values start at 0. Other widths and writes fault.
 
 Device rules:
 
@@ -301,7 +306,9 @@ printf 'name=Files\nentry=files.elf\n' > /tmp/sver-share/apps/files/manifest
 ```
 
 The kernel starts one process per app folder in `/apps` and shows the Editor
-and Files windows. Drag a window by its title bar, click to focus it, and
+and Files windows. The task bar at the bottom shows one button per open window
+and the local clock in `HH:MM` form. Click a task bar button to focus and
+raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor controls: type ASCII text, Enter
 for a new line, Backspace/Delete, arrow keys, Home/End, and Ctrl+S to save. It
 opens its launch argument or `notes.txt`. Files controls: Up/Down select, Enter

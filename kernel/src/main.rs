@@ -495,6 +495,7 @@ fn handle_timer(frame: *mut TrapFrame) {
     copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
     arm_timer();
     window::poll_input();
+    window::tick();
 
     match next_runnable(state, current) {
         Some(next) => switch_to(state, frame, next),

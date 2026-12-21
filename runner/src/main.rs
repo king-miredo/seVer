@@ -1,4 +1,5 @@
 mod cli;
+mod clock;
 mod folder;
 mod image;
 mod input;
@@ -355,6 +356,8 @@ fn run(config: Config) -> Result<u8, String> {
             return Err(format!("step limit reached after {total_steps} steps"));
         }
         let budget = (config.max_steps - total_steps).min(RUN_CHUNK);
+        let (seconds, offset_minutes) = clock::now();
+        machine.bus.set_wall_time(seconds, offset_minutes);
         let result = machine
             .run(budget)
             .map_err(|trap| format!("trap: {trap}"))?;

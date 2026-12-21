@@ -78,6 +78,16 @@ pub const TIMER_MTIME_HI: u32 = TIMER_BASE + 4;
 pub const TIMER_MTIMECMP_LO: u32 = TIMER_BASE + 8;
 /// Read/write high 32 bits of the compare value.
 pub const TIMER_MTIMECMP_HI: u32 = TIMER_BASE + 12;
+/// Wall-clock registers start here. Read-only, supervisor only.
+pub const WALL_CLOCK_BASE: u32 = 0x1000_0600;
+/// Read-only low 32 bits of seconds since 1970.
+pub const WALL_CLOCK_SECONDS_LO: u32 = WALL_CLOCK_BASE;
+/// Read-only high 32 bits of seconds since 1970.
+pub const WALL_CLOCK_SECONDS_HI: u32 = WALL_CLOCK_BASE + 4;
+/// Read-only signed local UTC offset in minutes.
+pub const WALL_CLOCK_OFFSET_MIN: u32 = WALL_CLOCK_BASE + 8;
+/// End of the wall-clock register block.
+pub const WALL_CLOCK_REGS_END: u32 = WALL_CLOCK_BASE + 12;
 
 /// Stop the machine with an exit code.
 pub fn halt(code: u8) -> ! {
@@ -291,6 +301,10 @@ mod tests {
         assert!(input::INPUT_REGS_END <= file::FILE_BASE);
         assert_eq!(file::FILE_AVAILABLE, file::FILE_BASE + 28);
         assert_eq!(file::FILE_REGS_END, file::FILE_BASE + 32);
+        assert!(file::FILE_REGS_END <= WALL_CLOCK_BASE);
+        assert_eq!(WALL_CLOCK_SECONDS_HI, WALL_CLOCK_BASE + 4);
+        assert_eq!(WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_BASE + 8);
+        assert_eq!(WALL_CLOCK_REGS_END, WALL_CLOCK_BASE + 12);
     }
 
     #[test]

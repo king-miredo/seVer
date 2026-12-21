@@ -23,7 +23,8 @@ use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
     FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, TIMER_BASE, TIMER_MTIMECMP_HI,
-    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO,
+    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_OFFSET_MIN,
+    WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
 
 use crate::engine::DrawEngine;
@@ -359,6 +360,8 @@ pub struct Bus {
     display: Display,
     frame_pending: bool,
     timer: Timer,
+    wall_clock: u64,
+    utc_offset_minutes: i32,
     draw_list_addr: u32,
     draw_list_len: u32,
     draw_status: u32,
@@ -402,6 +405,8 @@ impl Bus {
             display: Display::new(width, height),
             frame_pending: false,
             timer: Timer::new(),
+            wall_clock: 0,
+            utc_offset_minutes: 0,
             draw_list_addr: 0,
             draw_list_len: 0,
             draw_status: draw_status::OK,
@@ -457,6 +462,13 @@ impl Bus {
     /// True while the timer interrupt should be pending (`mtime >= mtimecmp`).
     pub fn timer_pending(&self) -> bool {
         self.timer.mtime >= self.timer.mtimecmp
+    }
+
+    /// Set the host wall clock. `seconds` is Unix time; `offset_minutes` is the
+    /// local UTC offset (for example -300 for UTC-5).
+    pub fn set_wall_time(&mut self, seconds: u64, offset_minutes: i32) {
+        self.wall_clock = seconds;
+        self.utc_offset_minutes = offset_minutes.clamp(-1439, 1439);
     }
 
     /// Add one keyboard event word to the input queue. Event 0 and events
@@ -538,12 +550,17 @@ impl Bus {
         (file::FILE_BASE..FILE_REGS_END).contains(&addr)
     }
 
+    fn in_wall_clock_regs(addr: u32) -> bool {
+        (sver_abi::WALL_CLOCK_BASE..WALL_CLOCK_REGS_END).contains(&addr)
+    }
+
     fn in_any_device_regs(addr: u32) -> bool {
         Self::in_display_regs(addr)
             || Self::in_timer_regs(addr)
             || Self::in_draw_regs(addr)
             || Self::in_input_regs(addr)
             || Self::in_file_regs(addr)
+            || Self::in_wall_clock_regs(addr)
     }
 
     fn ramp_index(addr: u32) -> Option<usize> {
@@ -619,6 +636,10 @@ impl Bus {
             FILE_RESULT => Ok(self.file_result),
             FILE_AVAILABLE => Ok(u32::from(self.files.is_some())),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
+            WALL_CLOCK_SECONDS_LO => Ok(self.wall_clock as u32),
+            WALL_CLOCK_SECONDS_HI => Ok((self.wall_clock >> 32) as u32),
+            WALL_CLOCK_OFFSET_MIN => Ok(self.utc_offset_minutes as u32),
+            _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
                     let frame = self.display.frame();
@@ -791,6 +812,7 @@ impl Bus {
             }
             FILE_RESULT | FILE_AVAILABLE => Err(BusError::BadAccess { addr }),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
+            _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
                 if let Some(offset) = self.fb_offset(addr, 4) {

@@ -6,12 +6,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-20)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (87 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (88 passed, 1 ignored). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), and attaches a host folder or image with `--folder <dir>` or `--image <file>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
-- Kernel runs up to four user-mode processes with per-process Sv32 page tables and 128 KiB user areas, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls, `app_launch`, `app_arg`) and a window server. Boot reads `<volume>/apps/<id>/manifest` and ELF32 RISC-V binaries and starts one process per app folder. Two floating windows with title bars, a task bar, drag, focus and close work under Xvfb. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. `apps/editor` and `apps/files` are Rust `no_std` apps: Editor opens, edits and saves text; Files lists folders, creates and deletes files and starts Editor on a file. Both apps work under Xvfb with `--folder` and `--image`. No sound or Lua yet.
+- Kernel runs up to four user-mode processes with per-process Sv32 page tables and 128 KiB user areas, round-robin timer switching, syscalls (`console_write`, `yield`, `exit`, `draw_submit`, window calls, file calls, `app_launch`, `app_arg`) and a window server. Boot reads `<volume>/apps/<id>/manifest` and ELF32 RISC-V binaries and starts one process per app folder. Two floating windows with title bars, a task bar with an open-window button per window and a local clock, drag, focus and close work under Xvfb. The task bar spans the bottom edge and windows stay above it. Key and mouse events go to the focused window through `window_get_event` records. File syscalls use the VM host file bridge, a host folder backend and a block image backend. The image tools (`sver image mkimage`, `import`, `export`, `compact`) work. `apps/editor` and `apps/files` are Rust `no_std` apps: Editor opens, edits and saves text; Files lists folders, creates and deletes files and starts Editor on a file. Both apps work under Xvfb with `--folder` and `--image`. No sound or Lua yet.
 
 ## Milestones
 
@@ -52,11 +52,11 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] App manifest, ELF loader and app launch (`app_launch`, `app_arg`); boot launches every app in `<volume>/apps`.
 - [x] Text editor (`apps/editor`) and file manager (`apps/files`) as real Rust `no_std` apps.
 
-### 5. Rust SDK, CLI, boot to desktop - not started
+### 5. Rust SDK, CLI, boot to desktop - in progress
 
 - [ ] Rust SDK and `sver` CLI (build, pack image, run with debugger).
 - [ ] Boot to shell and editor from an image.
-- [ ] Task bar and window chrome inside the safe zone (632x320).
+- [x] Task bar with open-window buttons and a local clock; windows stay above it.
 
 ### 6. Clipboard and host folder - not started
 

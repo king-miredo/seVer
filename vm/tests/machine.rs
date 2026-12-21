@@ -5,7 +5,8 @@ use sver_vm::{
     BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
     HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RunResult, TIMER_MTIMECMP_HI,
-    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, cause,
+    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
+    WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
 };
 
 struct SharedConsole(Rc<RefCell<Vec<u8>>>);
@@ -1754,6 +1755,50 @@ fn input_registers_queue_keys_and_report_mouse() {
         machine.bus.read32(input::INPUT_BASE + 15),
         Err(BusError::BadAccess {
             addr: input::INPUT_BASE + 15
+        })
+    );
+}
+
+#[test]
+fn wall_clock_registers_are_read_only_and_32_bit() {
+    let mut machine = Machine::new(64 * 1024);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(), 0);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(), 0);
+
+    machine
+        .bus
+        .set_wall_time(0x1234_5678_9abc_def0, -300);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0x9abc_def0);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(), 0x1234_5678);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(), (-300_i32) as u32);
+
+    for addr in [
+        WALL_CLOCK_SECONDS_LO,
+        WALL_CLOCK_SECONDS_HI,
+        WALL_CLOCK_OFFSET_MIN,
+    ] {
+        assert_eq!(
+            machine.bus.write32(addr, 1),
+            Err(BusError::BadAccess { addr })
+        );
+    }
+    assert_eq!(
+        machine.bus.read8(WALL_CLOCK_BASE),
+        Err(BusError::BadAccess {
+            addr: WALL_CLOCK_BASE
+        })
+    );
+    assert_eq!(
+        machine.bus.read16(WALL_CLOCK_SECONDS_LO),
+        Err(BusError::BadAccess {
+            addr: WALL_CLOCK_SECONDS_LO
+        })
+    );
+    assert_eq!(
+        machine.bus.read32(WALL_CLOCK_BASE + 1),
+        Err(BusError::BadAccess {
+            addr: WALL_CLOCK_BASE + 1
         })
     );
 }

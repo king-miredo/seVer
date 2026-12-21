@@ -1,10 +1,11 @@
-//! Kernel window server for the two-window demo.
+//! Kernel window server.
 //!
 //! The server owns up to `MAX_WINDOWS` windows, one engine surface per window.
 //! A window handle is the engine surface handle returned when the window is
-//! created. The server handles mouse focus, title-bar dragging and the close
-//! box, and composites the desktop, windows and task bar onto screen handle 0
-//! with the draw engine.
+//! created. The server handles mouse focus, title-bar dragging, task bar
+//! buttons and the close box. It composites the desktop, windows and task bar
+//! onto screen handle 0 with the draw engine. The task bar shows open-window
+//! buttons and the local clock.
 
 use core::cell::UnsafeCell;
 
@@ -16,13 +17,19 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, WINDOW_EVENT_BYTES, WINDOW_EVENT_CLOSE,
     WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_TITLE_MAX,
 };
-use sver_abi::halt;
+use sver_abi::{
+    WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, halt,
+};
 
 const MAX_WINDOWS: usize = 8;
 const TITLE_MAX: usize = 31;
 const TITLE_BAR_H: u32 = 16;
 const BORDER: u32 = 1;
 const TASKBAR_H: u32 = 16;
+const TASKBAR_PAD: i32 = 4;
+const TASKBAR_GAP: i32 = 2;
+const TASKBAR_BUTTON_MAX: i32 = 96;
+const CLOCK_WIDTH: i32 = 40;
 /// Maximum draw list length accepted through `DRAW_SUBMIT` for now.
 const STAGE_BYTES: usize = 16384;
 /// Screen compositor list buffer: 1024 words for the list and 4 KiB for data.
@@ -82,6 +89,7 @@ struct Window {
     title: [u8; TITLE_MAX],
     title_len: usize,
     z: u32,
+    order: u32,
     queue: EventQueue,
 }
 
@@ -100,6 +108,7 @@ impl Window {
             title: [0; TITLE_MAX],
             title_len: 0,
             z: 0,
+            order: 0,
             queue: EventQueue::new(),
         }
     }
@@ -119,6 +128,8 @@ struct Server {
     mouse_capture: u32,
     screen_w: u32,
     screen_h: u32,
+    dirty: bool,
+    clock_minute: u32,
     created: u32,
     presents: u32,
 }
@@ -139,6 +150,8 @@ impl Server {
             mouse_capture: 0,
             screen_w: 0,
             screen_h: 0,
+            dirty: false,
+            clock_minute: u32::MAX,
             created: 0,
             presents: 0,
         }
@@ -198,7 +211,12 @@ fn poll_mouse(server: &mut Server) {
 
     if left && !server.prev_left {
         server.mouse_capture = 0;
-        if let Some(index) = top_window_at(server, mx, my) {
+        let bar_y = server.screen_h as i32 - TASKBAR_H as i32;
+        if my >= bar_y {
+            if let Some(index) = taskbar_button_at(server, mx, my) {
+                focus_window(server, index);
+            }
+        } else if let Some(index) = top_window_at(server, mx, my) {
             let window = server.windows[index];
             let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
             let in_close = mx >= close_x
@@ -219,8 +237,9 @@ fn poll_mouse(server: &mut Server) {
                 focus_window(server, index);
                 server.mouse_capture = window.handle;
             }
-        } else {
+        } else if server.focused != 0 {
             server.focused = 0;
+            server.dirty = true;
         }
     }
 
@@ -235,8 +254,13 @@ fn poll_mouse(server: &mut Server) {
                 let window = &mut server.windows[index];
                 let max_x = (screen_w - window.w as i32).max(0);
                 let max_y = (screen_h - TASKBAR_H as i32 - window.h as i32).max(0);
+                let old_x = window.x;
+                let old_y = window.y;
                 window.x = (mx - dx).clamp(0, max_x);
                 window.y = (my - dy).clamp(0, max_y);
+                if window.x != old_x || window.y != old_y {
+                    server.dirty = true;
+                }
             } else {
                 server.drag_handle = 0;
             }
@@ -315,6 +339,7 @@ fn focus_window(server: &mut Server, index: usize) {
     server.next_z = z.wrapping_add(1);
     server.windows[index].z = z;
     server.focused = handle;
+    server.dirty = true;
 }
 
 fn top_window_at(server: &Server, x: i32, y: i32) -> Option<usize> {
@@ -411,9 +436,11 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
     window.title = title;
     window.title_len = title_len as usize;
     window.z = z;
+    window.order = server.created;
     server.windows[slot] = window;
     server.focused = handle;
     server.created = server.created.wrapping_add(1);
+    server.dirty = true;
     handle
 }
 
@@ -433,6 +460,7 @@ pub fn set_title(owner: usize, root_pa: u32, handle: u32, title_ptr: u32, title_
     };
     server.windows[index].title = title;
     server.windows[index].title_len = title_len as usize;
+    server.dirty = true;
     0
 }
 
@@ -447,6 +475,17 @@ pub fn present(owner: usize, handle: u32) -> u32 {
     Frame::new().present();
     server.presents = server.presents.wrapping_add(1);
     0
+}
+
+/// Redraw the desktop and present it when chrome is dirty or the clock minute
+/// changed. Called from the timer interrupt.
+pub fn tick() {
+    let server = unsafe { &mut *server() };
+    let minute = current_minute();
+    if server.dirty || server.clock_minute != minute {
+        composite(server);
+        Frame::new().present();
+    }
 }
 
 /// Pop the next event for a window owned by `owner` into the user buffer at
@@ -500,11 +539,13 @@ pub fn submit_draw(owner: usize, root_pa: u32, ptr: u32, len: u32) -> u32 {
 /// Remove all windows and surfaces owned by an exiting process.
 pub fn close_owned_by(owner: usize) {
     let server = unsafe { &mut *server() };
+    let mut closed = false;
     for index in 0..MAX_WINDOWS {
         if server.windows[index].open && server.windows[index].owner == owner {
             let handle = server.windows[index].handle;
             let _ = draw::destroy_surface(handle);
             server.windows[index].open = false;
+            closed = true;
             if server.focused == handle {
                 server.focused = 0;
             }
@@ -513,6 +554,117 @@ pub fn close_owned_by(owner: usize) {
             }
         }
     }
+    if closed {
+        server.dirty = true;
+    }
+}
+
+/// Minute of the local day (0 to 1439) from the wall-clock device.
+fn current_minute() -> u32 {
+    let low = crate::read32(WALL_CLOCK_SECONDS_LO);
+    let high = crate::read32(WALL_CLOCK_SECONDS_HI);
+    let offset = crate::read32(WALL_CLOCK_OFFSET_MIN) as i32;
+    const DAY_SECONDS: u32 = 86_400;
+    // 2^32 mod 86400 = 23296. High * 23296 + low fits in u32 before the
+    // final remainder.
+    let seconds = ((low % DAY_SECONDS) + (high % DAY_SECONDS) * 23_296) % DAY_SECONDS;
+    let local = (seconds as i32 + offset.saturating_mul(60))
+        .rem_euclid(DAY_SECONDS as i32) as u32;
+    local / 60
+}
+
+fn format_clock(minute_of_day: u32) -> [u8; 5] {
+    let hour = (minute_of_day / 60) % 24;
+    let minute = minute_of_day % 60;
+    [
+        b'0' + (hour / 10) as u8,
+        b'0' + (hour % 10) as u8,
+        b':',
+        b'0' + (minute / 10) as u8,
+        b'0' + (minute % 10) as u8,
+    ]
+}
+
+/// Open window indices in creation order.
+fn ordered_windows(server: &Server) -> ([usize; MAX_WINDOWS], usize) {
+    let mut list = [0usize; MAX_WINDOWS];
+    let mut count = 0;
+    for index in 0..MAX_WINDOWS {
+        if server.windows[index].open {
+            list[count] = index;
+            count += 1;
+        }
+    }
+    for index in 1..count {
+        let mut cursor = index;
+        while cursor > 0
+            && server.windows[list[cursor - 1]].order > server.windows[list[cursor]].order
+        {
+            list.swap(cursor - 1, cursor);
+            cursor -= 1;
+        }
+    }
+    (list, count)
+}
+
+fn taskbar_start_and_width(server: &Server, count: usize) -> (i32, i32) {
+    let clock_x = server.screen_w as i32 - TASKBAR_PAD - CLOCK_WIDTH;
+    let available = (clock_x - 2 * TASKBAR_PAD).max(0);
+    let gaps = TASKBAR_GAP * count.saturating_sub(1) as i32;
+    let width = if count == 0 {
+        0
+    } else {
+        ((available - gaps).max(0) / count as i32).clamp(1, TASKBAR_BUTTON_MAX)
+    };
+    (TASKBAR_PAD, width)
+}
+
+fn taskbar_button_at(server: &Server, mx: i32, my: i32) -> Option<usize> {
+    let bar_y = server.screen_h as i32 - TASKBAR_H as i32;
+    if my < bar_y || my >= server.screen_h as i32 {
+        return None;
+    }
+    let (windows, count) = ordered_windows(server);
+    if count == 0 {
+        return None;
+    }
+    let (start, width) = taskbar_start_and_width(server, count);
+    for index in 0..count {
+        let x = start + index as i32 * (width + TASKBAR_GAP);
+        if mx >= x && mx < x + width {
+            return Some(windows[index]);
+        }
+    }
+    None
+}
+
+fn draw_taskbar(list: &mut List, server: &Server, clock_minute: u32) {
+    let width = server.screen_w as i32;
+    let bar_y = server.screen_h as i32 - TASKBAR_H as i32;
+    list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
+
+    let (windows, count) = ordered_windows(server);
+    let (start, button_w) = taskbar_start_and_width(server, count);
+    for index in 0..count {
+        let window = &server.windows[windows[index]];
+        let x = start + index as i32 * (button_w + TASKBAR_GAP);
+        let focused = window.handle == server.focused;
+        let background = draw::gray(if focused { 15 } else { 7 });
+        let foreground = draw::gray(if focused { 0 } else { 14 });
+        list.fill(x, bar_y, button_w as u32, TASKBAR_H, background);
+        let max_chars = if button_w > 8 {
+            ((button_w - 8) / 8) as usize
+        } else {
+            0
+        };
+        let title_len = window.title_len.min(max_chars);
+        if title_len > 0 {
+            list.text(x + 4, bar_y, foreground, &window.title[..title_len]);
+        }
+    }
+
+    let clock = format_clock(clock_minute);
+    list.text(width - TASKBAR_PAD - CLOCK_WIDTH, bar_y, draw::gray(0), &clock);
 }
 
 struct List {
@@ -659,13 +811,14 @@ fn composite(server: &mut Server) {
         draw_window(&mut list, window, server.focused == window.handle);
     }
 
-    let bar_y = height - TASKBAR_H as i32;
-    list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
-    list.text(4, bar_y, draw::gray(0), b"seVer");
+    let clock_minute = current_minute();
+    draw_taskbar(&mut list, server, clock_minute);
 
     let status = list.submit();
     if status != draw::status::OK {
         console::write_str("kernel: composite failed\n");
         halt(1);
     }
+    server.clock_minute = clock_minute;
+    server.dirty = false;
 }
