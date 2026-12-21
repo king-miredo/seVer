@@ -12,7 +12,8 @@ use sver_vm::syscall::{
     ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NOT_FOUND, ERR_NO_SPACE,
     ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ,
     FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT,
-    WINDOW_SET_TITLE, YIELD, is_error,
+    CONTROL_GET_TEXT, CONTROL_REMOVE, CONTROL_SET, CONTROL_SET_TEXT, WINDOW_SET_TITLE, YIELD,
+    is_error,
 };
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
@@ -72,6 +73,10 @@ fn syscall_name(number: u32) -> &'static str {
         WINDOW_SET_TITLE => "window_set_title",
         WINDOW_PRESENT => "window_present",
         WINDOW_GET_EVENT => "window_get_event",
+        CONTROL_SET => "control_set",
+        CONTROL_REMOVE => "control_remove",
+        CONTROL_GET_TEXT => "control_get_text",
+        CONTROL_SET_TEXT => "control_set_text",
         FILE_OPEN => "file_open",
         FILE_READ => "file_read",
         FILE_WRITE => "file_write",

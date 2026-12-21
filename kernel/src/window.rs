@@ -10,12 +10,14 @@ use core::cell::UnsafeCell;
 
 use sver_abi::draw::{self, HEADER_WORDS};
 use sver_abi::syscall::{
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, WINDOW_EVENT_BYTES, WINDOW_TITLE_MAX,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
+    WINDOW_TITLE_MAX, is_error,
 };
 use sver_abi::ui::{
-    EVENT_SLOTS, EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX,
-    REQUEST_WORDS, RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
-    UI_DOORBELL, UI_EVENT_RING, UI_REQUEST_RING, request,
+    CONTROL_ID_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, REQUEST_HEADER_WORDS,
+    REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_HEADER_WORDS, RING_READ,
+    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL, UI_EVENT_RING,
+    UI_REQUEST_RING, control_kind, request,
 };
 
 const MAX_WINDOWS: usize = 8;
@@ -138,6 +140,7 @@ static EVENT_RING: EventRing = EventRing {
     slots: UnsafeCell::new([[0; EVENT_WORDS]; EVENT_SLOTS]),
 };
 
+#[repr(align(16))]
 struct StageBuffer(UnsafeCell<[u8; STAGE_BYTES]>);
 
 // SAFETY: only the single kernel core uses the staging buffer, while
@@ -152,6 +155,16 @@ fn request_ring_addr() -> u32 {
 
 fn event_ring_addr() -> u32 {
     &EVENT_RING as *const EventRing as u32
+}
+
+/// Physical address of the kernel staging buffer, shared with the host for
+/// one synchronous control request at a time.
+fn stage_addr() -> u32 {
+    STAGE.0.get() as *const u8 as u32
+}
+
+fn stage_ptr() -> *mut u8 {
+    STAGE.0.get() as *mut u8
 }
 
 /// Reset window state and tell the host where the rings are.
@@ -238,6 +251,31 @@ fn post_create_and_wait(words: &[u32; REQUEST_WORDS], token: u32) -> Option<u32>
     }
 }
 
+/// Post one request and wait until the host has read it. Returns the reply
+/// value the host wrote. The kernel waits so a staging buffer shared with the
+/// host stays valid until the request is handled.
+fn post_and_wait(words: &[u32; REQUEST_WORDS]) -> u32 {
+    let header = &REQUEST_RING.header;
+    let write = loop {
+        let write = read_header(header, RING_WRITE);
+        let read = read_header(header, RING_READ);
+        if write.wrapping_sub(read) < REQUEST_SLOTS as u32 {
+            break write;
+        }
+        doorbell();
+    };
+    write_request_slot(write, words);
+    write_header(header, RING_WRITE, write.wrapping_add(1));
+    doorbell();
+    loop {
+        let read = read_header(header, RING_READ);
+        if read.wrapping_sub(write) != 0 {
+            return read_header(header, RING_REPLY_VALUE);
+        }
+        doorbell();
+    }
+}
+
 fn find_free(table: &Table) -> Option<usize> {
     (0..MAX_WINDOWS).find(|&index| !table.windows[index].open)
 }
@@ -257,7 +295,15 @@ fn find_window(table: &Table, handle: u32) -> Option<usize> {
 }
 
 /// Fill the fixed request header words.
-fn request_header(opcode: u32, owner: usize, handle: u32, arg0: u32, arg1: u32, arg2: u32) -> [u32; REQUEST_WORDS] {
+fn request_header(
+    opcode: u32,
+    owner: usize,
+    handle: u32,
+    arg0: u32,
+    arg1: u32,
+    arg2: u32,
+    arg3: u32,
+) -> [u32; REQUEST_WORDS] {
     let mut words = [0u32; REQUEST_WORDS];
     words[0] = opcode;
     words[1] = owner as u32;
@@ -265,6 +311,7 @@ fn request_header(opcode: u32, owner: usize, handle: u32, arg0: u32, arg1: u32, 
     words[3] = arg0;
     words[4] = arg1;
     words[5] = arg2;
+    words[6] = arg3;
     words
 }
 
@@ -310,6 +357,7 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
         packed_dims,
         title_len,
         token,
+        0,
     );
     put_data_bytes(&mut words, &title[..title_len as usize]);
     let handle = match post_create_and_wait(&words, token) {
@@ -337,7 +385,7 @@ pub fn set_title(owner: usize, root_pa: u32, handle: u32, title_ptr: u32, title_
     if lookup_owned(table, owner, handle).is_none() {
         return ERR_BAD_WINDOW;
     }
-    let mut words = request_header(request::WINDOW_SET_TITLE, owner, handle, title_len, 0, 0);
+    let mut words = request_header(request::WINDOW_SET_TITLE, owner, handle, title_len, 0, 0, 0);
     put_data_bytes(&mut words, &title[..title_len as usize]);
     post_request(&words);
     0
@@ -349,7 +397,7 @@ pub fn present(owner: usize, handle: u32) -> u32 {
     if lookup_owned(table, owner, handle).is_none() {
         return ERR_BAD_WINDOW;
     }
-    let words = request_header(request::WINDOW_PRESENT, owner, handle, 0, 0, 0);
+    let words = request_header(request::WINDOW_PRESENT, owner, handle, 0, 0, 0, 0);
     post_request(&words);
     0
 }
@@ -430,9 +478,157 @@ pub fn close_owned_by(owner: usize) {
     for index in 0..MAX_WINDOWS {
         if table.windows[index].open && table.windows[index].owner == owner {
             let handle = table.windows[index].handle;
-            let words = request_header(request::WINDOW_CLOSE, owner, handle, 0, 0, 0);
+            let words = request_header(request::WINDOW_CLOSE, owner, handle, 0, 0, 0, 0);
             post_request(&words);
             table.windows[index] = Window::empty();
         }
+    }
+}
+
+fn valid_control_kind(kind: u32) -> bool {
+    kind == control_kind::LABEL || kind == control_kind::BUTTON
+}
+
+/// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
+/// staging buffer. Returns false when the range is bad.
+pub fn control_set(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    desc_ptr: u32,
+    label_ptr: u32,
+    label_len: u32,
+) -> u32 {
+    if label_len as usize > CONTROL_TEXT_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let mut desc = [0u32; 4];
+    if !crate::copy_user_bytes(root_pa, desc_ptr, 16, desc.as_mut_ptr() as *mut u8) {
+        return ERR_BAD_BUFFER;
+    }
+    let kind = desc[0];
+    let id = desc[1];
+    let xy = desc[2];
+    let wh = desc[3];
+    if !valid_control_kind(kind)
+        || id == 0
+        || id > CONTROL_ID_MAX
+        || wh & 0xffff == 0
+        || wh >> 16 == 0
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if label_len > 0 && !crate::copy_user_bytes(root_pa, label_ptr, label_len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let mut words = request_header(
+        request::CONTROL_SET,
+        owner,
+        handle,
+        (label_len << 16) | kind,
+        id,
+        xy,
+        wh,
+    );
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Remove control `id` from the window owned by `owner`.
+pub fn control_remove(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::CONTROL_REMOVE, owner, handle, id, 0, 0, 0);
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Copy the text of control `id` to the user buffer at `ptr`.
+pub fn control_get_text(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    id: u32,
+    ptr: u32,
+    len: u32,
+) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let cap = len.min(CONTROL_TEXT_MAX as u32);
+    let words = request_header(
+        request::CONTROL_GET_TEXT,
+        owner,
+        handle,
+        id,
+        cap,
+        stage_addr(),
+        0,
+    );
+    let length = post_and_wait(&words);
+    if is_error(length) {
+        return length;
+    }
+    if length > len {
+        return ERR_TOO_SMALL;
+    }
+    if length > 0 && !crate::copy_bytes_to_user(root_pa, stage_ptr(), ptr, length) {
+        return ERR_BAD_BUFFER;
+    }
+    length
+}
+
+/// Set the text of control `id` from the user bytes at `ptr`.
+pub fn control_set_text(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    id: u32,
+    ptr: u32,
+    len: u32,
+) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX || len as usize > CONTROL_TEXT_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let words = request_header(
+        request::CONTROL_SET_TEXT,
+        owner,
+        handle,
+        id,
+        len,
+        stage_addr(),
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
     }
 }

@@ -30,7 +30,8 @@ mod imp {
 
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
-        self, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, is_error,
+        self, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE,
+        WINDOW_EVENT_PRESS, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -192,6 +193,12 @@ mod imp {
         /// Raw keyboard event word. Use `abi::input` helpers to decode it.
         Key(u32),
         Mouse { x: i32, y: i32, buttons: u32 },
+        /// A control was pressed. `data` is 1 for a click or the Enter/Space key.
+        Press { control: u32, data: u32 },
+        /// A control text changed. `data` is event-specific.
+        Change { control: u32, data: u32 },
+        /// A list item was selected. `data` is the item index.
+        Select { control: u32, data: u32 },
     }
 
     /// A handle to one app window.
@@ -224,6 +231,45 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Create or update a control. `kind` is a `abi::ui::control_kind`
+        /// value; `id` is 1 to 65535. The rectangle is in client coordinates.
+        #[allow(clippy::too_many_arguments)]
+        pub fn control_set(
+            &self,
+            kind: u32,
+            id: u32,
+            x: u16,
+            y: u16,
+            w: u16,
+            h: u16,
+            label: &[u8],
+        ) -> Result<(), u32> {
+            let result = syscall::control_set(self.handle, kind, id, x, y, w, h, label);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Remove the control with `id`.
+        pub fn control_remove(&self, id: u32) -> Result<(), u32> {
+            let result = syscall::control_remove(self.handle, id);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the text of control `id` into `buf`. Returns the byte count.
+        pub fn control_get_text(&self, id: u32, buf: &mut [u8]) -> Result<usize, u32> {
+            let result = syscall::control_get_text(self.handle, id, buf);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result as usize)
+            }
+        }
+
+        /// Set the text of control `id`.
+        pub fn control_set_text(&self, id: u32, text: &[u8]) -> Result<(), u32> {
+            let result = syscall::control_set_text(self.handle, id, text);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
         /// Pop the next event. Returns `Ok(None)` when no event is ready.
         pub fn next_event(&self) -> Result<Option<Event>, u32> {
             let mut record = [0u32; 4];
@@ -241,6 +287,18 @@ mod imp {
                     x: record[1] as i32,
                     y: record[2] as i32,
                     buttons: record[3],
+                },
+                WINDOW_EVENT_PRESS => Event::Press {
+                    control: record[1],
+                    data: record[2],
+                },
+                WINDOW_EVENT_CHANGE => Event::Change {
+                    control: record[1],
+                    data: record[2],
+                },
+                WINDOW_EVENT_SELECT => Event::Select {
+                    control: record[1],
+                    data: record[2],
                 },
                 _ => return Ok(None),
             };

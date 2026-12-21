@@ -359,6 +359,10 @@ mod tests {
         assert_eq!(FILE_DELETE, 15);
         assert_eq!(APP_LAUNCH, 16);
         assert_eq!(APP_ARG, 17);
+        assert_eq!(CONTROL_SET, 18);
+        assert_eq!(CONTROL_REMOVE, 19);
+        assert_eq!(CONTROL_GET_TEXT, 20);
+        assert_eq!(CONTROL_SET_TEXT, 21);
         assert_eq!(ERR_BAD_BUFFER, u32::MAX);
         assert_eq!(ERR_BAD_NUMBER, u32::MAX - 1);
         assert_eq!(ERR_BAD_WINDOW, u32::MAX - 2);
@@ -377,6 +381,9 @@ mod tests {
         assert_eq!(WINDOW_EVENT_CLOSE, 1);
         assert_eq!(WINDOW_EVENT_KEY, 2);
         assert_eq!(WINDOW_EVENT_MOUSE, 3);
+        assert_eq!(WINDOW_EVENT_PRESS, 4);
+        assert_eq!(WINDOW_EVENT_CHANGE, 5);
+        assert_eq!(WINDOW_EVENT_SELECT, 6);
         assert_eq!(WINDOW_EVENT_BYTES, 16);
         assert_eq!(WINDOW_TITLE_MAX, 31);
     }

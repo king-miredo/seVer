@@ -54,6 +54,18 @@ pub const APP_LAUNCH: u32 = 16;
 /// Copy the current process's launch argument into the user buffer at `a0`,
 /// length `a1`. Returns the byte count or an error.
 pub const APP_ARG: u32 = 17;
+/// Create or update a control in window `a0`. `a1` points to a 4-word
+/// descriptor `[kind, id, (y << 16) | x, (h << 16) | w]`, `a2` is the label
+/// address and `a3` the label length. Returns 0 or an error.
+pub const CONTROL_SET: u32 = 18;
+/// Remove control `a1` from window `a0`. Returns 0 or an error.
+pub const CONTROL_REMOVE: u32 = 19;
+/// Read the text of control `a1` in window `a0` into the user buffer at `a2`,
+/// length `a3`. Returns the byte count or an error.
+pub const CONTROL_GET_TEXT: u32 = 20;
+/// Set the text of control `a1` in window `a0` from the user address `a2`,
+/// length `a3`. Returns 0 or an error.
+pub const CONTROL_SET_TEXT: u32 = 21;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -90,6 +102,15 @@ pub const WINDOW_EVENT_KEY: u32 = 2;
 /// A mouse change. Word 1 is signed client X, word 2 is signed client Y, and
 /// word 3 is the `input::mouse_button` state bits.
 pub const WINDOW_EVENT_MOUSE: u32 = 3;
+/// A control was pressed. Word 1 is the control id, word 2 is data (1 for a
+/// left click or the Enter/Space key), and word 3 is 0.
+pub const WINDOW_EVENT_PRESS: u32 = 4;
+/// A control text changed. Word 1 is the control id, word 2 is data and word
+/// 3 is 0.
+pub const WINDOW_EVENT_CHANGE: u32 = 5;
+/// A list item was selected. Word 1 is the control id, word 2 is the item
+/// index and word 3 is 0.
+pub const WINDOW_EVENT_SELECT: u32 = 6;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -285,4 +306,62 @@ pub fn app_launch(app: &[u8], arg: &[u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn app_arg(buf: &mut [u8]) -> u32 {
     call(APP_ARG, buf.as_mut_ptr() as u32, buf.len() as u32, 0, 0)
+}
+
+/// Create or update a control in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set(
+    window: u32,
+    kind: u32,
+    id: u32,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    label: &[u8],
+) -> u32 {
+    let desc = [
+        kind,
+        id,
+        ((y as u32) << 16) | x as u32,
+        ((h as u32) << 16) | w as u32,
+    ];
+    call(
+        CONTROL_SET,
+        window,
+        desc.as_ptr() as u32,
+        label.as_ptr() as u32,
+        label.len() as u32,
+    )
+}
+
+/// Remove control `id` from `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_remove(window: u32, id: u32) -> u32 {
+    call(CONTROL_REMOVE, window, id, 0, 0)
+}
+
+/// Read the text of control `id` in `window` into `buf`. Returns the byte
+/// count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_get_text(window: u32, id: u32, buf: &mut [u8]) -> u32 {
+    call(
+        CONTROL_GET_TEXT,
+        window,
+        id,
+        buf.as_mut_ptr() as u32,
+        buf.len() as u32,
+    )
+}
+
+/// Set the text of control `id` in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_text(window: u32, id: u32, text: &[u8]) -> u32 {
+    call(
+        CONTROL_SET_TEXT,
+        window,
+        id,
+        text.as_ptr() as u32,
+        text.len() as u32,
+    )
 }

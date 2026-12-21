@@ -55,6 +55,21 @@ pub const EVENT_WORDS: usize = 8;
 /// Largest window title in bytes.
 pub const TITLE_MAX: usize = 31;
 
+/// Largest number of controls in one window.
+pub const CONTROL_MAX: usize = 32;
+/// Largest control label or text length in bytes.
+pub const CONTROL_TEXT_MAX: usize = 255;
+/// Largest control id. Id 0 is invalid.
+pub const CONTROL_ID_MAX: u32 = 65535;
+
+/// Control kinds for control requests.
+pub mod control_kind {
+    /// Static text. The control text is drawn at the control rectangle.
+    pub const LABEL: u32 = 1;
+    /// Push button. A click focuses it and sends a press event.
+    pub const BUTTON: u32 = 2;
+}
+
 /// Request opcodes. The first 8 words of a request slot are the header; the
 /// rest is op-specific data.
 pub mod request {
@@ -70,6 +85,24 @@ pub mod request {
     pub const WINDOW_CLOSE: u32 = 3;
     /// Composite the screen and present `handle`.
     pub const WINDOW_PRESENT: u32 = 4;
+    /// Create or update a control. `arg0` packs `(label_len << 16) | kind`,
+    /// `arg1` is the control id, `arg2` packs `(y << 16) | x`, `arg3` packs
+    /// `(h << 16) | w`, and data word `REQUEST_HEADER_WORDS` is the guest
+    /// physical address of the label bytes in kernel RAM. The host replies 1
+    /// when it stored the control and 0 when it rejected it.
+    pub const CONTROL_SET: u32 = 5;
+    /// Remove control `arg0` from `handle`. The host replies 1 when it removed
+    /// the control and 0 when the control does not exist.
+    pub const CONTROL_REMOVE: u32 = 6;
+    /// Read the text of control `arg0`. `arg1` is the buffer size, `arg2` is
+    /// the guest physical address of the buffer in kernel RAM. The host writes
+    /// up to `arg1` bytes there and replies with the full text length, or an
+    /// error value when the control does not exist.
+    pub const CONTROL_GET_TEXT: u32 = 7;
+    /// Set the text of control `arg0`. `arg1` is the byte length, `arg2` is
+    /// the guest physical address of the text in kernel RAM. The host replies
+    /// 1 when it stored the text and 0 when the control does not exist.
+    pub const CONTROL_SET_TEXT: u32 = 8;
 }
 
 /// Byte offset of the slots after the ring header.

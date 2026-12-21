@@ -21,8 +21,9 @@ use core::cell::UnsafeCell;
 use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT,
-    FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE,
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_REMOVE, CONTROL_SET,
+    CONTROL_SET_TEXT, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE,
+    FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE,
     WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
@@ -556,6 +557,16 @@ fn handle_syscall(frame: *mut TrapFrame) {
         WINDOW_PRESENT => window::present(current, arg0),
         WINDOW_GET_EVENT => {
             window::get_event(current, root_pa(state, current), arg0, arg1, arg2)
+        }
+        CONTROL_SET => {
+            window::control_set(current, root_pa(state, current), arg0, arg1, arg2, arg3)
+        }
+        CONTROL_REMOVE => window::control_remove(current, arg0, arg1),
+        CONTROL_GET_TEXT => {
+            window::control_get_text(current, root_pa(state, current), arg0, arg1, arg2, arg3)
+        }
+        CONTROL_SET_TEXT => {
+            window::control_set_text(current, root_pa(state, current), arg0, arg1, arg2, arg3)
         }
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
