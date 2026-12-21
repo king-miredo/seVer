@@ -102,6 +102,7 @@ pub mod draw;
 pub mod file;
 pub mod input;
 pub mod syscall;
+pub mod ui;
 
 pub mod console {
     use super::CONSOLE_ADDR;

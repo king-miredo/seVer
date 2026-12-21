@@ -19,6 +19,7 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
     ERR_TOO_SMALL,
 };
+use sver_abi::ui::{UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING};
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
@@ -376,6 +377,8 @@ pub struct Bus {
     file_op: u32,
     file_args: [u32; 4],
     file_result: u32,
+    ui_request_ring: u32,
+    ui_event_ring: u32,
 }
 
 impl Bus {
@@ -421,7 +424,41 @@ impl Bus {
             file_op: 0,
             file_args: [0; 4],
             file_result: 0,
+            ui_request_ring: 0,
+            ui_event_ring: 0,
         }
+    }
+
+    /// Create a surface for the host UI service. Returns the handle or
+    /// `NO_SURFACE`.
+    pub fn ui_create_surface(&mut self, width: u32, height: u32) -> u32 {
+        self.display.create_surface(width, height)
+    }
+
+    /// Destroy a surface for the host UI service.
+    pub fn ui_destroy_surface(&mut self, handle: u32) -> bool {
+        self.display.destroy_surface(handle)
+    }
+
+    /// Run a draw list from the host UI service directly on the draw engine.
+    /// Returns a `draw::status` code.
+    pub fn ui_submit_draw_list(&mut self, words: &[u32]) -> u32 {
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for word in words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        self.display.run_draw_list(&bytes)
+    }
+
+    /// Pop the next keyboard event for the host UI service. Returns 0 when
+    /// the queue is empty.
+    pub fn ui_take_key_event(&mut self) -> u32 {
+        self.key_events.borrow_mut().pop_front().unwrap_or(0)
+    }
+
+    /// Mouse position and button bits for the host UI service.
+    pub fn ui_mouse(&self) -> (u32, u32, u32) {
+        (self.mouse_x, self.mouse_y, self.mouse_buttons)
     }
 
     /// Attach the host file backend. The file bridge registers are always
@@ -554,6 +591,10 @@ impl Bus {
         (sver_abi::WALL_CLOCK_BASE..WALL_CLOCK_REGS_END).contains(&addr)
     }
 
+    fn in_ui_regs(addr: u32) -> bool {
+        (UI_REQUEST_RING..UI_REGS_END).contains(&addr)
+    }
+
     fn in_any_device_regs(addr: u32) -> bool {
         Self::in_display_regs(addr)
             || Self::in_timer_regs(addr)
@@ -561,6 +602,7 @@ impl Bus {
             || Self::in_input_regs(addr)
             || Self::in_file_regs(addr)
             || Self::in_wall_clock_regs(addr)
+            || Self::in_ui_regs(addr)
     }
 
     fn ramp_index(addr: u32) -> Option<usize> {
@@ -640,6 +682,10 @@ impl Bus {
             WALL_CLOCK_SECONDS_HI => Ok((self.wall_clock >> 32) as u32),
             WALL_CLOCK_OFFSET_MIN => Ok(self.utc_offset_minutes as u32),
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
+            UI_REQUEST_RING => Ok(self.ui_request_ring),
+            UI_EVENT_RING => Ok(self.ui_event_ring),
+            UI_DOORBELL => Ok(0),
+            _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
                     let frame = self.display.frame();
@@ -813,6 +859,22 @@ impl Bus {
             FILE_RESULT | FILE_AVAILABLE => Err(BusError::BadAccess { addr }),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
+            UI_REQUEST_RING => {
+                self.ui_request_ring = value;
+                Ok(())
+            }
+            UI_EVENT_RING => {
+                self.ui_event_ring = value;
+                Ok(())
+            }
+            UI_DOORBELL => {
+                if value != 1 {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.frame_pending = true;
+                Ok(())
+            }
+            _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
                 if let Some(offset) = self.fb_offset(addr, 4) {

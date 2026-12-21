@@ -5,6 +5,7 @@ mod debug;
 mod folder;
 mod image;
 mod input;
+mod ui;
 
 use std::env;
 use std::fs;
@@ -384,6 +385,7 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
 
 fn run(config: Config) -> Result<u8, String> {
     let mut machine = prepare_machine(&config)?;
+    let mut ui = ui::UiService::new();
 
     let mut window: Option<HostWindow> = None;
     let mut pixels: Vec<u32> = Vec::new();
@@ -395,6 +397,7 @@ fn run(config: Config) -> Result<u8, String> {
         }
         let budget = (config.max_steps - total_steps).min(RUN_CHUNK);
         let (seconds, offset_minutes) = clock::now();
+        let minute = ui::local_minute(seconds, offset_minutes);
         machine.bus.set_wall_time(seconds, offset_minutes);
         let result = machine
             .run(budget)
@@ -404,6 +407,7 @@ fn run(config: Config) -> Result<u8, String> {
             RunResult::Halted { code, .. } => return Ok(code),
             RunResult::Presented { steps } => {
                 total_steps += steps;
+                let _ = ui.service(&mut machine.bus, minute);
                 show_frame(&mut window, &mut pixels, machine.bus.display(), config.scale)?;
                 let win = window.as_mut().expect("show_frame opens the window");
                 win.poll();
@@ -414,7 +418,17 @@ fn run(config: Config) -> Result<u8, String> {
             }
             RunResult::StepLimit { steps } => {
                 total_steps += steps;
-                if let Some(win) = window.as_mut() {
+                let changed = ui.service(&mut machine.bus, minute);
+                if window.is_some() {
+                    if changed {
+                        show_frame(
+                            &mut window,
+                            &mut pixels,
+                            machine.bus.display(),
+                            config.scale,
+                        )?;
+                    }
+                    let win = window.as_mut().expect("window exists");
                     win.poll();
                     if !win.is_open() {
                         return Ok(0);

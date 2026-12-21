@@ -9,9 +9,9 @@
 //! round-robin order, restores that frame, and returns with `sret`.
 //!
 //! Apps use `ecall` to create windows, submit draw lists, present, poll
-//! events, use files, start other apps, yield and exit. The kernel window
-//! server composites the desktop, windows and task bar, and handles mouse
-//! focus, title-bar dragging and the close box.
+//! events, use files, start other apps, yield and exit. The kernel forwards
+//! window requests to the host UI service in the runner through a request
+//! ring in kernel RAM. Host events come back through an event ring.
 
 #![no_std]
 #![no_main]
@@ -494,8 +494,7 @@ fn handle_timer(frame: *mut TrapFrame) {
     let current = state.current;
     copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
     arm_timer();
-    window::poll_input();
-    window::tick();
+    window::poll_events();
 
     match next_runnable(state, current) {
         Some(next) => switch_to(state, frame, next),

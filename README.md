@@ -9,8 +9,8 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `sdk/` - `sver-sdk` crate: the app SDK. Provides startup, panic handling, window and event wrappers, draw list helpers and the raw `sver-abi` re-export. `sdk/template/` holds the `sver app new` source template.
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
-- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window, feeds keyboard/mouse input, and has the app CLI (`src/app.rs`), debug monitor (`src/debug.rs`), image backend/tools (`src/image.rs`) and folder backend (`src/folder.rs`).
-- `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to four user-mode processes with their own page tables, switches them on the timer interrupt, handles draw, window, file and app syscalls, and composites floating windows with a small window server. It builds to a flat binary at `0x8000_0000`.
+- `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window, feeds keyboard/mouse input, and has the app CLI (`src/app.rs`), debug monitor (`src/debug.rs`), image backend/tools (`src/image.rs`), host UI service (`src/ui.rs`: windows, task bar, input, UI channel) and folder backend (`src/folder.rs`).
+- `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to four user-mode processes with their own page tables, switches them on the timer interrupt, handles draw, window, file and app syscalls, and forwards window requests to the host UI service through rings in kernel RAM. It builds to a flat binary at `0x8000_0000`.
 - `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
@@ -72,6 +72,7 @@ Device map:
 | `0x1000_0600` | Wall clock seconds low | 32-bit load: seconds since 1970, low word |
 | `0x1000_0604` | Wall clock seconds high | 32-bit load: seconds since 1970, high word |
 | `0x1000_0608` | Wall clock local UTC offset | 32-bit load: signed minutes, for example -300 for UTC-5 |
+| `0x1000_0700` | UI channel registers | 32-bit registers, see below |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
@@ -79,6 +80,13 @@ The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
 pending while `mtime >= mtimecmp`. The wall-clock registers are read-only and
 supervisor-only. The runner sets them from the host clock before each run
 chunk. Values start at 0. Other widths and writes fault.
+
+The UI channel at `0x1000_0700` links the kernel and the host UI service.
+`+0x00` holds the physical address of the request ring, `+0x04` the address
+of the event ring (both read/write, supervisor-only), and `+0x08` is a
+doorbell: a 32-bit store of 1 wakes the host UI service. Both rings are
+fixed-size arrays in kernel RAM with a 4-word header and fixed slots; the
+layout is in `sver-abi::ui`.
 
 Device rules:
 

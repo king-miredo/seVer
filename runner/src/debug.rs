@@ -17,6 +17,7 @@ use sver_vm::syscall::{
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
 use crate::cli::Config;
+use crate::ui::UiService;
 
 const MAX_BREAKPOINTS: usize = 16;
 const MAX_DUMP_WORDS: u32 = 256;
@@ -51,6 +52,7 @@ struct Monitor {
     pixel_scale: u32,
     max_steps: u64,
     total_steps: u64,
+    ui: UiService,
 }
 
 fn privilege_name(privilege: Privilege) -> &'static str {
@@ -180,7 +182,14 @@ impl Monitor {
             pixel_scale: config.scale,
             max_steps: config.max_steps,
             total_steps: 0,
+            ui: UiService::new(),
         }
+    }
+
+    fn service_ui(&mut self) -> bool {
+        let (seconds, offset_minutes) = crate::clock::now();
+        let minute = crate::ui::local_minute(seconds, offset_minutes);
+        self.ui.service(&mut self.machine.bus, minute)
     }
 
     fn print_position(&self) {
@@ -344,12 +353,16 @@ impl Monitor {
                 }
                 RunResult::Presented { steps } => {
                     self.total_steps += steps;
+                    let _ = self.service_ui();
                     if !self.show_frame()? {
                         return Ok(Stop::WindowClosed);
                     }
                 }
                 RunResult::StepLimit { steps } => {
                     self.total_steps += steps;
+                    if self.service_ui() && !self.show_frame()? {
+                        return Ok(Stop::WindowClosed);
+                    }
                 }
                 RunResult::Breakpoint { steps, .. } => {
                     self.total_steps += steps;
@@ -383,6 +396,7 @@ impl Monitor {
             }
             RunResult::Presented { steps } => {
                 self.total_steps += steps;
+                let _ = self.service_ui();
                 if !self.show_frame()? {
                     Ok(StepOutcome::WindowClosed)
                 } else {
@@ -391,7 +405,11 @@ impl Monitor {
             }
             RunResult::StepLimit { steps } => {
                 self.total_steps += steps;
-                Ok(StepOutcome::Paused)
+                if self.service_ui() && !self.show_frame()? {
+                    Ok(StepOutcome::WindowClosed)
+                } else {
+                    Ok(StepOutcome::Paused)
+                }
             }
             RunResult::Breakpoint { .. } => unreachable!("step uses no breakpoints"),
         }
