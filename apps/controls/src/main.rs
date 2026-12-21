@@ -95,19 +95,12 @@ fn draw_area_content(list: &mut DrawList, top: u32) {
     }
 }
 
-fn show_scroll(window: &Window) {
-    match window.control_scroll_get(AREA_ID) {
-        Ok(top) => {
-            let mut digits = [0u8; 10];
-            let len = format_count(top, &mut digits);
-            let _ = syscall::console_write(b"controls: scroll=");
-            let _ = syscall::console_write(&digits[..len]);
-            let _ = syscall::console_write(b"\n");
-        }
-        Err(_) => {
-            let _ = syscall::console_write(b"controls: scroll read failed\n");
-        }
-    }
+fn show_scroll(top: u32) {
+    let mut digits = [0u8; 10];
+    let len = format_count(top, &mut digits);
+    let _ = syscall::console_write(b"controls: scroll=");
+    let _ = syscall::console_write(&digits[..len]);
+    let _ = syscall::console_write(b"\n");
 }
 
 fn show_selected(window: &Window) {
@@ -159,6 +152,14 @@ pub extern "C" fn sver_main() -> ! {
         b"Scroll",
     );
     let _ = window.control_scroll_set(AREA_ID, AREA_CONTENT_H);
+    // Draw the window background once. Each redraw then replaces only the
+    // clipped scroll area content, so the content is never shown cleared.
+    list.begin(handle);
+    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
+    if list.submit().is_err() {
+        syscall::exit(1);
+    }
+    let mut top = window.control_scroll_get(AREA_ID).unwrap_or(0);
     let mut count = 0u32;
 
     loop {
@@ -181,9 +182,10 @@ pub extern "C" fn sver_main() -> ! {
                         show_selected(&window);
                     }
                 }
-                Ok(Some(Event::Scroll { control, .. })) => {
+                Ok(Some(Event::Scroll { control, data })) => {
                     if control == AREA_ID {
-                        show_scroll(&window);
+                        top = data;
+                        show_scroll(top);
                     }
                 }
                 Ok(Some(Event::Change { control, .. })) => {
@@ -206,12 +208,6 @@ pub extern "C" fn sver_main() -> ! {
                 Err(_) => syscall::exit(1),
             }
         }
-        list.begin(handle);
-        list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
-        if list.submit().is_err() {
-            syscall::exit(1);
-        }
-        let top = window.control_scroll_get(AREA_ID).unwrap_or(0);
         list.begin(handle);
         list.clip(
             AREA_X + 1,
