@@ -78,6 +78,13 @@ pub const CONTROL_SCROLL_SET: u32 = 24;
 /// Read the scroll position in pixels of scroll area `a1` in window `a0`.
 /// Returns the scroll position or an error.
 pub const CONTROL_SCROLL_GET: u32 = 25;
+/// Show a modal dialog for window `a0`. `a1` is the kind (`DIALOG_ALERT` or
+/// `DIALOG_CONFIRM`), `a2` is the button mask (0 for alert; `DIALOG_BUTTON_YES`,
+/// `DIALOG_BUTTON_NO` and `DIALOG_BUTTON_CANCEL` bits for confirm), and `a3`
+/// points to a 4-word descriptor `[title_ptr, title_len, message_ptr,
+/// message_len]`. The answer arrives later as a `WINDOW_EVENT_DIALOG` event.
+/// Returns 0 or an error.
+pub const DIALOG_REQUEST: u32 = 26;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -95,6 +102,18 @@ pub const ERR_BAD_PATH: u32 = u32::MAX - 5;
 pub const ERR_NOT_FOUND: u32 = u32::MAX - 6;
 /// The list buffer is too small for all directory entries.
 pub const ERR_TOO_SMALL: u32 = u32::MAX - 7;
+/// Alert dialog: one OK button. Pass 0 as the button mask.
+pub const DIALOG_ALERT: u32 = 1;
+/// Confirm dialog: shows the buttons in the button mask.
+pub const DIALOG_CONFIRM: u32 = 2;
+/// Dialog answer button: OK (the only button of an alert dialog).
+pub const DIALOG_BUTTON_OK: u32 = 1;
+/// Dialog button mask bit and answer for a confirm dialog: Yes.
+pub const DIALOG_BUTTON_YES: u32 = 2;
+/// Dialog button mask bit and answer for a confirm dialog: No.
+pub const DIALOG_BUTTON_NO: u32 = 4;
+/// Dialog button mask bit and answer for a confirm dialog: Cancel.
+pub const DIALOG_BUTTON_CANCEL: u32 = 8;
 /// The host file operation failed, or the runner has no host folder.
 pub const ERR_IO: u32 = u32::MAX - 8;
 /// No free file descriptor or host file handle is available.
@@ -126,6 +145,10 @@ pub const WINDOW_EVENT_SELECT: u32 = 6;
 /// A scroll area was scrolled. Word 1 is the control id, word 2 is the new
 /// scroll position in pixels and word 3 is 0.
 pub const WINDOW_EVENT_SCROLL: u32 = 7;
+/// A dialog was answered. Word 1 is the button value (`DIALOG_BUTTON_OK`,
+/// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`) and
+/// words 2 and 3 are 0.
+pub const WINDOW_EVENT_DIALOG: u32 = 8;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -412,4 +435,25 @@ pub fn control_scroll_set(window: u32, id: u32, content_h: u32) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_scroll_get(window: u32, id: u32) -> u32 {
     call(CONTROL_SCROLL_GET, window, id, 0, 0)
+}
+
+/// Show a modal dialog. `kind` is `DIALOG_ALERT` or `DIALOG_CONFIRM`;
+/// `buttons` is 0 for alert or a mask of `DIALOG_BUTTON_YES`,
+/// `DIALOG_BUTTON_NO` and `DIALOG_BUTTON_CANCEL` for confirm. Returns 0 or an
+/// error. The answer arrives as a `WINDOW_EVENT_DIALOG` event.
+#[cfg(target_arch = "riscv32")]
+pub fn dialog_request(
+    window: u32,
+    kind: u32,
+    buttons: u32,
+    title: &[u8],
+    message: &[u8],
+) -> u32 {
+    let desc = [
+        title.as_ptr() as u32,
+        title.len() as u32,
+        message.as_ptr() as u32,
+        message.len() as u32,
+    ];
+    call(DIALOG_REQUEST, window, kind, buttons, desc.as_ptr() as u32)
 }

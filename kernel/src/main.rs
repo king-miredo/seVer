@@ -23,7 +23,7 @@ use sver_abi::console;
 use sver_abi::syscall::{
     APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR,
     CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT,
-    DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER,
+    DIALOG_REQUEST, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER,
     EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT,
     FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
@@ -575,6 +575,14 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         CONTROL_SCROLL_SET => window::control_scroll_set(current, arg0, arg1, arg2),
         CONTROL_SCROLL_GET => window::control_scroll_get(current, arg0, arg1),
+        DIALOG_REQUEST => window::dialog_request(
+            current,
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        ),
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_WRITE => files::write(current, root_pa(state, current), arg0, arg1, arg2),

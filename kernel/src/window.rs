@@ -10,14 +10,15 @@ use core::cell::UnsafeCell;
 
 use sver_abi::draw::{self, HEADER_WORDS};
 use sver_abi::syscall::{
+    DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, DIALOG_CONFIRM,
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
     WINDOW_TITLE_MAX, is_error,
 };
 use sver_abi::ui::{
-    CONTROL_ID_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, REQUEST_HEADER_WORDS,
-    REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_HEADER_WORDS, RING_READ,
-    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL, UI_EVENT_RING,
-    UI_REQUEST_RING, control_kind, request,
+    CONTROL_ID_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
+    EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
+    RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
+    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request,
 };
 
 const MAX_WINDOWS: usize = 8;
@@ -740,4 +741,71 @@ pub fn control_scroll_get(owner: usize, handle: u32, id: u32) -> u32 {
         0,
     );
     post_and_wait(&words)
+}
+
+/// Ask the host UI service to show a modal dialog for the window owned by
+/// `owner`. `desc_ptr` points to `[title_ptr, title_len, message_ptr,
+/// message_len]`. Returns 0 or an error.
+pub fn dialog_request(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    kind: u32,
+    buttons: u32,
+    desc_ptr: u32,
+) -> u32 {
+    let valid_buttons = match kind {
+        DIALOG_ALERT => buttons == 0,
+        DIALOG_CONFIRM => {
+            buttons != 0
+                && buttons & !(DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL) == 0
+        }
+        _ => false,
+    };
+    if !valid_buttons {
+        return ERR_BAD_COMMAND;
+    }
+    let mut desc = [0u32; 4];
+    if !crate::copy_user_bytes(root_pa, desc_ptr, 16, desc.as_mut_ptr() as *mut u8) {
+        return ERR_BAD_BUFFER;
+    }
+    let title_ptr = desc[0];
+    let title_len = desc[1];
+    let message_ptr = desc[2];
+    let message_len = desc[3];
+    if title_len as usize > DIALOG_TITLE_MAX || message_len as usize > DIALOG_MESSAGE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if title_len > 0 && !crate::copy_user_bytes(root_pa, title_ptr, title_len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    if message_len > 0
+        && !crate::copy_user_bytes(
+            root_pa,
+            message_ptr,
+            message_len,
+            stage_ptr().wrapping_add(title_len as usize),
+        )
+    {
+        return ERR_BAD_BUFFER;
+    }
+    let mut words = request_header(
+        request::DIALOG_REQUEST,
+        owner,
+        handle,
+        kind,
+        buttons,
+        title_len,
+        message_len,
+    );
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
 }

@@ -7,7 +7,7 @@
 #![no_main]
 
 use sver_sdk::abi::draw::gray;
-use sver_sdk::abi::syscall;
+use sver_sdk::abi::syscall::{self, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES};
 use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, SCROLL_AREA, TEXT_FIELD};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
@@ -22,6 +22,7 @@ const RESET_ID: u32 = 4;
 const NAME_ID: u32 = 5;
 const LIST_ID: u32 = 6;
 const AREA_ID: u32 = 7;
+const DIALOG_ID: u32 = 8;
 const AREA_X: i32 = 224;
 const AREA_Y: i32 = 12;
 const AREA_W: u32 = 84;
@@ -129,8 +130,9 @@ pub extern "C" fn sver_main() -> ! {
     let handle = window.handle();
     let _ = window.control_set(LABEL, LABEL_ID, 12, 12, 88, 16, b"Count:");
     let _ = window.control_set(LABEL, COUNT_ID, 108, 12, 80, 16, b"0");
-    let _ = window.control_set(BUTTON, ADD_ID, 12, 44, 96, 20, b"Add one");
-    let _ = window.control_set(BUTTON, RESET_ID, 116, 44, 80, 20, b"Reset");
+    let _ = window.control_set(BUTTON, ADD_ID, 12, 44, 76, 20, b"Add one");
+    let _ = window.control_set(BUTTON, RESET_ID, 96, 44, 48, 20, b"Reset");
+    let _ = window.control_set(BUTTON, DIALOG_ID, 152, 44, 56, 20, b"Dialog");
     let _ = window.control_set(TEXT_FIELD, NAME_ID, 12, 76, 200, 18, b"Your name");
     let _ = window.control_set(LIST, LIST_ID, 12, 104, 200, 72, b"Pick one");
     for item in [
@@ -175,6 +177,9 @@ pub extern "C" fn sver_main() -> ! {
                         show_count(&window, count);
                     } else if control == LIST_ID {
                         show_selected(&window);
+                    } else if control == DIALOG_ID {
+                        let buttons = DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL;
+                        let _ = window.confirm(b"Confirm", b"Choose Yes, No or Cancel.", buttons);
                     }
                 }
                 Ok(Some(Event::Select { control, .. })) => {
@@ -187,6 +192,13 @@ pub extern "C" fn sver_main() -> ! {
                         top = data;
                         show_scroll(top);
                     }
+                }
+                Ok(Some(Event::Dialog { button })) => {
+                    let mut digits = [0u8; 10];
+                    let len = format_count(button, &mut digits);
+                    let _ = syscall::console_write(b"controls: dialog=");
+                    let _ = syscall::console_write(&digits[..len]);
+                    let _ = syscall::console_write(b"\n");
                 }
                 Ok(Some(Event::Change { control, .. })) => {
                     if control == NAME_ID {

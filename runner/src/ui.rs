@@ -10,14 +10,17 @@ use sver_vm::draw::{
     self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op,
 };
 use sver_vm::syscall::{
-    ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY,
-    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
+    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
+    WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS,
+    WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
-    CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX,
-    REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ,
-    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_EVENT_RING, UI_REQUEST_RING, control_kind,
-    event_slot_offset, request, request_slot_offset,
+    CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX,
+    EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
+    REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
+    UI_EVENT_RING, UI_REQUEST_RING, control_kind, event_slot_offset, request,
+    request_slot_offset,
 };
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
@@ -38,6 +41,11 @@ const SCROLLBAR_W: u32 = 12;
 const SCROLLBAR_BTN_H: u32 = 12;
 const SCROLLBAR_MIN_THUMB: u32 = 8;
 const SCROLL_STEP: u32 = 16;
+const DIALOG_W: u32 = 240;
+const DIALOG_PAD: u32 = 8;
+const DIALOG_BUTTON_H: u32 = 20;
+const DIALOG_BUTTON_GAP: i32 = 8;
+const DIALOG_BUTTON_PAD: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct Control {
@@ -73,6 +81,19 @@ struct ScrollAreaState {
     control: u32,
     content_h: u32,
     top: u32,
+}
+
+/// One open modal dialog.
+struct Dialog {
+    window: u32,
+    kind: u32,
+    buttons: u32,
+    title: [u8; DIALOG_TITLE_MAX],
+    title_len: usize,
+    message: [u8; DIALOG_MESSAGE_MAX],
+    message_len: usize,
+    /// Focused button index in the dialog's button list.
+    focus: usize,
 }
 
 impl Control {
@@ -151,6 +172,7 @@ pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
     scrolls: Vec<ScrollAreaState>,
+    dialogs: Vec<Dialog>,
     scroll_drag: u32,
     scroll_drag_control: u32,
     scroll_drag_offset: i32,
@@ -179,6 +201,7 @@ impl UiService {
             windows: [Window::empty(); MAX_WINDOWS],
             lists: Vec::new(),
             scrolls: Vec::new(),
+            dialogs: Vec::new(),
             scroll_drag: 0,
             scroll_drag_control: 0,
             scroll_drag_offset: 0,
@@ -634,6 +657,63 @@ impl UiService {
                     value,
                 }
             }
+            request::DIALOG_REQUEST => {
+                let kind = words[3];
+                let buttons = words[4];
+                let title_len = words[5] as usize;
+                let message_len = words[6] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let mut value = 0u32;
+                let valid_buttons = match kind {
+                    DIALOG_ALERT => buttons == 0,
+                    DIALOG_CONFIRM => {
+                        buttons != 0
+                            && buttons
+                                & !(DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL)
+                                == 0
+                    }
+                    _ => false,
+                };
+                if valid_buttons
+                    && title_len <= DIALOG_TITLE_MAX
+                    && message_len <= DIALOG_MESSAGE_MAX
+                    && !self
+                        .dialogs
+                        .iter()
+                        .any(|dialog| dialog.window == handle)
+                {
+                    if let Some(index) = self.find_window(handle) {
+                        let mut title = [0u8; DIALOG_TITLE_MAX];
+                        let mut message = [0u8; DIALOG_MESSAGE_MAX];
+                        if title_len > 0 {
+                            ram_read_bytes(bus, stage_pa, &mut title[..title_len]);
+                        }
+                        if message_len > 0 {
+                            ram_read_bytes(
+                                bus,
+                                stage_pa.wrapping_add(title_len as u32),
+                                &mut message[..message_len],
+                            );
+                        }
+                        self.dialogs.push(Dialog {
+                            window: handle,
+                            kind,
+                            buttons,
+                            title,
+                            title_len,
+                            message,
+                            message_len,
+                            focus: 0,
+                        });
+                        self.focus_window(index);
+                        value = 1;
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
             _ => Reply::none(),
         }
     }
@@ -698,6 +778,7 @@ impl UiService {
         self.windows[index] = Window::empty();
         self.lists.retain(|list| list.window != handle);
         self.scrolls.retain(|state| state.window != handle);
+        self.dialogs.retain(|dialog| dialog.window != handle);
         if self.focused == handle {
             self.focused = 0;
         }
@@ -1025,6 +1106,9 @@ impl UiService {
         if self.drag_handle != 0 {
             return None;
         }
+        if self.focused != 0 && self.dialog_index_for_window(self.focused).is_some() {
+            return None;
+        }
         if self.mouse_capture != 0 {
             return self.find_window(self.mouse_capture);
         }
@@ -1061,6 +1145,10 @@ impl UiService {
             }
             if let Some(index) = self.find_window(self.focused) {
                 let handle = self.windows[index].handle;
+                if let Some(dialog_index) = self.dialog_index_for_window(handle) {
+                    self.handle_dialog_key(dialog_index, event, bus, event_addr);
+                    continue;
+                }
                 let focus_id = self.windows[index].focus_control;
                 let mut consumed = false;
                 if focus_id != 0 && event_flags(event) & key_flag::RELEASED == 0 {
@@ -1113,7 +1201,20 @@ impl UiService {
             mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
         let screen_h = bus.display().height() as i32;
 
-        if left && !self.prev_left {
+        let dialog_click = if left && !self.prev_left {
+            self.dialog_hit(mx, my)
+        } else {
+            None
+        };
+        if let Some((dialog_index, hit_button)) = dialog_click {
+            let owner = self.dialogs[dialog_index].window;
+            if let Some(index) = self.find_window(owner) {
+                self.focus_window(index);
+            }
+            if let Some(button) = hit_button {
+                self.answer_dialog(bus, event_addr, dialog_index, button);
+            }
+        } else if left && !self.prev_left {
             self.mouse_capture = 0;
             let bar_y = screen_h - TASKBAR_H as i32;
             if my >= bar_y {
@@ -1136,6 +1237,8 @@ impl UiService {
                         handle,
                         [WINDOW_EVENT_CLOSE, 0, 0, 0],
                     );
+                } else if self.dialog_index_for_window(window.handle).is_some() {
+                    self.focus_window(index);
                 } else if my < window.y + TITLE_BAR_H as i32 {
                     self.focus_window(index);
                     self.drag_handle = window.handle;
@@ -1457,6 +1560,167 @@ impl UiService {
         self.prev_left = left;
     }
 
+    fn dialog_index_for_window(&self, handle: u32) -> Option<usize> {
+        self.dialogs.iter().position(|dialog| dialog.window == handle)
+    }
+
+    fn dialog_layout(&self, dialog: &Dialog) -> DialogLayout {
+        let width = DIALOG_W.min((self.screen_width - 8).max(64) as u32);
+        let text_cols = ((width.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
+        let lines = wrap_dialog_message(&dialog.message[..dialog.message_len], text_cols);
+        let line_count = lines.len().max(1) as u32;
+        let height = TITLE_BAR_H
+            + DIALOG_PAD
+            + line_count * LIST_ROW_H
+            + DIALOG_PAD
+            + DIALOG_BUTTON_H
+            + DIALOG_PAD;
+        let usable_h = (self.screen_height - TASKBAR_H as i32).max(0);
+        let x = (self.screen_width - width as i32) / 2;
+        let y = ((usable_h - height as i32) / 2).max(0);
+        let text_x = x + DIALOG_PAD as i32;
+        let text_y = y + TITLE_BAR_H as i32 + DIALOG_PAD as i32;
+        let button_y = text_y + line_count as i32 * LIST_ROW_H as i32 + DIALOG_PAD as i32;
+        let (values, count) = dialog_buttons(dialog);
+        let mut widths = [0u32; 3];
+        let mut total = 0u32;
+        for index in 0..count {
+            let label = dialog_button_label(values[index]);
+            widths[index] = label.len() as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
+            total += widths[index];
+        }
+        if count > 1 {
+            total += DIALOG_BUTTON_GAP as u32 * (count as u32 - 1);
+        }
+        let mut button_x = x + width as i32 - DIALOG_PAD as i32 - total as i32;
+        let mut buttons = [(0u32, 0i32, 0u32); 3];
+        for index in 0..count {
+            buttons[index] = (values[index], button_x, widths[index]);
+            button_x += widths[index] as i32 + DIALOG_BUTTON_GAP;
+        }
+        DialogLayout {
+            x,
+            y,
+            w: width,
+            h: height,
+            text_x,
+            text_y,
+            lines,
+            button_y,
+            buttons,
+            button_count: count,
+        }
+    }
+
+    /// Find the topmost dialog under a screen point. Returns its index and the
+    /// button under the point, if any.
+    fn dialog_hit(&self, mx: i32, my: i32) -> Option<(usize, Option<u32>)> {
+        for index in (0..self.dialogs.len()).rev() {
+            let layout = self.dialog_layout(&self.dialogs[index]);
+            if mx >= layout.x
+                && mx < layout.x + layout.w as i32
+                && my >= layout.y
+                && my < layout.y + layout.h as i32
+            {
+                let mut hit = None;
+                for button_index in 0..layout.button_count {
+                    let (value, button_x, button_w) = layout.buttons[button_index];
+                    if mx >= button_x
+                        && mx < button_x + button_w as i32
+                        && my >= layout.button_y
+                        && my < layout.button_y + DIALOG_BUTTON_H as i32
+                    {
+                        hit = Some(value);
+                        break;
+                    }
+                }
+                return Some((index, hit));
+            }
+        }
+        None
+    }
+
+    fn answer_dialog(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        index: usize,
+        button: u32,
+    ) {
+        if index >= self.dialogs.len() {
+            return;
+        }
+        let dialog = self.dialogs.remove(index);
+        push_event(
+            bus,
+            event_addr,
+            dialog.window,
+            [WINDOW_EVENT_DIALOG, button, 0, 0],
+        );
+        self.dirty = true;
+    }
+
+    /// Handle one key event for an open dialog. Every key is consumed while a
+    /// dialog is open. Left, right, up, down, Tab and Shift+Tab move the focus;
+    /// Enter and Space press the focused button; Escape chooses Cancel when
+    /// present, or OK for an alert.
+    fn handle_dialog_key(
+        &mut self,
+        index: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        if event_flags(event) & key_flag::RELEASED != 0 || index >= self.dialogs.len() {
+            return true;
+        }
+        let (values, count) = dialog_buttons(&self.dialogs[index]);
+        if count == 0 {
+            return true;
+        }
+        let focus = self.dialogs[index].focus.min(count - 1);
+        let flags = event_flags(event);
+        let code = event_code(event);
+        let character = event_character(event);
+        let activate = if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            None
+        } else if character == b' ' as u32 || code == key_code::ENTER {
+            Some(values[focus])
+        } else if code == key_code::ESCAPE {
+            let dialog = &self.dialogs[index];
+            if dialog.kind == DIALOG_ALERT {
+                Some(DIALOG_BUTTON_OK)
+            } else if dialog.buttons & DIALOG_BUTTON_CANCEL != 0 {
+                Some(DIALOG_BUTTON_CANCEL)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(button) = activate {
+            self.answer_dialog(bus, event_addr, index, button);
+            return true;
+        }
+        if flags & (key_flag::CTRL | key_flag::ALT) == 0 {
+            let next = if code == key_code::LEFT
+                || code == key_code::UP
+                || (code == key_code::TAB && flags & key_flag::SHIFT != 0)
+            {
+                Some((focus + count - 1) % count)
+            } else if code == key_code::RIGHT || code == key_code::DOWN || code == key_code::TAB {
+                Some((focus + 1) % count)
+            } else {
+                None
+            };
+            if let Some(next) = next {
+                self.dialogs[index].focus = next;
+                self.dirty = true;
+            }
+        }
+        true
+    }
+
     fn taskbar_button_at(&self, mx: i32, my: i32) -> Option<usize> {
         let bar_y = self.screen_height - TASKBAR_H as i32;
         if my < bar_y || my >= bar_y + TASKBAR_H as i32 {
@@ -1546,6 +1810,10 @@ impl UiService {
                 &self.lists,
                 &self.scrolls,
             );
+        }
+        for dialog in &self.dialogs {
+            let layout = self.dialog_layout(dialog);
+            draw_dialog(&mut list, dialog, &layout);
         }
         self.draw_taskbar(&mut list, clock_minute);
 
@@ -2233,6 +2501,125 @@ fn draw_arrow(list: &mut List, x: i32, y: i32, up: bool) {
     }
 }
 
+struct DialogLayout {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    text_x: i32,
+    text_y: i32,
+    lines: Vec<(usize, usize)>,
+    button_y: i32,
+    buttons: [(u32, i32, u32); 3],
+    button_count: usize,
+}
+
+fn dialog_buttons(dialog: &Dialog) -> ([u32; 3], usize) {
+    if dialog.kind == DIALOG_ALERT {
+        return ([DIALOG_BUTTON_OK, 0, 0], 1);
+    }
+    let mut values = [0u32; 3];
+    let mut count = 0;
+    for button in [DIALOG_BUTTON_YES, DIALOG_BUTTON_NO, DIALOG_BUTTON_CANCEL] {
+        if dialog.buttons & button != 0 {
+            values[count] = button;
+            count += 1;
+        }
+    }
+    (values, count)
+}
+
+fn dialog_button_label(button: u32) -> &'static [u8] {
+    match button {
+        DIALOG_BUTTON_OK => b"OK",
+        DIALOG_BUTTON_YES => b"Yes",
+        DIALOG_BUTTON_NO => b"No",
+        DIALOG_BUTTON_CANCEL => b"Cancel",
+        _ => b"",
+    }
+}
+
+/// Split a dialog message into byte ranges that fit in `cols` characters.
+fn wrap_dialog_message(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    if cols == 0 || text.is_empty() {
+        return lines;
+    }
+    let mut line_start = 0usize;
+    let mut line_cols = 0usize;
+    let mut index = 0usize;
+    while index < text.len() {
+        if text[index] == b'\n' {
+            lines.push((line_start, index - line_start));
+            index += 1;
+            line_start = index;
+            line_cols = 0;
+            continue;
+        }
+        let next = next_char_boundary(text, index);
+        let chars = count_utf8_chars(&text[index..next]);
+        if line_cols + chars > cols && index > line_start {
+            lines.push((line_start, index - line_start));
+            line_start = index;
+            line_cols = 0;
+        }
+        line_cols += chars;
+        index = next;
+    }
+    if line_start < text.len() {
+        lines.push((line_start, text.len() - line_start));
+    }
+    lines
+}
+
+fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
+    let x = layout.x;
+    let y = layout.y;
+    list.fill(x, y, layout.w, layout.h, draw::gray(15));
+    list.fill(x + 1, y + 1, layout.w - 2, layout.h - 2, draw::gray(15));
+    list.fill(x, y, layout.w, TITLE_BAR_H, draw::gray(13));
+    let max_chars = ((layout.w.saturating_sub(8)) / 8) as usize;
+    let title_len = dialog.title_len.min(max_chars);
+    if title_len > 0 {
+        list.text(x + 4, y, draw::gray(0), &dialog.title[..title_len]);
+    }
+    for (line_index, &(start, len)) in layout.lines.iter().enumerate() {
+        if len > 0 {
+            list.text(
+                layout.text_x,
+                layout.text_y + line_index as i32 * LIST_ROW_H as i32,
+                draw::gray(0),
+                &dialog.message[start..start + len],
+            );
+        }
+    }
+    for button_index in 0..layout.button_count {
+        let (value, button_x, button_w) = layout.buttons[button_index];
+        let focused = button_index == dialog.focus;
+        let border = draw::gray(if focused { 0 } else { 8 });
+        let fill = draw::gray(if focused { 14 } else { 12 });
+        list.fill(button_x, layout.button_y, button_w, DIALOG_BUTTON_H, border);
+        if button_w > 2 && DIALOG_BUTTON_H > 2 {
+            list.fill(
+                button_x + 1,
+                layout.button_y + 1,
+                button_w - 2,
+                DIALOG_BUTTON_H - 2,
+                fill,
+            );
+        }
+        let label = dialog_button_label(value);
+        if !label.is_empty() {
+            list.text(
+                button_x + DIALOG_BUTTON_PAD as i32,
+                layout.button_y + 2,
+                draw::gray(0),
+                label,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2888,6 +3275,303 @@ mod tests {
         write_request(&mut machine, request_addr, req, &close);
         let _ = ui.service(&mut machine.bus, 0);
         assert!(ui.scrolls.is_empty());
+    }
+
+    #[test]
+    fn service_dialog_alert_confirm_and_cancel() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        let mut req_index = 1u32;
+        let dialog_request = |machine: &mut Machine,
+                                  ui: &mut UiService,
+                                  index: &mut u32,
+                                  kind: u32,
+                                  buttons: u32,
+                                  title: &[u8],
+                                  message: &[u8]|
+         -> u32 {
+            let mut text = Vec::new();
+            text.extend_from_slice(title);
+            text.extend_from_slice(message);
+            write_stage_text(machine, stage_addr, &text);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::DIALOG_REQUEST;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = kind;
+            words[4] = buttons;
+            words[5] = title.len() as u32;
+            words[6] = message.len() as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *index, &words);
+            *index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+
+        // Alert: one OK button. A second dialog for the same window is
+        // rejected while the first is open.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_ALERT,
+                0,
+                b"Alert",
+                b"Hello"
+            ),
+            1
+        );
+        assert_eq!(ui.dialogs.len(), 1);
+        assert_eq!(ui.dialogs[0].title_len, 5);
+        assert_eq!(&ui.dialogs[0].title[..5], b"Alert");
+        assert_eq!(&ui.dialogs[0].message[..5], b"Hello");
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES,
+                b"No",
+                b""
+            ),
+            0
+        );
+        let layout = ui.dialog_layout(&ui.dialogs[0]);
+        assert_eq!(layout.button_count, 1);
+        assert_eq!(layout.buttons[0].0, DIALOG_BUTTON_OK);
+        let (dialog_x, dialog_y) = (layout.x, layout.y);
+        assert!(dialog_x >= 0 && dialog_y >= 0);
+        assert!(layout.x + layout.w as i32 <= 640);
+        // Clicking the owner window away from the dialog does not reach the
+        // app while the dialog is open.
+        machine.bus.set_mouse(61, 66, mouse_button::LEFT);
+        let _ = ui.service(&mut machine.bus, 0);
+        machine.bus.set_mouse(61, 66, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.dialogs.len(), 1);
+        // Enter presses the focused OK button and answers the alert.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.dialogs.is_empty());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG);
+        assert_eq!(event[0], handle);
+        assert_eq!(event[1], WINDOW_EVENT_DIALOG);
+        assert_eq!(event[2], DIALOG_BUTTON_OK);
+        assert_eq!(event[3], 0);
+
+        // Escape answers an alert with OK too.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_ALERT,
+                0,
+                b"Alert",
+                b"Again"
+            ),
+            1
+        );
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ESCAPE, 0));
+        assert!(ui.dialogs.is_empty());
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG)[2],
+            DIALOG_BUTTON_OK
+        );
+
+        // Confirm with all three buttons: click No.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL,
+                b"Confirm",
+                b"Pick one"
+            ),
+            1
+        );
+        let layout = ui.dialog_layout(&ui.dialogs[0]);
+        assert_eq!(layout.button_count, 3);
+        assert_eq!(layout.buttons[0].0, DIALOG_BUTTON_YES);
+        assert_eq!(layout.buttons[1].0, DIALOG_BUTTON_NO);
+        assert_eq!(layout.buttons[2].0, DIALOG_BUTTON_CANCEL);
+        let (button_x, button_w) = (layout.buttons[1].1, layout.buttons[1].2);
+        let click_x = button_x + button_w as i32 / 2;
+        let click_y = layout.button_y + 10;
+        machine
+            .bus
+            .push_mouse_sample(click_x as u32, click_y as u32, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(click_x as u32, click_y as u32, 0);
+        machine
+            .bus
+            .set_mouse(click_x as u32, click_y as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.dialogs.is_empty());
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG)[2],
+            DIALOG_BUTTON_NO
+        );
+
+        // Escape chooses Cancel when the dialog has a Cancel button.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL,
+                b"Confirm",
+                b"Escape"
+            ),
+            1
+        );
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ESCAPE, 0));
+        assert!(ui.dialogs.is_empty());
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG)[2],
+            DIALOG_BUTTON_CANCEL
+        );
+
+        // Confirm with Yes and No: Escape does nothing; Tab moves focus from
+        // Yes to No and Enter chooses No.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES | DIALOG_BUTTON_NO,
+                b"Confirm",
+                b"Tab"
+            ),
+            1
+        );
+        let events_before = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ESCAPE, 0));
+        assert_eq!(ui.dialogs.len(), 1);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+                .unwrap(),
+            events_before
+        );
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.dialogs[0].focus, 1);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, key_flag::SHIFT));
+        assert_eq!(ui.dialogs[0].focus, 0);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.dialogs.is_empty());
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG)[2],
+            DIALOG_BUTTON_NO
+        );
+
+        // Invalid requests are rejected.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                0,
+                b"Bad",
+                b""
+            ),
+            0
+        );
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_OK,
+                b"Bad",
+                b""
+            ),
+            0
+        );
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                9,
+                0,
+                b"Bad",
+                b""
+            ),
+            0
+        );
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_ALERT,
+                0,
+                &[b'x'; 32],
+                b""
+            ),
+            0
+        );
+
+        // Closing the window cancels its dialog.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES | DIALOG_BUTTON_NO,
+                b"Confirm",
+                b"Close"
+            ),
+            1
+        );
+        assert_eq!(ui.dialogs.len(), 1);
+        let mut close = [0u32; REQUEST_WORDS];
+        close[0] = request::WINDOW_CLOSE;
+        close[2] = handle;
+        write_request(&mut machine, request_addr, req_index, &close);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.dialogs.is_empty());
     }
 
     #[test]

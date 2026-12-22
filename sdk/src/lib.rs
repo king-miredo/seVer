@@ -30,8 +30,9 @@ mod imp {
 
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
-        self, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE,
-        WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
+        self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
+        WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS,
+        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -219,6 +220,9 @@ mod imp {
         /// A scroll area was scrolled. `data` is the new scroll position in
         /// pixels.
         Scroll { control: u32, data: u32 },
+        /// A dialog was answered. `button` is one of `DIALOG_BUTTON_OK`,
+        /// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`.
+        Dialog { button: u32 },
     }
 
     /// A handle to one app window.
@@ -315,6 +319,20 @@ mod imp {
             if is_error(result) { Err(result) } else { Ok(result) }
         }
 
+        /// Show a modal alert dialog with one OK button.
+        pub fn alert(&self, title: &[u8], message: &[u8]) -> Result<(), u32> {
+            let result = syscall::dialog_request(self.handle, DIALOG_ALERT, 0, title, message);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Show a modal confirm dialog. `buttons` is a mask of
+        /// `abi::syscall::DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` and
+        /// `DIALOG_BUTTON_CANCEL`; at least one bit must be set.
+        pub fn confirm(&self, title: &[u8], message: &[u8], buttons: u32) -> Result<(), u32> {
+            let result = syscall::dialog_request(self.handle, DIALOG_CONFIRM, buttons, title, message);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
         /// Pop the next event. Returns `Ok(None)` when no event is ready.
         pub fn next_event(&self) -> Result<Option<Event>, u32> {
             let mut record = [0u32; 4];
@@ -349,6 +367,7 @@ mod imp {
                     control: record[1],
                     data: record[2],
                 },
+                WINDOW_EVENT_DIALOG => Event::Dialog { button: record[1] },
                 _ => return Ok(None),
             };
             Ok(Some(event))

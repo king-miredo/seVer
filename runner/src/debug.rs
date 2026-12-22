@@ -13,7 +13,8 @@ use sver_vm::syscall::{
     ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ,
     FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT,
     CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET,
-    CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT, WINDOW_SET_TITLE, YIELD, is_error,
+    CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD,
+    is_error,
 };
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
@@ -81,6 +82,7 @@ fn syscall_name(number: u32) -> &'static str {
         CONTROL_LIST_ADD => "control_list_add",
         CONTROL_SCROLL_SET => "control_scroll_set",
         CONTROL_SCROLL_GET => "control_scroll_get",
+        DIALOG_REQUEST => "dialog_request",
         FILE_OPEN => "file_open",
         FILE_READ => "file_read",
         FILE_WRITE => "file_write",

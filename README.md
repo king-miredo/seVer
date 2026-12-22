@@ -14,7 +14,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
-  - `apps/controls/` - demo of host-drawn labels, buttons, a text field and a list.
+  - `apps/controls/` - demo of host-drawn labels, buttons, a text field, a list, a scroll area and a confirm dialog.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -194,8 +194,7 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 `sver-sdk` is the Rust `no_std` app SDK. It provides startup and panic
 handling, `Window` and `Event` wrappers, and the `DrawList` helper. The SDK
 re-exports `sver-abi` as `sver_sdk::abi` for file syscalls, input and drawing
-constants. Standard system controls and dialogs will be added to the SDK
-later.
+constants. The SDK wraps system controls and alert and confirm dialogs.
 
 Create and build a new app:
 
@@ -389,9 +388,11 @@ and End to edit it. Click a list row, or focus the list and use Up/Down,
 Home/End or PageUp/PageDown; Enter activates the selected row. The scroll area
 shows twenty rows of app-drawn content. Each scrollbar has an up button and a
 down button at its ends; drag the thumb or click the track to scroll a page,
-and use Up/Down, Home/End or PageUp/PageDown on a focused scroll area. The app
-prints each read-back count, name text, selected list item and scroll position
-to the console.
+and use Up/Down, Home/End or PageUp/PageDown on a focused scroll area. Click
+`Dialog` to open a modal confirm dialog. Click a button, or use Left/Right/Tab
+to move focus and Enter or Space to press it; Escape chooses Cancel. The app
+prints each read-back count, name text, selected list item, scroll position and
+dialog answer to the console.
 
 The kernel starts one process per app folder in `/apps` and shows the Editor
 and Files windows. The task bar at the bottom shows one button per open window

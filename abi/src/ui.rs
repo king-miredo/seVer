@@ -59,6 +59,10 @@ pub const TITLE_MAX: usize = 31;
 pub const CONTROL_MAX: usize = 32;
 /// Largest control label or text length in bytes.
 pub const CONTROL_TEXT_MAX: usize = 255;
+/// Largest dialog title length in bytes.
+pub const DIALOG_TITLE_MAX: usize = 31;
+/// Largest dialog message length in bytes.
+pub const DIALOG_MESSAGE_MAX: usize = 160;
 /// Largest control id. Id 0 is invalid.
 pub const CONTROL_ID_MAX: u32 = 65535;
 /// Largest number of items in one list control.
@@ -136,6 +140,14 @@ pub mod request {
     /// host replies with the scroll position, or `ERR_BAD_COMMAND` when the
     /// control is not a scroll area.
     pub const CONTROL_SCROLL_GET: u32 = 12;
+    /// Show a modal dialog for window `handle`. `arg0` is the kind
+    /// (`DIALOG_ALERT` or `DIALOG_CONFIRM`), `arg1` is the button mask
+    /// (0 for alert; YES, NO and CANCEL bits for confirm), `arg2` is the
+    /// title byte length, `arg3` is the message byte length, and data word
+    /// `REQUEST_HEADER_WORDS` is the guest physical address of the title
+    /// bytes followed by the message bytes in kernel RAM. The host replies 1
+    /// when it opened the dialog and 0 when it rejected it.
+    pub const DIALOG_REQUEST: u32 = 13;
 }
 
 /// Byte offset of the slots after the ring header.
