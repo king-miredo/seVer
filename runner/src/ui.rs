@@ -232,6 +232,8 @@ pub struct SnapshotControl {
     pub list: Option<SnapshotList>,
     /// Content height and scroll position of a scroll area.
     pub scroll: Option<(u32, u32)>,
+    /// Total line count and first visible line of a text area.
+    pub text_scroll: Option<(u32, u32)>,
 }
 
 /// One open dialog in a UI snapshot.
@@ -264,6 +266,7 @@ pub struct SnapshotWindow {
 pub enum UiAction<'a> {
     Focus { window: u32, control: u32 },
     Press { window: u32, control: u32 },
+    Key { window: u32, event: u32 },
     SetText { window: u32, control: u32, text: &'a str },
     Select { window: u32, control: u32, index: usize },
     Answer { window: u32, button: u32 },
@@ -296,6 +299,7 @@ impl UiService {
                 let mut value = String::new();
                 let mut list = None;
                 let mut scroll = None;
+                let mut text_scroll = None;
                 match control.kind {
                     control_kind::TEXT_FIELD => {
                         value = String::from_utf8_lossy(&control.value[..control.value_len])
@@ -303,7 +307,13 @@ impl UiService {
                     }
                     control_kind::TEXT_AREA => {
                         if let Some(area) = find_text_area(&self.text_areas, handle, control.id) {
+                            let lines = text_area_line_count(&area.text) as u32;
+                            let rows = text_area_rows(control.h) as u32;
+                            let top = (area.top_line as u32).min(lines.saturating_sub(rows));
                             value = String::from_utf8_lossy(&area.text).into_owned();
+                            text_scroll = Some((lines, top));
+                        } else {
+                            text_scroll = Some((1, 0));
                         }
                     }
                     control_kind::LIST => {
@@ -344,6 +354,7 @@ impl UiService {
                     focus: window.focus_control == control.id,
                     list,
                     scroll,
+                    text_scroll,
                 });
             }
             let dialog = self.dialog_index_for_window(handle).map(|dialog_index| {
@@ -402,6 +413,17 @@ impl UiService {
             UiAction::Focus { window, control } => {
                 let (index, slot) = self.find_action_control(window, control)?;
                 self.focus_control_slot(index, slot);
+                Ok(())
+            }
+            UiAction::Key { window, event } => {
+                if event == 0 {
+                    return Err("bad key".to_string());
+                }
+                let index = self
+                    .find_window(window)
+                    .ok_or_else(|| format!("no window with handle {window}"))?;
+                self.focus_window(index);
+                bus.push_key_event(event);
                 Ok(())
             }
             UiAction::Press { window, control } => {
@@ -1830,23 +1852,13 @@ impl UiService {
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
                         match control.kind {
-                            control_kind::BUTTON
-                            | control_kind::TEXT_FIELD
-                            | control_kind::TEXT_AREA => {
+                            control_kind::BUTTON | control_kind::TEXT_FIELD => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
                                 window.focus_control = control.id;
                                 if control.kind == control_kind::TEXT_FIELD {
                                     let field = &mut window.controls[slot];
                                     field.caret = field.value_len;
-                                } else if control.kind == control_kind::TEXT_AREA {
-                                    let rows = text_area_rows(window.controls[slot].h);
-                                    if let Some(area) = self.text_areas.iter_mut().find(|area| {
-                                        area.window == handle && area.control == control.id
-                                    }) {
-                                        area.caret = area.text.len();
-                                        adjust_text_area_scroll(area, rows);
-                                    }
                                 }
                                 self.dirty = true;
                                 push_event(
@@ -1855,6 +1867,69 @@ impl UiService {
                                     handle,
                                     [WINDOW_EVENT_PRESS, control.id, 1, 0],
                                 );
+                            }
+                            control_kind::TEXT_AREA => {
+                                let window = &mut self.windows[index];
+                                let handle = window.handle;
+                                window.focus_control = control.id;
+                                let mut on_scrollbar = false;
+                                if let Some(area_pos) = self.text_areas.iter().position(|area| {
+                                    area.window == handle && area.control == control.id
+                                }) {
+                                    if let Some(sb) =
+                                        text_area_scrollbar(&control, &self.text_areas[area_pos])
+                                    {
+                                        let sb_x = control.x + control.w as i32 - 1
+                                            - SCROLLBAR_W as i32;
+                                        let sb_right = control.x + control.w as i32 - 1;
+                                        if client_x >= sb_x && client_x < sb_right {
+                                            on_scrollbar = true;
+                                            let rel_y = client_y - control.y;
+                                            let max_top = sb.max_top as usize;
+                                            let area = &mut self.text_areas[area_pos];
+                                            if rel_y >= sb.up_y
+                                                && rel_y < sb.up_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                area.top_line = area.top_line.saturating_sub(1);
+                                            } else if rel_y >= sb.down_y
+                                                && rel_y < sb.down_y + SCROLLBAR_BTN_H as i32
+                                            {
+                                                area.top_line = (area.top_line + 1).min(max_top);
+                                            } else if rel_y >= sb.thumb_y
+                                                && rel_y < sb.thumb_y + sb.thumb_h as i32
+                                            {
+                                                self.scroll_drag = handle;
+                                                self.scroll_drag_control = control.id;
+                                                self.scroll_drag_offset = rel_y - sb.thumb_y;
+                                            } else {
+                                                let visible = sb.visible as usize;
+                                                let top = area.top_line.min(max_top);
+                                                area.top_line = if rel_y < sb.thumb_y {
+                                                    top.saturating_sub(visible)
+                                                } else {
+                                                    (top + visible).min(max_top)
+                                                };
+                                            }
+                                            self.dirty = true;
+                                        }
+                                    }
+                                }
+                                if !on_scrollbar {
+                                    let rows = text_area_rows(self.windows[index].controls[slot].h);
+                                    if let Some(area) = self.text_areas.iter_mut().find(|area| {
+                                        area.window == handle && area.control == control.id
+                                    }) {
+                                        area.caret = area.text.len();
+                                        adjust_text_area_scroll(area, rows);
+                                    }
+                                    self.dirty = true;
+                                    push_event(
+                                        bus,
+                                        event_addr,
+                                        handle,
+                                        [WINDOW_EVENT_PRESS, control.id, 1, 0],
+                                    );
+                                }
                             }
                             control_kind::LIST => {
                                 let window = &mut self.windows[index];
@@ -2107,6 +2182,28 @@ impl UiService {
                                             handle,
                                             [WINDOW_EVENT_SCROLL, control_id, new_top, 0],
                                         );
+                                    }
+                                }
+                            }
+                        }
+                    } else if control.kind == control_kind::TEXT_AREA {
+                        let area_pos = self.text_areas.iter().position(|area| {
+                            area.window == handle && area.control == control_id
+                        });
+                        if let Some(area_pos) = area_pos {
+                            let sb = text_area_scrollbar(&control, &self.text_areas[area_pos]);
+                            if let Some(sb) = sb {
+                                let track_range = sb.track_h.saturating_sub(sb.thumb_h);
+                                if track_range > 0 {
+                                    let rel_y = client_y - (control.y + sb.track_y) - offset;
+                                    let clamped = rel_y.clamp(0, track_range as i32) as u64;
+                                    let top = ((clamped * sb.max_top as u64
+                                        + track_range as u64 / 2)
+                                        / track_range as u64)
+                                        .min(sb.max_top as u64) as usize;
+                                    if self.text_areas[area_pos].top_line != top {
+                                        self.text_areas[area_pos].top_line = top;
+                                        self.dirty = true;
                                     }
                                 }
                             }
@@ -2614,9 +2711,24 @@ fn find_text_area(
         .find(|area| area.window == window && area.control == control)
 }
 
-/// Visible text columns of a text area control.
+/// Visible text columns of a text area control. The right edge always
+/// reserves room for the scrollbar so text does not reflow.
 fn text_area_cols(w: u32) -> usize {
-    (w.saturating_sub(2 + 2 * TEXT_AREA_PAD) / 8).max(1) as usize
+    (w.saturating_sub(2 + 2 * TEXT_AREA_PAD + SCROLLBAR_W) / 8).max(1) as usize
+}
+
+/// Number of lines in text area text. Empty text has one empty line.
+fn text_area_line_count(text: &[u8]) -> usize {
+    text.iter().filter(|&&byte| byte == b'\n').count() + 1
+}
+
+fn text_area_scrollbar(control: &Control, area: &TextAreaState) -> Option<ScrollGeom> {
+    scroll_geom(
+        control.h,
+        text_area_line_count(&area.text) as u32,
+        text_area_rows(control.h) as u32,
+        area.top_line as u32,
+    )
 }
 
 /// Visible text rows of a text area control.
@@ -2653,7 +2765,8 @@ fn text_area_caret_col(text: &[u8], caret: usize) -> usize {
     count_utf8_chars(&text[start..caret])
 }
 
-/// Keep the caret line inside the visible rows of the text area.
+/// Keep the caret line inside the visible rows of the text area and keep
+/// the top line inside the text.
 fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize) {
     let line = text_area_caret_line(&area.text, area.caret);
     if line < area.top_line {
@@ -2661,6 +2774,10 @@ fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize) {
     }
     if rows > 0 && line >= area.top_line + rows {
         area.top_line = line + 1 - rows;
+    }
+    let max_top = text_area_line_count(&area.text).saturating_sub(rows);
+    if area.top_line > max_top {
+        area.top_line = max_top;
     }
 }
 
@@ -3100,6 +3217,12 @@ fn draw_control(
                             list.fill(caret_x, caret_y, 2, 16, draw::gray(0));
                         }
                     }
+                }
+            }
+            if let Some(area) = area {
+                if let Some(sb) = text_area_scrollbar(control, area) {
+                    let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
+                    draw_scrollbar(list, sb_x, y, &sb, focused);
                 }
             }
         }
@@ -5289,7 +5412,7 @@ mod tests {
                 .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
                 .unwrap()
         };
-        // 120x50 text area: 13 columns, 3 rows.
+        // 120x50 text area: 12 columns, 3 rows.
         assert_eq!(
             set_control(
                 &mut machine,
@@ -5393,6 +5516,7 @@ mod tests {
         assert_eq!(area.name, "Write");
         assert_eq!(area.value, String::from_utf8(big.clone()).unwrap());
         assert_eq!((area.x, area.y, area.w, area.h), (49, 64, 120, 50));
+        assert_eq!(area.text_scroll, Some((6, 0)));
         assert!(!area.focus);
 
         // Focus moves the caret to the end (last line, column 50).
@@ -5429,6 +5553,7 @@ mod tests {
         // Caret line 6 with 3 rows visible scrolls the view to line 4.
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
         assert_eq!((area.caret, area.top_line), (308, 4));
+        assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((7, 4)));
         // Backspace deletes the new character.
         push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
         let event = last_event(&machine, event_addr);
@@ -5511,5 +5636,132 @@ mod tests {
             last_event(&machine, event_addr),
             [handle, WINDOW_EVENT_PRESS, 6, 1, 0]
         );
+    }
+
+    #[test]
+    fn text_area_scrollbar_pages_and_drags() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (120u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        // Text area 6 at client (8, 8), 120 x 50: 12 columns, 3 rows.
+        write_stage_text(&mut machine, stage_addr, b"Write");
+        let mut set_area = [0u32; REQUEST_WORDS];
+        set_area[0] = request::CONTROL_SET;
+        set_area[1] = 1;
+        set_area[2] = handle;
+        set_area[3] = (5 << 16) | control_kind::TEXT_AREA;
+        set_area[4] = 6;
+        set_area[5] = (8 << 16) | 8;
+        set_area[6] = (50 << 16) | 120;
+        set_area[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_area);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Eight lines, set from the guest: caret and top line start at 0.
+        let text = b"L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7";
+        write_stage_text(&mut machine, stage_addr, text);
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 6;
+        set_text[4] = text.len() as u32;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!((area.caret, area.top_line), (0, 0));
+        let control = &ui.windows[0].controls[0];
+        let sb = text_area_scrollbar(control, area).unwrap();
+        assert_eq!((sb.visible, sb.max_top), (3, 5));
+        assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((8, 0)));
+
+        // Frame at (49, 64), 120 x 50. The 12px scrollbar has an up button
+        // at rows 1..12, a track at 13..36 and a down button at 37..48.
+        let area_y = 64;
+        let sb_x = 49 + 120 - 1 - 12 + 6;
+        let click = |machine: &mut Machine, ui: &mut UiService, y: u32| {
+            machine.bus.push_mouse_sample(sb_x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(sb_x, y, 0);
+            machine.bus.set_mouse(sb_x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        // Down button moves one line, up button moves back.
+        click(&mut machine, &mut ui, area_y + 42);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 1);
+        click(&mut machine, &mut ui, area_y + 42);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 2);
+        click(&mut machine, &mut ui, area_y + 6);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 1);
+        click(&mut machine, &mut ui, area_y + 6);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 0);
+        // Track below the thumb pages down; track above pages back up.
+        click(&mut machine, &mut ui, area_y + 32);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 3);
+        assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((8, 3)));
+        click(&mut machine, &mut ui, area_y + 14);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 0);
+        // Drag the thumb to the bottom of the track.
+        machine
+            .bus
+            .push_mouse_sample(sb_x, area_y + 15, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(sb_x, area_y + 40, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(sb_x, area_y + 40, 0);
+        machine.bus.set_mouse(sb_x, area_y + 40, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 5);
+        assert_eq!(ui.scroll_drag, 0);
+        // A click on the text (not the bar) focuses the area and presses it,
+        // and the caret moves to the end; the view scrolls to the caret.
+        machine
+            .bus
+            .push_mouse_sample(70, area_y + 20, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(70, area_y + 20, 0);
+        machine.bus.set_mouse(70, area_y + 20, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!((area.caret, area.top_line), (23, 5));
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_PRESS),
+            [handle, WINDOW_EVENT_PRESS, 6, 1, 0]
+        );
+        // The agent key action uses the same input path as real keys.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Key {
+                    window: handle,
+                    event: key_event(0, key_code::UP, 0)
+                }
+            ),
+            Ok(())
+        );
+        let _ = ui.service(&mut machine.bus, 0);
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!((area.caret, area.top_line), (20, 5));
     }
 }

@@ -18,6 +18,7 @@ use sver_vm::syscall::{
     CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD,
     is_error,
 };
+use sver_vm::input::{key_code, key_event, key_flag};
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
 use crate::cli::Config;
@@ -226,7 +227,8 @@ impl Monitor {
         println!("  ui                    show windows, controls and dialogs");
         println!("  ui focus <handle> <id>          focus a control");
         println!("  ui press <handle> <id>          press a control");
-        println!("  ui set <handle> <id> <text>     replace a text field value");
+        println!("  ui set <handle> <id> <text>     replace a text value; quoted text takes \\n escapes");
+        println!("  ui key <handle> <key>           send a key to the focused control (e.g. enter, ctrl+s)");
         println!("  ui select <handle> <id> <index> select a list item");
         println!("  ui answer <handle> <button>     answer a dialog (ok, yes, no, cancel)");
         println!("  q                     quit");
@@ -244,6 +246,7 @@ impl Monitor {
             self.print_ui();
             return Ok(true);
         };
+        let text_value;
         let action = match sub {
             "focus" => {
                 let usage = "usage: ui focus <handle> <id>";
@@ -260,11 +263,21 @@ impl Monitor {
             "set" => {
                 let usage = "usage: ui set <handle> <id> [text]";
                 let (window, control, rest) = parse_window_control(rest, usage)?;
+                text_value = parse_text_value(rest.trim_start())?;
                 UiAction::SetText {
                     window,
                     control,
-                    text: rest.trim_start(),
+                    text: &text_value,
                 }
+            }
+            "key" => {
+                let usage = "usage: ui key <handle> <key>";
+                let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+                let window = parse_u32(word)?;
+                let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+                let event = parse_key(word)?;
+                expect_end(rest, usage)?;
+                UiAction::Key { window, event }
             }
             "select" => {
                 let usage = "usage: ui select <handle> <id> <index>";
@@ -545,6 +558,116 @@ fn expect_end(rest: &str, usage: &str) -> Result<(), String> {
     }
 }
 
+/// Parse `ui set` text. Quoted text uses the snapshot escapes: `\\`, `\"`,
+/// `\n`, `\r`, `\t` and `\xNN`. Other text is used as written.
+fn parse_text_value(text: &str) -> Result<String, String> {
+    if !text.starts_with('"') {
+        return Ok(text.to_string());
+    }
+    if text.len() < 2 || !text.ends_with('"') {
+        return Err("bad quoted text: missing closing quote".to_string());
+    }
+    let inner = &text[1..text.len() - 1];
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        let Some(escaped) = chars.next() else {
+            return Err("bad quoted text: trailing backslash".to_string());
+        };
+        match escaped {
+            '\\' => out.push('\\'),
+            '"' => out.push('"'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'x' => {
+                let high = chars.next().and_then(|c| c.to_digit(16));
+                let low = chars.next().and_then(|c| c.to_digit(16));
+                match (high, low) {
+                    (Some(high), Some(low)) => {
+                        let code = high * 16 + low;
+                        out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                    }
+                    _ => {
+                        return Err("bad quoted text: \\x needs two hex digits".to_string());
+                    }
+                }
+            }
+            other => return Err(format!("bad quoted text: \\{other}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Parse one `ui key` key: a single character, a key name, or modifiers
+/// joined with `+` (for example `enter`, `ctrl+s` or `shift+tab`).
+fn parse_key(text: &str) -> Result<u32, String> {
+    let mut flags = 0u32;
+    let mut rest = text;
+    loop {
+        let Some(plus) = rest.find('+') else {
+            break;
+        };
+        let flag = match rest[..plus].to_ascii_lowercase().as_str() {
+            "shift" => key_flag::SHIFT,
+            "ctrl" => key_flag::CTRL,
+            "alt" => key_flag::ALT,
+            _ => break,
+        };
+        flags |= flag;
+        rest = &rest[plus + 1..];
+    }
+    let mut chars = rest.chars();
+    if let (Some(mut character), None) = (chars.next(), chars.next()) {
+        if flags & key_flag::SHIFT != 0 && character.is_ascii_lowercase() {
+            character = character.to_ascii_uppercase();
+        }
+        return Ok(key_event(character as u32, 0, flags));
+    }
+    let lower = rest.to_ascii_lowercase();
+    if lower == "space" {
+        return Ok(key_event(' ' as u32, 0, flags));
+    }
+    let code = match lower.as_str() {
+        "enter" | "return" => key_code::ENTER,
+        "backspace" => key_code::BACKSPACE,
+        "delete" | "del" => key_code::DELETE,
+        "left" => key_code::LEFT,
+        "right" => key_code::RIGHT,
+        "up" => key_code::UP,
+        "down" => key_code::DOWN,
+        "home" => key_code::HOME,
+        "end" => key_code::END,
+        "pageup" | "pgup" => key_code::PAGE_UP,
+        "pagedown" | "pgdn" => key_code::PAGE_DOWN,
+        "tab" => key_code::TAB,
+        "esc" | "escape" => key_code::ESCAPE,
+        "insert" | "ins" => key_code::INSERT,
+        "f1" => key_code::F1,
+        "f2" => key_code::F2,
+        "f3" => key_code::F3,
+        "f4" => key_code::F4,
+        "f5" => key_code::F5,
+        "f6" => key_code::F6,
+        "f7" => key_code::F7,
+        "f8" => key_code::F8,
+        "f9" => key_code::F9,
+        "f10" => key_code::F10,
+        "f11" => key_code::F11,
+        "f12" => key_code::F12,
+        _ => {
+            return Err(format!(
+                "bad key: {text} (use one character or a key name like enter, tab, up or ctrl+s)"
+            ));
+        }
+    };
+    Ok(key_event(0, code, flags))
+}
+
 fn parse_dialog_button(text: &str) -> Result<u32, String> {
     match text.to_ascii_lowercase().as_str() {
         "ok" => Ok(DIALOG_BUTTON_OK),
@@ -644,6 +767,9 @@ fn format_snapshot(windows: &[SnapshotWindow]) -> String {
             }
             if let Some((content_h, top)) = control.scroll {
                 let _ = write!(out, " content_h={content_h} top={top}");
+            }
+            if let Some((lines, top)) = control.text_scroll {
+                let _ = write!(out, " lines={lines} top={top}");
             }
             out.push('\n');
         }
@@ -855,6 +981,7 @@ mod tests {
                     focus: true,
                     list: None,
                     scroll: None,
+                    text_scroll: None,
                 },
                 SnapshotControl {
                     id: 5,
@@ -871,6 +998,7 @@ mod tests {
                         items: vec!["Apple".to_string(), "Pear".to_string()],
                     }),
                     scroll: None,
+                    text_scroll: None,
                 },
                 SnapshotControl {
                     id: 6,
@@ -884,6 +1012,21 @@ mod tests {
                     focus: false,
                     list: None,
                     scroll: Some((200, 16)),
+                    text_scroll: None,
+                },
+                SnapshotControl {
+                    id: 8,
+                    role: "text_area",
+                    name: "Write".to_string(),
+                    value: "one\ntwo".to_string(),
+                    x: 49,
+                    y: 73,
+                    w: 200,
+                    h: 80,
+                    focus: false,
+                    list: None,
+                    scroll: None,
+                    text_scroll: Some((12, 3)),
                 },
             ],
             dialog: Some(SnapshotDialog {
@@ -919,6 +1062,63 @@ mod tests {
             lines[4],
             "  control id=6 role=scroll_area name=\"Items\" value=\"\" rect=49,100,120,80 focus=no enabled=yes content_h=200 top=16"
         );
-        assert_eq!(lines.len(), 5);
+        assert_eq!(
+            lines[5],
+            "  control id=8 role=text_area name=\"Write\" value=\"one\\ntwo\" rect=49,73,200,80 focus=no enabled=yes lines=12 top=3"
+        );
+        assert_eq!(lines.len(), 6);
+    }
+
+    #[test]
+    fn parses_text_values_and_escapes() {
+        assert_eq!(parse_text_value("hello  world"), Ok("hello  world".to_string()));
+        assert_eq!(parse_text_value(""), Ok(String::new()));
+        assert_eq!(parse_text_value("\"\""), Ok(String::new()));
+        assert_eq!(
+            parse_text_value("\"a\\nb\\t\\\"c\\\"\\\\d\\x41\""),
+            Ok("a\nb\t\"c\"\\dA".to_string())
+        );
+        assert_eq!(
+            parse_text_value("\"  spaced  \""),
+            Ok("  spaced  ".to_string())
+        );
+        assert_eq!(parse_text_value("\"x\\ry\""), Ok("x\ry".to_string()));
+        assert!(parse_text_value("\"abc").is_err());
+        assert!(parse_text_value("\"abc\\").is_err());
+        assert!(parse_text_value("\"abc\\q\"").is_err());
+        assert!(parse_text_value("\"abc\\x4\"").is_err());
+        assert!(parse_text_value("\"abc\\xzz\"").is_err());
+    }
+
+    #[test]
+    fn parses_key_names_and_combos() {
+        assert_eq!(parse_key("a"), Ok(key_event('a' as u32, 0, 0)));
+        assert_eq!(parse_key("A"), Ok(key_event('A' as u32, 0, 0)));
+        assert_eq!(parse_key("+"), Ok(key_event('+' as u32, 0, 0)));
+        assert_eq!(parse_key("space"), Ok(key_event(' ' as u32, 0, 0)));
+        assert_eq!(
+            parse_key("shift+a"),
+            Ok(key_event('A' as u32, 0, key_flag::SHIFT))
+        );
+        assert_eq!(
+            parse_key("ctrl+s"),
+            Ok(key_event('s' as u32, 0, key_flag::CTRL))
+        );
+        assert_eq!(
+            parse_key("ctrl++"),
+            Ok(key_event('+' as u32, 0, key_flag::CTRL))
+        );
+        assert_eq!(parse_key("enter"), Ok(key_event(0, key_code::ENTER, 0)));
+        assert_eq!(parse_key("UP"), Ok(key_event(0, key_code::UP, 0)));
+        assert_eq!(
+            parse_key("ctrl+shift+tab"),
+            Ok(key_event(0, key_code::TAB, key_flag::CTRL | key_flag::SHIFT))
+        );
+        assert_eq!(parse_key("pageup"), Ok(key_event(0, key_code::PAGE_UP, 0)));
+        assert_eq!(parse_key("f12"), Ok(key_event(0, key_code::F12, 0)));
+        assert!(parse_key("nope").is_err());
+        assert!(parse_key("").is_err());
+        assert!(parse_key("ctrl+").is_err());
+        assert!(parse_key("meta+a").is_err());
     }
 }

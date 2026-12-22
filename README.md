@@ -240,7 +240,8 @@ Commands:
 - `ui` prints the open windows, their controls and their open dialogs.
 - `ui focus <handle> <id>` focuses a control.
 - `ui press <handle> <id>` presses a button, text field, text area or list.
-- `ui set <handle> <id> <text>` replaces a text field or text area value.
+- `ui set <handle> <id> <text>` replaces a text field or text area value. Text that starts and ends with `"` uses snapshot escapes: `\\`, `\"`, `\n`, `\r`, `\t` and `\xNN`.
+- `ui key <handle> <key>` sends one key press to the focused control of a window (or to the app when no control is focused). A key is one character or a name such as `enter`, `tab`, `up`, `home`, `pageup`, `delete`, `space` or `f1` to `f12`. Add `shift+`, `ctrl+` or `alt+` prefixes for modifiers, for example `ctrl+s` or `shift+tab`.
 - `ui select <handle> <id> <index>` selects a list item.
 - `ui answer <handle> <button>` answers an open dialog with `ok`, `yes`, `no` or `cancel`.
 
@@ -409,8 +410,10 @@ raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor uses system controls: a path label,
 a multi-line text area, a status label and a `Save` button. Click the text
 area and type ASCII text, use Enter for a new line, Backspace/Delete, arrow
-keys, Home/End, PageUp/PageDown, and Ctrl+S or `Save` to save. It opens its
-launch argument or `notes.txt`. Files uses system controls: a path label, a
+keys, Home/End, PageUp/PageDown, and Ctrl+S or `Save` to save. The text area
+shows a scrollbar when the text is longer than the view: use its arrow
+buttons, drag the thumb or click the track to scroll. It opens its launch
+argument or `notes.txt`. Files uses system controls: a path label, a
 list, `Open`, `Up`, `New` and `Delete` buttons and a status label. Up/Down or
 a click selects, Enter or `Open` opens a folder or a file in Editor,
 Backspace or `Up` goes up, `n` or `New` creates `new.txt` (or `newN.txt`), and
