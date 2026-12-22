@@ -195,7 +195,321 @@ pub struct UiService {
     active: bool,
 }
 
+/// List selection and items in a UI snapshot.
+pub struct SnapshotList {
+    pub selected: usize,
+    pub items: Vec<String>,
+}
+
+/// One control in a UI snapshot.
+pub struct SnapshotControl {
+    pub id: u32,
+    pub role: &'static str,
+    /// Label, or placeholder text for a text field, list or scroll area.
+    pub name: String,
+    /// Text field value, or the selected list item.
+    pub value: String,
+    /// Screen rectangle.
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub focus: bool,
+    pub list: Option<SnapshotList>,
+    /// Content height and scroll position of a scroll area.
+    pub scroll: Option<(u32, u32)>,
+}
+
+/// One open dialog in a UI snapshot.
+pub struct SnapshotDialog {
+    pub title: String,
+    pub message: String,
+    pub buttons: Vec<String>,
+    /// Label of the focused button.
+    pub focus: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// One open window in a UI snapshot.
+pub struct SnapshotWindow {
+    pub handle: u32,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub focus: bool,
+    pub controls: Vec<SnapshotControl>,
+    pub dialog: Option<SnapshotDialog>,
+}
+
+/// One agent action on the control tree.
+pub enum UiAction<'a> {
+    Focus { window: u32, control: u32 },
+    Press { window: u32, control: u32 },
+    SetText { window: u32, control: u32, text: &'a str },
+    Select { window: u32, control: u32, index: usize },
+    Answer { window: u32, button: u32 },
+}
+
 impl UiService {
+    /// Snapshot the open windows, their controls and their open dialogs.
+    pub fn snapshot(&self) -> Vec<SnapshotWindow> {
+        let (order, count) = self.ordered_windows();
+        let mut windows = Vec::with_capacity(count);
+        for &index in &order[..count] {
+            let window = &self.windows[index];
+            let handle = window.handle;
+            let mut controls = Vec::new();
+            for slot in 0..CONTROL_MAX {
+                let control = &window.controls[slot];
+                if !control.used {
+                    continue;
+                }
+                let role = match control.kind {
+                    control_kind::LABEL => "label",
+                    control_kind::BUTTON => "button",
+                    control_kind::TEXT_FIELD => "text_field",
+                    control_kind::LIST => "list",
+                    control_kind::SCROLL_AREA => "scroll_area",
+                    _ => "unknown",
+                };
+                let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
+                let mut value = String::new();
+                let mut list = None;
+                let mut scroll = None;
+                match control.kind {
+                    control_kind::TEXT_FIELD => {
+                        value = String::from_utf8_lossy(&control.value[..control.value_len])
+                            .into_owned();
+                    }
+                    control_kind::LIST => {
+                        let (selected, items) = match find_list(&self.lists, handle, control.id) {
+                            Some(state) => (
+                                state.selected,
+                                state
+                                    .items
+                                    .iter()
+                                    .map(|item| String::from_utf8_lossy(item).into_owned())
+                                    .collect::<Vec<_>>(),
+                            ),
+                            None => (0, Vec::new()),
+                        };
+                        if let Some(item) = items.get(selected) {
+                            value = item.clone();
+                        }
+                        list = Some(SnapshotList { selected, items });
+                    }
+                    control_kind::SCROLL_AREA => {
+                        let (content_h, top) = match find_scroll(&self.scrolls, handle, control.id) {
+                            Some(state) => (state.content_h, state.top),
+                            None => (0, 0),
+                        };
+                        scroll = Some((content_h, top));
+                    }
+                    _ => {}
+                }
+                controls.push(SnapshotControl {
+                    id: control.id,
+                    role,
+                    name,
+                    value,
+                    x: window.x + BORDER as i32 + control.x,
+                    y: window.y + TITLE_BAR_H as i32 + control.y,
+                    w: control.w,
+                    h: control.h,
+                    focus: window.focus_control == control.id,
+                    list,
+                    scroll,
+                });
+            }
+            let dialog = self.dialog_index_for_window(handle).map(|dialog_index| {
+                let dialog = &self.dialogs[dialog_index];
+                let (values, count) = dialog_buttons(dialog);
+                let buttons: Vec<String> = values[..count]
+                    .iter()
+                    .map(|&button| {
+                        String::from_utf8_lossy(dialog_button_label(button)).into_owned()
+                    })
+                    .collect();
+                let focus = if count == 0 {
+                    String::new()
+                } else {
+                    buttons
+                        .get(dialog.focus.min(count - 1))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let layout = self.dialog_layout(dialog);
+                SnapshotDialog {
+                    title: String::from_utf8_lossy(&dialog.title[..dialog.title_len]).into_owned(),
+                    message: String::from_utf8_lossy(&dialog.message[..dialog.message_len])
+                        .into_owned(),
+                    buttons,
+                    focus,
+                    x: layout.x,
+                    y: layout.y,
+                    w: layout.w,
+                    h: layout.h,
+                }
+            });
+            windows.push(SnapshotWindow {
+                handle,
+                title: String::from_utf8_lossy(&window.title[..window.title_len]).into_owned(),
+                x: window.x,
+                y: window.y,
+                w: window.w,
+                h: window.h,
+                focus: self.focused == handle,
+                controls,
+                dialog,
+            });
+        }
+        windows
+    }
+
+    /// Apply one agent action with the same state changes and app events as
+    /// real input.
+    pub fn action(&mut self, bus: &mut Bus, action: UiAction) -> Result<(), String> {
+        let event_addr = match bus.read32(UI_EVENT_RING) {
+            Ok(addr) if addr != 0 => addr,
+            _ => return Err("UI channel is not ready".to_string()),
+        };
+        match action {
+            UiAction::Focus { window, control } => {
+                let (index, slot) = self.find_action_control(window, control)?;
+                self.focus_control_slot(index, slot);
+                Ok(())
+            }
+            UiAction::Press { window, control } => {
+                let (index, slot) = self.find_action_control(window, control)?;
+                let (handle, id, kind) = {
+                    let window = &self.windows[index];
+                    let control = &window.controls[slot];
+                    (window.handle, control.id, control.kind)
+                };
+                match kind {
+                    control_kind::BUTTON | control_kind::TEXT_FIELD | control_kind::LIST => {}
+                    _ => return Err("control cannot be pressed".to_string()),
+                }
+                self.focus_control_slot(index, slot);
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+                Ok(())
+            }
+            UiAction::SetText {
+                window,
+                control,
+                text,
+            } => {
+                let (index, slot) = self.find_action_control(window, control)?;
+                let kind = self.windows[index].controls[slot].kind;
+                if kind != control_kind::TEXT_FIELD {
+                    return Err("control is not a text field".to_string());
+                }
+                if text.len() > CONTROL_TEXT_MAX {
+                    return Err(format!("text is too long (max {CONTROL_TEXT_MAX} bytes)"));
+                }
+                self.focus_control_slot(index, slot);
+                let window = &mut self.windows[index];
+                let handle = window.handle;
+                let field = &mut window.controls[slot];
+                let id = field.id;
+                field.value[..text.len()].copy_from_slice(text.as_bytes());
+                field.value_len = text.len();
+                field.caret = text.len();
+                self.dirty = true;
+                push_event(
+                    bus,
+                    event_addr,
+                    handle,
+                    [WINDOW_EVENT_CHANGE, id, text.len() as u32, 0],
+                );
+                Ok(())
+            }
+            UiAction::Select {
+                window,
+                control,
+                index: item_index,
+            } => {
+                let (index, slot) = self.find_action_control(window, control)?;
+                let kind = self.windows[index].controls[slot].kind;
+                if kind != control_kind::LIST {
+                    return Err("control is not a list".to_string());
+                }
+                let handle = self.windows[index].handle;
+                let control_id = self.windows[index].controls[slot].id;
+                let visible = list_visible_rows(self.windows[index].controls[slot].h);
+                let list_pos = self
+                    .lists
+                    .iter()
+                    .position(|list| list.window == handle && list.control == control_id)
+                    .ok_or_else(|| "list has no items".to_string())?;
+                let count = self.lists[list_pos].items.len();
+                if item_index >= count {
+                    return Err(format!(
+                        "item index out of range (0 to {})",
+                        count.saturating_sub(1)
+                    ));
+                }
+                self.focus_control_slot(index, slot);
+                let changed = self.lists[list_pos].selected != item_index;
+                self.lists[list_pos].selected = item_index;
+                adjust_list_scroll(&mut self.lists[list_pos], visible);
+                self.dirty = true;
+                if changed {
+                    push_event(
+                        bus,
+                        event_addr,
+                        handle,
+                        [WINDOW_EVENT_SELECT, control_id, item_index as u32, 0],
+                    );
+                }
+                Ok(())
+            }
+            UiAction::Answer { window, button } => {
+                let dialog_index = self
+                    .dialog_index_for_window(window)
+                    .ok_or_else(|| "window has no open dialog".to_string())?;
+                let (values, count) = dialog_buttons(&self.dialogs[dialog_index]);
+                if !values[..count].contains(&button) {
+                    return Err("dialog has no such button".to_string());
+                }
+                if let Some(index) = self.find_window(window) {
+                    self.focus_window(index);
+                }
+                self.answer_dialog(bus, event_addr, dialog_index, button);
+                Ok(())
+            }
+        }
+    }
+
+    /// Find the open window `handle` and its control slot for `control`.
+    fn find_action_control(&self, handle: u32, control: u32) -> Result<(usize, usize), String> {
+        let index = self
+            .find_window(handle)
+            .ok_or_else(|| format!("no window with handle {handle}"))?;
+        let slot = find_control(&self.windows[index], control)
+            .ok_or_else(|| format!("no control with id {control}"))?;
+        Ok((index, slot))
+    }
+
+    /// Focus a window and one of its controls. A text field caret moves to the
+    /// end of the value.
+    fn focus_control_slot(&mut self, index: usize, slot: usize) {
+        self.focus_window(index);
+        let window = &mut self.windows[index];
+        let id = window.controls[slot].id;
+        let control = &mut window.controls[slot];
+        if control.kind == control_kind::TEXT_FIELD {
+            control.caret = control.value_len;
+        }
+        window.focus_control = id;
+        self.dirty = true;
+    }
+
     pub fn new() -> Self {
         Self {
             windows: [Window::empty(); MAX_WINDOWS],
@@ -3988,6 +4302,475 @@ mod tests {
                 .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
                 .unwrap(),
             ERR_BAD_COMMAND
+        );
+    }
+
+    #[test]
+    fn service_agent_snapshot_and_actions() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let event_write =
+            |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
+
+        let mut req_index = 0u32;
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::WINDOW_CREATE;
+        words[1] = 1;
+        words[3] = (160u32 << 16) | 200;
+        words[4] = 4;
+        words[5] = 42;
+        words[REQUEST_HEADER_WORDS] = u32::from_le_bytes(*b"Test");
+        write_request(&mut machine, request_addr, req_index, &words);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+        assert_ne!(handle, 0);
+
+        let set_control = |machine: &mut Machine,
+                               ui: &mut UiService,
+                               req_index: &mut u32,
+                               kind: u32,
+                               id: u32,
+                               x: u16,
+                               y: u16,
+                               w: u16,
+                               h: u16,
+                               label: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, label);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = ((label.len() as u32) << 16) | kind;
+            words[4] = id;
+            words[5] = ((y as u32) << 16) | x as u32;
+            words[6] = ((h as u32) << 16) | w as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LABEL,
+                1,
+                8,
+                8,
+                80,
+                16,
+                b"Count"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                2,
+                8,
+                28,
+                80,
+                20,
+                b"Add"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_FIELD,
+                3,
+                8,
+                52,
+                120,
+                20,
+                b"Name"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LIST,
+                4,
+                8,
+                76,
+                120,
+                48,
+                b"Pick"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::SCROLL_AREA,
+                5,
+                140,
+                8,
+                40,
+                60,
+                b"Items"
+            ),
+            1
+        );
+
+        let add_item = |machine: &mut Machine,
+                            ui: &mut UiService,
+                            req_index: &mut u32,
+                            id: u32,
+                            text: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, text);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_LIST_ADD;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = id;
+            words[4] = text.len() as u32;
+            words[5] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        for item in [b"Apple".as_slice(), b"Pear".as_slice(), b"Fig".as_slice()] {
+            assert_eq!(add_item(&mut machine, &mut ui, &mut req_index, 4, item), 1);
+        }
+
+        let mut scroll = [0u32; REQUEST_WORDS];
+        scroll[0] = request::CONTROL_SCROLL_SET;
+        scroll[1] = 1;
+        scroll[2] = handle;
+        scroll[3] = 5;
+        scroll[4] = 200;
+        write_request(&mut machine, request_addr, req_index, &scroll);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+
+        let open_dialog = |machine: &mut Machine,
+                               ui: &mut UiService,
+                               req_index: &mut u32,
+                               kind: u32,
+                               buttons: u32,
+                               title: &[u8],
+                               message: &[u8]|
+         -> u32 {
+            let mut text = Vec::new();
+            text.extend_from_slice(title);
+            text.extend_from_slice(message);
+            write_stage_text(machine, stage_addr, &text);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::DIALOG_REQUEST;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = kind;
+            words[4] = buttons;
+            words[5] = title.len() as u32;
+            words[6] = message.len() as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        assert_eq!(
+            open_dialog(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_CONFIRM,
+                DIALOG_BUTTON_YES | DIALOG_BUTTON_NO,
+                b"Confirm",
+                b"Clear?"
+            ),
+            1
+        );
+
+        // Snapshot: one focused window with five controls and a dialog.
+        let windows = ui.snapshot();
+        assert_eq!(windows.len(), 1);
+        let window = &windows[0];
+        assert_eq!(window.handle, handle);
+        assert_eq!(window.title, "Test");
+        assert_eq!((window.x, window.y, window.w, window.h), (40, 40, 202, 177));
+        assert!(window.focus);
+        assert_eq!(window.controls.len(), 5);
+        // Window at (40, 40); the button starts at client (8, 28).
+        let button = &window.controls[1];
+        assert_eq!(button.id, 2);
+        assert_eq!(button.role, "button");
+        assert_eq!(button.name, "Add");
+        assert_eq!((button.x, button.y, button.w, button.h), (49, 84, 80, 20));
+        assert!(!button.focus);
+        assert!(button.list.is_none());
+        let field = &window.controls[2];
+        assert_eq!(field.role, "text_field");
+        assert_eq!(field.name, "Name");
+        assert_eq!(field.value, "");
+        let list = window.controls[3].list.as_ref().unwrap();
+        assert_eq!(list.selected, 0);
+        assert_eq!(list.items, ["Apple", "Pear", "Fig"]);
+        assert_eq!(window.controls[3].value, "Apple");
+        assert_eq!(window.controls[4].scroll, Some((200, 0)));
+        let dialog = window.dialog.as_ref().unwrap();
+        assert_eq!(dialog.title, "Confirm");
+        assert_eq!(dialog.message, "Clear?");
+        assert_eq!(dialog.buttons, ["Yes", "No"]);
+        assert_eq!(dialog.focus, "Yes");
+
+        // Focus a control; no app event is sent.
+        let before = event_write(&machine);
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Focus {
+                    window: handle,
+                    control: 3
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(event_write(&machine), before);
+        let windows = ui.snapshot();
+        assert!(windows[0].controls[2].focus);
+        assert!(!windows[0].controls[1].focus);
+
+        // Set text replaces the value and sends a change event.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::SetText {
+                    window: handle,
+                    control: 3,
+                    text: "Bob Smith"
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(ui.snapshot()[0].controls[2].value, "Bob Smith");
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 3, 9, 0]);
+
+        // Press a button and a list; both send press events.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Press {
+                    window: handle,
+                    control: 2
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(ui.snapshot()[0].controls[1].focus, true);
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_PRESS, 2, 1, 0]
+        );
+
+        // Select a list item; the same index again sends no event.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Select {
+                    window: handle,
+                    control: 4,
+                    index: 2
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_SELECT, 4, 2, 0]
+        );
+        let windows = ui.snapshot();
+        assert_eq!(windows[0].controls[3].value, "Fig");
+        assert_eq!(windows[0].controls[3].list.as_ref().unwrap().selected, 2);
+        let before = event_write(&machine);
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Select {
+                    window: handle,
+                    control: 4,
+                    index: 2
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(event_write(&machine), before);
+
+        // Answer the dialog with No.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Answer {
+                    window: handle,
+                    button: DIALOG_BUTTON_NO
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_NO, 0, 0]
+        );
+        assert!(ui.snapshot()[0].dialog.is_none());
+
+        // Errors: bad targets, wrong roles, bad values and buttons.
+        let err = |ui: &mut UiService, machine: &mut Machine, action: UiAction| {
+            ui.action(&mut machine.bus, action).unwrap_err()
+        };
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Focus {
+                window: 99,
+                control: 1
+            }
+        )
+        .contains("no window"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Focus {
+                window: handle,
+                control: 99
+            }
+        )
+        .contains("no control"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Press {
+                window: handle,
+                control: 1
+            }
+        )
+        .contains("cannot be pressed"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::SetText {
+                window: handle,
+                control: 2,
+                text: "x"
+            }
+        )
+        .contains("not a text field"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Select {
+                window: handle,
+                control: 4,
+                index: 3
+            }
+        )
+        .contains("out of range"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Select {
+                window: handle,
+                control: 2,
+                index: 0
+            }
+        )
+        .contains("not a list"));
+        let long = "x".repeat(CONTROL_TEXT_MAX + 1);
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::SetText {
+                window: handle,
+                control: 3,
+                text: &long
+            }
+        )
+        .contains("too long"));
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Answer {
+                window: handle,
+                button: DIALOG_BUTTON_YES
+            }
+        )
+        .contains("no open dialog"));
+
+        // An alert shows only OK; the snapshot names its focused button.
+        assert_eq!(
+            open_dialog(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                DIALOG_ALERT,
+                0,
+                b"Alert",
+                b"Hello"
+            ),
+            1
+        );
+        let windows = ui.snapshot();
+        let dialog = windows[0].dialog.as_ref().unwrap();
+        assert_eq!(dialog.buttons, ["OK"]);
+        assert_eq!(dialog.focus, "OK");
+        assert!(err(
+            &mut ui,
+            &mut machine,
+            UiAction::Answer {
+                window: handle,
+                button: DIALOG_BUTTON_YES
+            }
+        )
+        .contains("no such button"));
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Answer {
+                    window: handle,
+                    button: DIALOG_BUTTON_OK
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_OK, 0, 0]
         );
     }
 }

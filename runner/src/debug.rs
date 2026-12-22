@@ -5,10 +5,12 @@
 //! can reuse it later.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use sver_vm::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD,
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK,
+    DIALOG_BUTTON_YES, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD,
     ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NOT_FOUND, ERR_NO_SPACE,
     ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ,
     FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT,
@@ -19,7 +21,7 @@ use sver_vm::syscall::{
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
 use crate::cli::Config;
-use crate::ui::UiService;
+use crate::ui::{SnapshotWindow, UiAction, UiService};
 
 const MAX_BREAKPOINTS: usize = 16;
 const MAX_DUMP_WORDS: u32 = 256;
@@ -221,7 +223,85 @@ impl Monitor {
         println!("  r                     show registers");
         println!("  x addr [words]        dump physical RAM (default 16, max 256)");
         println!("  trace syscalls on|off show user syscalls and results");
+        println!("  ui                    show windows, controls and dialogs");
+        println!("  ui focus <handle> <id>          focus a control");
+        println!("  ui press <handle> <id>          press a control");
+        println!("  ui set <handle> <id> <text>     replace a text field value");
+        println!("  ui select <handle> <id> <index> select a list item");
+        println!("  ui answer <handle> <button>     answer a dialog (ok, yes, no, cancel)");
         println!("  q                     quit");
+    }
+
+    fn print_ui(&self) {
+        print!("{}", format_snapshot(&self.ui.snapshot()));
+    }
+
+    /// Run one `ui` command line. Returns `Ok(false)` when the host window
+    /// closed and the monitor must exit.
+    fn ui_command(&mut self, line: &str) -> Result<bool, String> {
+        let (_, rest) = take_word(line).ok_or_else(|| "usage: ui".to_string())?;
+        let Some((sub, rest)) = take_word(rest) else {
+            self.print_ui();
+            return Ok(true);
+        };
+        let action = match sub {
+            "focus" => {
+                let usage = "usage: ui focus <handle> <id>";
+                let (window, control, rest) = parse_window_control(rest, usage)?;
+                expect_end(rest, usage)?;
+                UiAction::Focus { window, control }
+            }
+            "press" => {
+                let usage = "usage: ui press <handle> <id>";
+                let (window, control, rest) = parse_window_control(rest, usage)?;
+                expect_end(rest, usage)?;
+                UiAction::Press { window, control }
+            }
+            "set" => {
+                let usage = "usage: ui set <handle> <id> [text]";
+                let (window, control, rest) = parse_window_control(rest, usage)?;
+                UiAction::SetText {
+                    window,
+                    control,
+                    text: rest.trim_start(),
+                }
+            }
+            "select" => {
+                let usage = "usage: ui select <handle> <id> <index>";
+                let (window, control, rest) = parse_window_control(rest, usage)?;
+                let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+                let index = parse_u32(word)? as usize;
+                expect_end(rest, usage)?;
+                UiAction::Select {
+                    window,
+                    control,
+                    index,
+                }
+            }
+            "answer" => {
+                let usage = "usage: ui answer <handle> <button>";
+                let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+                let window = parse_u32(word)?;
+                let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+                let button = parse_dialog_button(word)?;
+                expect_end(rest, usage)?;
+                UiAction::Answer { window, button }
+            }
+            _ => return Err(format!("unknown ui command: {sub} (try help)")),
+        };
+        match self.ui.action(&mut self.machine.bus, action) {
+            Ok(()) => {
+                self.service_ui();
+                if self.window.is_some() && !self.show_frame()? {
+                    return Ok(false);
+                }
+                Ok(true)
+            }
+            Err(message) => {
+                print_command_error(&message);
+                Ok(true)
+            }
+        }
     }
 
     fn print_registers(&self) {
@@ -439,6 +519,138 @@ fn print_command_error(message: &str) {
     println!("error: {message}");
 }
 
+/// Split the first word from `text`. Returns `None` when no word is left.
+fn take_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    Some((&text[..end], &text[end..]))
+}
+
+fn parse_window_control<'a>(rest: &'a str, usage: &str) -> Result<(u32, u32, &'a str), String> {
+    let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+    let window = parse_u32(word)?;
+    let (word, rest) = take_word(rest).ok_or_else(|| usage.to_string())?;
+    let control = parse_u32(word)?;
+    Ok((window, control, rest))
+}
+
+fn expect_end(rest: &str, usage: &str) -> Result<(), String> {
+    if rest.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(usage.to_string())
+    }
+}
+
+fn parse_dialog_button(text: &str) -> Result<u32, String> {
+    match text.to_ascii_lowercase().as_str() {
+        "ok" => Ok(DIALOG_BUTTON_OK),
+        "yes" => Ok(DIALOG_BUTTON_YES),
+        "no" => Ok(DIALOG_BUTTON_NO),
+        "cancel" => Ok(DIALOG_BUTTON_CANCEL),
+        _ => match parse_u32(text) {
+            Ok(DIALOG_BUTTON_OK) => Ok(DIALOG_BUTTON_OK),
+            Ok(DIALOG_BUTTON_YES) => Ok(DIALOG_BUTTON_YES),
+            Ok(DIALOG_BUTTON_NO) => Ok(DIALOG_BUTTON_NO),
+            Ok(DIALOG_BUTTON_CANCEL) => Ok(DIALOG_BUTTON_CANCEL),
+            _ => Err(format!(
+                "bad dialog button: {text} (use ok, yes, no or cancel)"
+            )),
+        },
+    }
+}
+
+fn quote_text(text: &str) -> String {
+    let mut out = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// Format a UI snapshot as text lines, one line per window, dialog or control.
+fn format_snapshot(windows: &[SnapshotWindow]) -> String {
+    if windows.is_empty() {
+        return "no windows\n".to_string();
+    }
+    let mut out = String::new();
+    for window in windows {
+        let _ = writeln!(
+            out,
+            "window handle={} title={} rect={},{},{},{} focus={}",
+            window.handle,
+            quote_text(&window.title),
+            window.x,
+            window.y,
+            window.w,
+            window.h,
+            yes_no(window.focus)
+        );
+        if let Some(dialog) = &window.dialog {
+            let _ = writeln!(
+                out,
+                "  dialog title={} message={} rect={},{},{},{} focus={} buttons={}",
+                quote_text(&dialog.title),
+                quote_text(&dialog.message),
+                dialog.x,
+                dialog.y,
+                dialog.w,
+                dialog.h,
+                dialog.focus,
+                dialog.buttons.join(",")
+            );
+        }
+        for control in &window.controls {
+            let _ = write!(
+                out,
+                "  control id={} role={} name={} value={} rect={},{},{},{} focus={} enabled=yes",
+                control.id,
+                control.role,
+                quote_text(&control.name),
+                quote_text(&control.value),
+                control.x,
+                control.y,
+                control.w,
+                control.h,
+                yes_no(control.focus)
+            );
+            if let Some(list) = &control.list {
+                let _ = write!(out, " selected={} items=[", list.selected);
+                for (index, item) in list.items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&quote_text(item));
+                }
+                out.push(']');
+            }
+            if let Some((content_h, top)) = control.scroll {
+                let _ = write!(out, " content_h={content_h} top={top}");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Run an interactive debug session for `config`. Returns the process exit code.
 pub fn run(config: Config) -> Result<u8, String> {
     let machine = crate::prepare_machine(&config)?;
@@ -555,6 +767,11 @@ pub fn run(config: Config) -> Result<u8, String> {
                 ),
                 _ => println!("usage: trace syscalls on|off"),
             },
+            "ui" => match monitor.ui_command(line) {
+                Ok(true) => {}
+                Ok(false) => return Ok(0),
+                Err(message) => print_command_error(&message),
+            },
             "q" | "quit" => return Ok(0),
             _ => println!("unknown command: {command} (try help)"),
         }
@@ -582,5 +799,126 @@ mod tests {
         assert_eq!(format_result(42), "42 (0x0000002a)");
         assert_eq!(format_result(ERR_BAD_BUFFER), "0xffffffff (ERR_BAD_BUFFER)");
         assert_eq!(format_result(ERR_IO), "0xfffffff7 (ERR_IO)");
+    }
+
+    #[test]
+    fn takes_words_and_keeps_the_text_rest() {
+        assert_eq!(take_word("  a b c"), Some(("a", " b c")));
+        assert_eq!(take_word("one"), Some(("one", "")));
+        assert_eq!(take_word("   "), None);
+        let (_, rest) = take_word("ui set 1 3").unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        assert_eq!(rest, "");
+        let (_, rest) = take_word("ui set 1 3 hello  world").unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        let (_, rest) = take_word(rest).unwrap();
+        assert_eq!(rest, " hello  world");
+        assert_eq!(rest.trim_start(), "hello  world");
+    }
+
+    #[test]
+    fn parses_dialog_button_names_and_values() {
+        assert_eq!(parse_dialog_button("ok"), Ok(DIALOG_BUTTON_OK));
+        assert_eq!(parse_dialog_button("YES"), Ok(DIALOG_BUTTON_YES));
+        assert_eq!(parse_dialog_button("No"), Ok(DIALOG_BUTTON_NO));
+        assert_eq!(parse_dialog_button("cancel"), Ok(DIALOG_BUTTON_CANCEL));
+        assert_eq!(parse_dialog_button("4"), Ok(DIALOG_BUTTON_NO));
+        assert!(parse_dialog_button("maybe").is_err());
+        assert!(parse_dialog_button("3").is_err());
+    }
+
+    #[test]
+    fn formats_a_ui_snapshot() {
+        use crate::ui::{SnapshotControl, SnapshotDialog, SnapshotList};
+        assert_eq!(format_snapshot(&[]), "no windows\n");
+        let window = SnapshotWindow {
+            handle: 1,
+            title: "Controls".to_string(),
+            x: 40,
+            y: 40,
+            w: 260,
+            h: 220,
+            focus: true,
+            controls: vec![
+                SnapshotControl {
+                    id: 3,
+                    role: "text_field",
+                    name: "Name".to_string(),
+                    value: "Bo\"b".to_string(),
+                    x: 49,
+                    y: 73,
+                    w: 120,
+                    h: 20,
+                    focus: true,
+                    list: None,
+                    scroll: None,
+                },
+                SnapshotControl {
+                    id: 5,
+                    role: "list",
+                    name: String::new(),
+                    value: "Pear".to_string(),
+                    x: 49,
+                    y: 100,
+                    w: 120,
+                    h: 80,
+                    focus: false,
+                    list: Some(SnapshotList {
+                        selected: 1,
+                        items: vec!["Apple".to_string(), "Pear".to_string()],
+                    }),
+                    scroll: None,
+                },
+                SnapshotControl {
+                    id: 6,
+                    role: "scroll_area",
+                    name: "Items".to_string(),
+                    value: String::new(),
+                    x: 49,
+                    y: 100,
+                    w: 120,
+                    h: 80,
+                    focus: false,
+                    list: None,
+                    scroll: Some((200, 16)),
+                },
+            ],
+            dialog: Some(SnapshotDialog {
+                title: "Confirm".to_string(),
+                message: "Clear\nall?".to_string(),
+                buttons: vec!["Yes".to_string(), "No".to_string()],
+                focus: "Yes".to_string(),
+                x: 200,
+                y: 134,
+                w: 240,
+                h: 76,
+            }),
+        };
+        let text = format_snapshot(&[window]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "window handle=1 title=\"Controls\" rect=40,40,260,220 focus=yes"
+        );
+        assert_eq!(
+            lines[1],
+            "  dialog title=\"Confirm\" message=\"Clear\\nall?\" rect=200,134,240,76 focus=Yes buttons=Yes,No"
+        );
+        assert_eq!(
+            lines[2],
+            "  control id=3 role=text_field name=\"Name\" value=\"Bo\\\"b\" rect=49,73,120,20 focus=yes enabled=yes"
+        );
+        assert_eq!(
+            lines[3],
+            "  control id=5 role=list name=\"\" value=\"Pear\" rect=49,100,120,80 focus=no enabled=yes selected=1 items=[\"Apple\",\"Pear\"]"
+        );
+        assert_eq!(
+            lines[4],
+            "  control id=6 role=scroll_area name=\"Items\" value=\"\" rect=49,100,120,80 focus=no enabled=yes content_h=200 top=16"
+        );
+        assert_eq!(lines.len(), 5);
     }
 }

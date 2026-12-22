@@ -237,6 +237,14 @@ Commands:
 - `r` shows registers, PC, privilege and `satp`.
 - `x addr [words]` dumps physical RAM words (default 16, max 256).
 - `trace syscalls on|off` prints user syscalls, arguments and return values.
+- `ui` prints the open windows, their controls and their open dialogs.
+- `ui focus <handle> <id>` focuses a control.
+- `ui press <handle> <id>` presses a button, text field or list.
+- `ui set <handle> <id> <text>` replaces a text field value.
+- `ui select <handle> <id> <index>` selects a list item.
+- `ui answer <handle> <button>` answers an open dialog with `ok`, `yes`, `no` or `cancel`.
+
+A `ui` action sends the same app event as real input. The app gets the event when you run the guest with `c` or `s`.
 - `help` lists commands and `q` quits.
 
 ## Writing a program
