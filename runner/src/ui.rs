@@ -19,7 +19,7 @@ use sver_vm::ui::{
     CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX,
     EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
     REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
-    UI_EVENT_RING, UI_REQUEST_RING, control_kind, event_slot_offset, request,
+    TEXT_AREA_TEXT_MAX, UI_EVENT_RING, UI_REQUEST_RING, control_kind, event_slot_offset, request,
     request_slot_offset,
 };
 use sver_vm::input::{
@@ -37,6 +37,8 @@ const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
 const CLOCK_WIDTH: i32 = 40;
 const LIST_ROW_H: u32 = 16;
+const TEXT_AREA_ROW_H: u32 = 16;
+const TEXT_AREA_PAD: u32 = 4;
 const SCROLLBAR_W: u32 = 12;
 const SCROLLBAR_BTN_H: u32 = 12;
 const SCROLLBAR_MIN_THUMB: u32 = 8;
@@ -81,6 +83,17 @@ struct ScrollAreaState {
     control: u32,
     content_h: u32,
     top: u32,
+}
+
+/// Text, caret and scroll position of one multi-line text area control.
+struct TextAreaState {
+    window: u32,
+    control: u32,
+    text: Vec<u8>,
+    /// Byte index of the caret in `text`.
+    caret: usize,
+    /// First visible line.
+    top_line: usize,
 }
 
 /// One open modal dialog.
@@ -172,6 +185,7 @@ pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
     scrolls: Vec<ScrollAreaState>,
+    text_areas: Vec<TextAreaState>,
     dialogs: Vec<Dialog>,
     scroll_drag: u32,
     scroll_drag_control: u32,
@@ -275,6 +289,7 @@ impl UiService {
                     control_kind::TEXT_FIELD => "text_field",
                     control_kind::LIST => "list",
                     control_kind::SCROLL_AREA => "scroll_area",
+                    control_kind::TEXT_AREA => "text_area",
                     _ => "unknown",
                 };
                 let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
@@ -285,6 +300,11 @@ impl UiService {
                     control_kind::TEXT_FIELD => {
                         value = String::from_utf8_lossy(&control.value[..control.value_len])
                             .into_owned();
+                    }
+                    control_kind::TEXT_AREA => {
+                        if let Some(area) = find_text_area(&self.text_areas, handle, control.id) {
+                            value = String::from_utf8_lossy(&area.text).into_owned();
+                        }
                     }
                     control_kind::LIST => {
                         let (selected, items) = match find_list(&self.lists, handle, control.id) {
@@ -392,7 +412,10 @@ impl UiService {
                     (window.handle, control.id, control.kind)
                 };
                 match kind {
-                    control_kind::BUTTON | control_kind::TEXT_FIELD | control_kind::LIST => {}
+                    control_kind::BUTTON
+                    | control_kind::TEXT_FIELD
+                    | control_kind::LIST
+                    | control_kind::TEXT_AREA => {}
                     _ => return Err("control cannot be pressed".to_string()),
                 }
                 self.focus_control_slot(index, slot);
@@ -406,20 +429,52 @@ impl UiService {
             } => {
                 let (index, slot) = self.find_action_control(window, control)?;
                 let kind = self.windows[index].controls[slot].kind;
-                if kind != control_kind::TEXT_FIELD {
+                if kind != control_kind::TEXT_FIELD && kind != control_kind::TEXT_AREA {
                     return Err("control is not a text field".to_string());
                 }
-                if text.len() > CONTROL_TEXT_MAX {
-                    return Err(format!("text is too long (max {CONTROL_TEXT_MAX} bytes)"));
+                let limit = if kind == control_kind::TEXT_AREA {
+                    TEXT_AREA_TEXT_MAX
+                } else {
+                    CONTROL_TEXT_MAX
+                };
+                if text.len() > limit {
+                    return Err(format!("text is too long (max {limit} bytes)"));
                 }
                 self.focus_control_slot(index, slot);
                 let window = &mut self.windows[index];
                 let handle = window.handle;
-                let field = &mut window.controls[slot];
-                let id = field.id;
-                field.value[..text.len()].copy_from_slice(text.as_bytes());
-                field.value_len = text.len();
-                field.caret = text.len();
+                let id = window.controls[slot].id;
+                if kind == control_kind::TEXT_AREA {
+                    let rows = text_area_rows(window.controls[slot].h);
+                    let pos = match self
+                        .text_areas
+                        .iter()
+                        .position(|area| area.window == handle && area.control == id)
+                    {
+                        Some(pos) => pos,
+                        None => {
+                            self.text_areas.push(TextAreaState {
+                                window: handle,
+                                control: id,
+                                text: Vec::new(),
+                                caret: 0,
+                                top_line: 0,
+                            });
+                            self.text_areas.len() - 1
+                        }
+                    };
+                    let area = &mut self.text_areas[pos];
+                    area.text.clear();
+                    area.text.extend_from_slice(text.as_bytes());
+                    area.caret = text.len();
+                    area.top_line = 0;
+                    adjust_text_area_scroll(area, rows);
+                } else {
+                    let field = &mut window.controls[slot];
+                    field.value[..text.len()].copy_from_slice(text.as_bytes());
+                    field.value_len = text.len();
+                    field.caret = text.len();
+                }
                 self.dirty = true;
                 push_event(
                     bus,
@@ -502,9 +557,20 @@ impl UiService {
         self.focus_window(index);
         let window = &mut self.windows[index];
         let id = window.controls[slot].id;
+        let handle = window.handle;
         let control = &mut window.controls[slot];
         if control.kind == control_kind::TEXT_FIELD {
             control.caret = control.value_len;
+        } else if control.kind == control_kind::TEXT_AREA {
+            let rows = text_area_rows(control.h);
+            if let Some(area) = self
+                .text_areas
+                .iter_mut()
+                .find(|area| area.window == handle && area.control == id)
+            {
+                area.caret = area.text.len();
+                adjust_text_area_scroll(area, rows);
+            }
         }
         window.focus_control = id;
         self.dirty = true;
@@ -515,6 +581,7 @@ impl UiService {
             windows: [Window::empty(); MAX_WINDOWS],
             lists: Vec::new(),
             scrolls: Vec::new(),
+            text_areas: Vec::new(),
             dialogs: Vec::new(),
             scroll_drag: 0,
             scroll_drag_control: 0,
@@ -659,7 +726,8 @@ impl UiService {
                         || kind == control_kind::BUTTON
                         || kind == control_kind::TEXT_FIELD
                         || kind == control_kind::LIST
-                        || kind == control_kind::SCROLL_AREA;
+                        || kind == control_kind::SCROLL_AREA
+                        || kind == control_kind::TEXT_AREA;
                     let fits = w > 0
                         && h > 0
                         && x as u32 + w <= window.client_w
@@ -684,6 +752,9 @@ impl UiService {
                             let keep_scroll = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::SCROLL_AREA;
+                            let keep_text_area = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::TEXT_AREA;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -708,10 +779,16 @@ impl UiService {
                                     !(state.window == handle && state.control == id)
                                 });
                             }
+                            if !keep_text_area {
+                                self.text_areas.retain(|area| {
+                                    !(area.window == handle && area.control == id)
+                                });
+                            }
                             let focusable = kind == control_kind::BUTTON
                                 || kind == control_kind::TEXT_FIELD
                                 || kind == control_kind::LIST
-                                || kind == control_kind::SCROLL_AREA;
+                                || kind == control_kind::SCROLL_AREA
+                                || kind == control_kind::TEXT_AREA;
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -752,6 +829,8 @@ impl UiService {
                             .retain(|list| !(list.window == handle && list.control == id));
                         self.scrolls
                             .retain(|state| !(state.window == handle && state.control == id));
+                        self.text_areas
+                            .retain(|area| !(area.window == handle && area.control == id));
                         if self.scroll_drag == handle && self.scroll_drag_control == id {
                             self.scroll_drag = 0;
                         }
@@ -766,7 +845,7 @@ impl UiService {
             }
             request::CONTROL_GET_TEXT => {
                 let id = words[3];
-                let cap = (words[4] as usize).min(CONTROL_TEXT_MAX);
+                let cap = (words[4] as usize).min(TEXT_AREA_TEXT_MAX);
                 let stage_pa = words[5];
                 let mut value = ERR_BAD_COMMAND;
                 if let Some(index) = self.find_window(handle) {
@@ -786,6 +865,14 @@ impl UiService {
                                 Some(item) => (&item[..], item.len()),
                                 None => (&[], 0),
                             },
+                            control_kind::TEXT_AREA => match find_text_area(
+                                &self.text_areas,
+                                handle,
+                                id,
+                            ) {
+                                Some(area) => (&area.text[..], area.text.len()),
+                                None => (&[], 0),
+                            },
                             _ => (&control.text[..control.text_len], control.text_len),
                         };
                         let count = text_len.min(cap);
@@ -802,30 +889,63 @@ impl UiService {
             }
             request::CONTROL_SET_TEXT => {
                 let id = words[3];
-                let len = (words[4] as usize).min(CONTROL_TEXT_MAX);
+                let len = words[4] as usize;
                 let stage_pa = words[5];
                 let mut value = 0u32;
-                if let Some(index) = self.find_window(handle) {
-                    let window = &mut self.windows[index];
-                    if let Some(slot) = find_control(window, id) {
-                        let mut text = [0u8; CONTROL_TEXT_MAX];
-                        if len > 0 {
-                            ram_read_bytes(bus, stage_pa, &mut text[..len]);
-                        }
-                        let control = &mut window.controls[slot];
-                        if control.kind != control_kind::LIST
-                            && control.kind != control_kind::SCROLL_AREA
-                        {
-                            if control.kind == control_kind::TEXT_FIELD {
-                                control.value = text;
-                                control.value_len = len;
-                                control.caret = len;
+                if len <= TEXT_AREA_TEXT_MAX {
+                    if let Some(index) = self.find_window(handle) {
+                        let window = &mut self.windows[index];
+                        if let Some(slot) = find_control(window, id) {
+                            let kind = window.controls[slot].kind;
+                            let limit = if kind == control_kind::TEXT_AREA {
+                                TEXT_AREA_TEXT_MAX
                             } else {
-                                control.text = text;
-                                control.text_len = len;
+                                CONTROL_TEXT_MAX
+                            };
+                            if len <= limit
+                                && kind != control_kind::LIST
+                                && kind != control_kind::SCROLL_AREA
+                            {
+                                let mut text = vec![0u8; len];
+                                if len > 0 {
+                                    ram_read_bytes(bus, stage_pa, &mut text[..len]);
+                                }
+                                if kind == control_kind::TEXT_AREA {
+                                    let rows = text_area_rows(window.controls[slot].h);
+                                    let pos = match self.text_areas.iter().position(|area| {
+                                        area.window == handle && area.control == id
+                                    }) {
+                                        Some(pos) => pos,
+                                        None => {
+                                            self.text_areas.push(TextAreaState {
+                                                window: handle,
+                                                control: id,
+                                                text: Vec::new(),
+                                                caret: 0,
+                                                top_line: 0,
+                                            });
+                                            self.text_areas.len() - 1
+                                        }
+                                    };
+                                    let area = &mut self.text_areas[pos];
+                                    area.text = text;
+                                    // Setting the text starts at the top.
+                                    area.caret = 0;
+                                    area.top_line = 0;
+                                    adjust_text_area_scroll(area, rows);
+                                } else if kind == control_kind::TEXT_FIELD {
+                                    let field = &mut window.controls[slot];
+                                    field.value[..len].copy_from_slice(&text[..len]);
+                                    field.value_len = len;
+                                    field.caret = len;
+                                } else {
+                                    let control = &mut window.controls[slot];
+                                    control.text[..len].copy_from_slice(&text[..len]);
+                                    control.text_len = len;
+                                }
+                                self.dirty = true;
+                                value = 1;
                             }
-                            self.dirty = true;
-                            value = 1;
                         }
                     }
                 }
@@ -1092,6 +1212,7 @@ impl UiService {
         self.windows[index] = Window::empty();
         self.lists.retain(|list| list.window != handle);
         self.scrolls.retain(|state| state.window != handle);
+        self.text_areas.retain(|area| area.window != handle);
         self.dialogs.retain(|dialog| dialog.window != handle);
         if self.focused == handle {
             self.focused = 0;
@@ -1210,6 +1331,146 @@ impl UiService {
             }
             key_code::ENTER => {
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Apply one keyboard event to the focused text area. Returns true when
+    /// the area used the event. Edits send a change event with the new text
+    /// length; Ctrl and Alt keys go to the app.
+    fn handle_text_area_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let flags = event_flags(event);
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return false;
+        }
+        let handle = self.windows[index].handle;
+        let control = &self.windows[index].controls[slot];
+        let id = control.id;
+        let rows = text_area_rows(control.h);
+        let pos = match self
+            .text_areas
+            .iter()
+            .position(|area| area.window == handle && area.control == id)
+        {
+            Some(pos) => pos,
+            None => {
+                self.text_areas.push(TextAreaState {
+                    window: handle,
+                    control: id,
+                    text: Vec::new(),
+                    caret: 0,
+                    top_line: 0,
+                });
+                self.text_areas.len() - 1
+            }
+        };
+        let area = &mut self.text_areas[pos];
+        let character = event_character(event);
+        let code = event_code(event);
+        if character != 0 {
+            if character < 0x20 || character == 0x7f {
+                return false;
+            }
+            let mut bytes = [0u8; 4];
+            let count = encode_utf8(character, &mut bytes);
+            if !text_area_insert(area, &bytes[..count], rows) {
+                return true;
+            }
+            let len = area.text.len() as u32;
+            self.dirty = true;
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            return true;
+        }
+        match code {
+            key_code::ENTER => {
+                if !text_area_insert(area, b"\n", rows) {
+                    return true;
+                }
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::BACKSPACE => {
+                let caret = area.caret.min(area.text.len());
+                if caret == 0 {
+                    return true;
+                }
+                let start = prev_char_boundary(&area.text, caret);
+                area.text.drain(start..caret);
+                area.caret = start;
+                adjust_text_area_scroll(area, rows);
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::DELETE => {
+                let caret = area.caret.min(area.text.len());
+                if caret >= area.text.len() {
+                    return true;
+                }
+                let end = next_char_boundary(&area.text, caret);
+                area.text.drain(caret..end);
+                adjust_text_area_scroll(area, rows);
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::LEFT => {
+                let caret = area.caret.min(area.text.len());
+                area.caret = prev_char_boundary(&area.text, caret);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::RIGHT => {
+                let caret = area.caret.min(area.text.len());
+                area.caret = next_char_boundary(&area.text, caret);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::HOME => {
+                let caret = area.caret.min(area.text.len());
+                area.caret = text_area_line_start(&area.text, caret);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::END => {
+                let caret = area.caret.min(area.text.len());
+                area.caret = text_area_line_end(&area.text, caret);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::UP => {
+                text_area_move_vertical(area, false);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::DOWN => {
+                text_area_move_vertical(area, true);
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::PAGE_UP => {
+                for _ in 0..rows {
+                    text_area_move_vertical(area, false);
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::PAGE_DOWN => {
+                for _ in 0..rows {
+                    text_area_move_vertical(area, true);
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
             }
             _ => return false,
         }
@@ -1470,6 +1731,9 @@ impl UiService {
                         let kind = self.windows[index].controls[slot].kind;
                         if kind == control_kind::TEXT_FIELD {
                             consumed = self.handle_text_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::TEXT_AREA {
+                            consumed =
+                                self.handle_text_area_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::LIST {
                             consumed = self.handle_list_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::SCROLL_AREA {
@@ -1566,18 +1830,29 @@ impl UiService {
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
                         match control.kind {
-                            control_kind::BUTTON | control_kind::TEXT_FIELD => {
+                            control_kind::BUTTON
+                            | control_kind::TEXT_FIELD
+                            | control_kind::TEXT_AREA => {
                                 let window = &mut self.windows[index];
+                                let handle = window.handle;
                                 window.focus_control = control.id;
                                 if control.kind == control_kind::TEXT_FIELD {
                                     let field = &mut window.controls[slot];
                                     field.caret = field.value_len;
+                                } else if control.kind == control_kind::TEXT_AREA {
+                                    let rows = text_area_rows(window.controls[slot].h);
+                                    if let Some(area) = self.text_areas.iter_mut().find(|area| {
+                                        area.window == handle && area.control == control.id
+                                    }) {
+                                        area.caret = area.text.len();
+                                        adjust_text_area_scroll(area, rows);
+                                    }
                                 }
                                 self.dirty = true;
                                 push_event(
                                     bus,
                                     event_addr,
-                                    window.handle,
+                                    handle,
                                     [WINDOW_EVENT_PRESS, control.id, 1, 0],
                                 );
                             }
@@ -2123,6 +2398,7 @@ impl UiService {
                 self.focused == window.handle,
                 &self.lists,
                 &self.scrolls,
+                &self.text_areas,
             );
         }
         for dialog in &self.dialogs {
@@ -2326,6 +2602,103 @@ fn find_scroll(scrolls: &[ScrollAreaState], window: u32, control: u32) -> Option
     scrolls
         .iter()
         .find(|state| state.window == window && state.control == control)
+}
+
+fn find_text_area(
+    text_areas: &[TextAreaState],
+    window: u32,
+    control: u32,
+) -> Option<&TextAreaState> {
+    text_areas
+        .iter()
+        .find(|area| area.window == window && area.control == control)
+}
+
+/// Visible text columns of a text area control.
+fn text_area_cols(w: u32) -> usize {
+    (w.saturating_sub(2 + 2 * TEXT_AREA_PAD) / 8).max(1) as usize
+}
+
+/// Visible text rows of a text area control.
+fn text_area_rows(h: u32) -> usize {
+    (h.saturating_sub(2) / TEXT_AREA_ROW_H).max(1) as usize
+}
+
+fn text_area_line_start(text: &[u8], pos: usize) -> usize {
+    let mut start = pos.min(text.len());
+    while start > 0 && text[start - 1] != b'\n' {
+        start -= 1;
+    }
+    start
+}
+
+fn text_area_line_end(text: &[u8], pos: usize) -> usize {
+    let mut end = pos.min(text.len());
+    while end < text.len() && text[end] != b'\n' {
+        end += 1;
+    }
+    end
+}
+
+fn text_area_caret_line(text: &[u8], caret: usize) -> usize {
+    text[..caret.min(text.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+}
+
+fn text_area_caret_col(text: &[u8], caret: usize) -> usize {
+    let caret = caret.min(text.len());
+    let start = text_area_line_start(text, caret);
+    count_utf8_chars(&text[start..caret])
+}
+
+/// Keep the caret line inside the visible rows of the text area.
+fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize) {
+    let line = text_area_caret_line(&area.text, area.caret);
+    if line < area.top_line {
+        area.top_line = line;
+    }
+    if rows > 0 && line >= area.top_line + rows {
+        area.top_line = line + 1 - rows;
+    }
+}
+
+/// Insert bytes at the caret and move the caret after them. Returns false
+/// when the text area has no room.
+fn text_area_insert(area: &mut TextAreaState, bytes: &[u8], rows: usize) -> bool {
+    if area.text.len() + bytes.len() > TEXT_AREA_TEXT_MAX {
+        return false;
+    }
+    let caret = area.caret.min(area.text.len());
+    area.text.splice(caret..caret, bytes.iter().copied());
+    area.caret = caret + bytes.len();
+    adjust_text_area_scroll(area, rows);
+    true
+}
+
+/// Move the caret one line up or down and keep its column if the target
+/// line is long enough.
+fn text_area_move_vertical(area: &mut TextAreaState, down: bool) {
+    let caret = area.caret.min(area.text.len());
+    let start = text_area_line_start(&area.text, caret);
+    let column = count_utf8_chars(&area.text[start..caret]);
+    let target_start = if down {
+        let end = text_area_line_end(&area.text, caret);
+        if end >= area.text.len() {
+            return;
+        }
+        end + 1
+    } else {
+        if start == 0 {
+            return;
+        }
+        text_area_line_start(&area.text, start - 1)
+    };
+    let target_end = text_area_line_end(&area.text, target_start);
+    let target_len = count_utf8_chars(&area.text[target_start..target_end]);
+    let offset = skip_utf8_chars(&area.text[target_start..target_end], column.min(target_len));
+    area.caret = target_start + offset;
 }
 
 /// Move a list's scroll position so the selected item stays visible.
@@ -2543,6 +2916,7 @@ fn draw_window(
     focused: bool,
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
+    text_areas: &[TextAreaState],
 ) {
     if !window.open {
         return;
@@ -2582,7 +2956,7 @@ fn draw_window(
     );
     for control in &window.controls {
         if control.used {
-            draw_control(list, window, control, focused, lists, scrolls);
+            draw_control(list, window, control, focused, lists, scrolls, text_areas);
         }
     }
 }
@@ -2594,6 +2968,7 @@ fn draw_control(
     window_focused: bool,
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
+    text_areas: &[TextAreaState],
 ) {
     let x = window.x + BORDER as i32 + control.x;
     let y = window.y + TITLE_BAR_H as i32 + control.y;
@@ -2657,6 +3032,75 @@ fn draw_control(
                 let col = caret_chars.saturating_sub(scroll).min(cols);
                 let caret_x = x + padding as i32 + (col as i32) * 8;
                 list.fill(caret_x, text_y, 2, 16, draw::gray(0));
+            }
+        }
+        control_kind::TEXT_AREA => {
+            let focused = window_focused && window.focus_control == control.id;
+            let border = draw::gray(if focused { 0 } else { 8 });
+            list.fill(x, y, control.w, control.h, border);
+            if control.w > 2 && control.h > 2 {
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+            }
+            let cols = text_area_cols(control.w);
+            let rows = text_area_rows(control.h);
+            let inner_x = x + 1 + TEXT_AREA_PAD as i32;
+            let inner_y = y + 1;
+            let area = find_text_area(text_areas, window.handle, control.id);
+            let text: &[u8] = area.map(|area| &area.text[..]).unwrap_or(&[]);
+            if text.is_empty() {
+                let placeholder = &control.text[..control.text_len];
+                let visible = truncate_utf8_chars(placeholder, cols);
+                if !visible.is_empty() {
+                    list.text(inner_x, inner_y, draw::gray(9), visible);
+                }
+            } else {
+                let top_line = area.map(|area| area.top_line).unwrap_or(0);
+                let mut line_start = 0usize;
+                for _ in 0..top_line {
+                    match text[line_start..].iter().position(|&byte| byte == b'\n') {
+                        Some(offset) => line_start += offset + 1,
+                        None => {
+                            line_start = text.len();
+                            break;
+                        }
+                    }
+                }
+                for row in 0..rows {
+                    if line_start > text.len() {
+                        break;
+                    }
+                    let line_end = match text[line_start..].iter().position(|&byte| byte == b'\n') {
+                        Some(offset) => line_start + offset,
+                        None => text.len(),
+                    };
+                    let line = &text[line_start..line_end];
+                    let visible = truncate_utf8_chars(line, cols);
+                    if !visible.is_empty() {
+                        list.text(
+                            inner_x,
+                            inner_y + (row as i32) * TEXT_AREA_ROW_H as i32,
+                            draw::gray(0),
+                            visible,
+                        );
+                    }
+                    if line_end >= text.len() {
+                        break;
+                    }
+                    line_start = line_end + 1;
+                }
+                if focused {
+                    if let Some(area) = area {
+                        let caret = area.caret.min(area.text.len());
+                        let caret_line = text_area_caret_line(&area.text, caret);
+                        let col = text_area_caret_col(&area.text, caret);
+                        if caret_line >= top_line && caret_line - top_line < rows && col < cols {
+                            let caret_x = inner_x + (col as i32) * 8;
+                            let caret_y = inner_y
+                                + ((caret_line - top_line) as i32) * TEXT_AREA_ROW_H as i32;
+                            list.fill(caret_x, caret_y, 2, 16, draw::gray(0));
+                        }
+                    }
+                }
             }
         }
         control_kind::LIST => {
@@ -4771,6 +5215,301 @@ mod tests {
         assert_eq!(
             last_event(&machine, event_addr),
             [handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_OK, 0, 0]
+        );
+    }
+
+    #[test]
+    fn service_text_area_edits_scroll_actions_and_long_text() {
+        use sver_vm::Machine;
+        use sver_vm::input::key_event;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let write_stage = |machine: &mut Machine, bytes: &[u8]| {
+            for (index, chunk) in bytes.chunks(4).enumerate() {
+                let mut word = [0u8; 4];
+                word[..chunk.len()].copy_from_slice(chunk);
+                machine
+                    .bus
+                    .write_ram32(stage_addr + index as u32 * 4, u32::from_le_bytes(word))
+                    .unwrap();
+            }
+        };
+        let reply = |machine: &Machine| {
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+
+        let mut req_index = 0u32;
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::WINDOW_CREATE;
+        words[1] = 1;
+        words[3] = (160u32 << 16) | 200;
+        words[4] = 4;
+        words[5] = 42;
+        words[REQUEST_HEADER_WORDS] = u32::from_le_bytes(*b"Test");
+        write_request(&mut machine, request_addr, req_index, &words);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply(&machine);
+        assert_ne!(handle, 0);
+
+        let mut set_control = |machine: &mut Machine,
+                               ui: &mut UiService,
+                               req_index: &mut u32,
+                               kind: u32,
+                               id: u32,
+                               x: u16,
+                               y: u16,
+                               w: u16,
+                               h: u16,
+                               label: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, label);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = ((label.len() as u32) << 16) | kind;
+            words[4] = id;
+            words[5] = ((y as u32) << 16) | x as u32;
+            words[6] = ((h as u32) << 16) | w as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        // 120x50 text area: 13 columns, 3 rows.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_AREA,
+                6,
+                8,
+                8,
+                120,
+                50,
+                b"Write"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_FIELD,
+                7,
+                8,
+                70,
+                120,
+                18,
+                b"Name"
+            ),
+            1
+        );
+
+        // Set text longer than a text field limit: 6 lines, 305 bytes.
+        let mut big = Vec::new();
+        for line in 0..6u8 {
+            big.extend(std::iter::repeat(b'a' + line).take(50));
+            if line < 5 {
+                big.push(b'\n');
+            }
+        }
+        assert_eq!(big.len(), 305);
+        write_stage(&mut machine, &big);
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 6;
+        set_text[4] = big.len() as u32;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, req_index, &set_text);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply(&machine), 1);
+
+        let mut get_text = [0u32; REQUEST_WORDS];
+        get_text[0] = request::CONTROL_GET_TEXT;
+        get_text[1] = 1;
+        get_text[2] = handle;
+        get_text[3] = 6;
+        get_text[4] = TEXT_AREA_TEXT_MAX as u32;
+        get_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, req_index, &get_text);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply(&machine), 305);
+        assert_eq!(stage_bytes(&machine, stage_addr, 305), big);
+
+        // The field kind still rejects text longer than 255 bytes.
+        write_stage(&mut machine, &vec![b'x'; 256]);
+        let mut set_field = [0u32; REQUEST_WORDS];
+        set_field[0] = request::CONTROL_SET_TEXT;
+        set_field[1] = 1;
+        set_field[2] = handle;
+        set_field[3] = 7;
+        set_field[4] = 256;
+        set_field[5] = stage_addr;
+        write_request(&mut machine, request_addr, req_index, &set_field);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply(&machine), 0);
+
+        // Updating the control keeps its text and caret.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_AREA,
+                6,
+                8,
+                8,
+                120,
+                50,
+                b"Write"
+            ),
+            1
+        );
+        let windows = ui.snapshot();
+        let area = &windows[0].controls[0];
+        assert_eq!(area.id, 6);
+        assert_eq!(area.role, "text_area");
+        assert_eq!(area.name, "Write");
+        assert_eq!(area.value, String::from_utf8(big.clone()).unwrap());
+        assert_eq!((area.x, area.y, area.w, area.h), (49, 64, 120, 50));
+        assert!(!area.focus);
+
+        // Focus moves the caret to the end (last line, column 50).
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Focus {
+                    window: handle,
+                    control: 6
+                }
+            ),
+            Ok(())
+        );
+        let windows = ui.snapshot();
+        assert!(windows[0].controls[0].focus);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::HOME, 0));
+        push_key(&mut machine, &mut ui, key_event(b'Z' as u32, 0, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 306, 0]);
+        let mut expected = big.clone();
+        expected.insert(255, b'Z');
+        assert_eq!(ui.snapshot()[0].controls[0].value, String::from_utf8(expected.clone()).unwrap());
+
+        // End of line, Enter and a character make a new line below the visible rows.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::END, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 307, 0]);
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 308, 0]);
+        expected.extend_from_slice(b"\na");
+        assert_eq!(ui.snapshot()[0].controls[0].value, String::from_utf8(expected.clone()).unwrap());
+        // Caret line 6 with 3 rows visible scrolls the view to line 4.
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!((area.caret, area.top_line), (308, 4));
+        // Backspace deletes the new character.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 307, 0]);
+        // Up moves to the same column on the previous line; Home and Delete.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!(area.caret, 255);
+        // Ctrl+S is not used by the area and goes to the app as a key event.
+        let ctrl_s = key_event(b's' as u32, 0, key_flag::CTRL);
+        push_key(&mut machine, &mut ui, ctrl_s);
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_KEY, ctrl_s, 0, 0]
+        );
+        // Text over the limit is ignored, with no event.
+        let before = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        let mut overflow = [0u32; REQUEST_WORDS];
+        overflow[0] = request::CONTROL_SET_TEXT;
+        overflow[1] = 1;
+        overflow[2] = handle;
+        overflow[3] = 6;
+        overflow[4] = (TEXT_AREA_TEXT_MAX + 1) as u32;
+        overflow[5] = stage_addr;
+        write_request(&mut machine, request_addr, req_index, &overflow);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply(&machine), 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+                .unwrap(),
+            before
+        );
+
+        // Agent set text accepts over 255 bytes and sends a change event.
+        let agent_text = "ab\n".repeat(100);
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::SetText {
+                    window: handle,
+                    control: 6,
+                    text: &agent_text
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(ui.snapshot()[0].controls[0].value, agent_text);
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 300, 0]);
+        let too_long = "x".repeat(TEXT_AREA_TEXT_MAX + 1);
+        assert!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::SetText {
+                    window: handle,
+                    control: 6,
+                    text: &too_long
+                }
+            )
+            .unwrap_err()
+            .contains("too long")
+        );
+        // Press focuses the area and sends a press event like a click.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Press {
+                    window: handle,
+                    control: 6
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            last_event(&machine, event_addr),
+            [handle, WINDOW_EVENT_PRESS, 6, 1, 0]
         );
     }
 }

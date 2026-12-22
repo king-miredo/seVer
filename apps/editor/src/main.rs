@@ -1,14 +1,15 @@
 //! Text editor app.
 //!
-//! Opens the launch argument path (or `notes.txt`), edits up to 8 KiB of text,
-//! and saves with Ctrl+S.
+//! Opens the launch argument path (or `notes.txt`), edits up to 8 KiB of text
+//! in a system text area control, and saves with Ctrl+S or the Save button.
 
 #![no_std]
 #![no_main]
 
 use sver_sdk::abi::draw::gray;
-use sver_sdk::abi::input::{event_character, event_code, event_flags, key_code, key_flag};
+use sver_sdk::abi::input::{event_character, event_flags, key_flag};
 use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_AREA};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
@@ -17,20 +18,17 @@ const WIN_W: u16 = 400;
 const WIN_H: u16 = 240;
 const MAX_TEXT: usize = 8192;
 const PATH_MAX: usize = 256;
-const TEXT_X: i32 = 8;
-const TEXT_Y: i32 = 16;
-const ROW_H: i32 = 16;
-const COLS: usize = 48;
-const ROWS: usize = 14;
-const STATUS_MAX: usize = 20;
+const STATUS_MAX: usize = 40;
+const PATH_ID: u32 = 1;
+const STATUS_ID: u32 = 2;
+const SAVE_ID: u32 = 3;
+const TEXT_ID: u32 = 4;
 
 struct Editor {
     path: [u8; PATH_MAX],
     path_len: usize,
     text: [u8; MAX_TEXT],
     len: usize,
-    caret: usize,
-    top_line: usize,
     status: [u8; STATUS_MAX],
     status_len: usize,
 }
@@ -42,8 +40,6 @@ impl Editor {
             path_len: 0,
             text: [0; MAX_TEXT],
             len: 0,
-            caret: 0,
-            top_line: 0,
             status: [0; STATUS_MAX],
             status_len: 0,
         }
@@ -57,6 +53,15 @@ impl Editor {
 
     fn clear_status(&mut self) {
         self.status_len = 0;
+    }
+
+    fn show_status(&self, window: &Window) {
+        let _ = window.control_set_text(STATUS_ID, &self.status[..self.status_len]);
+    }
+
+    fn show_path(&self, window: &Window) {
+        let count = self.path_len.min(255);
+        let _ = window.control_set_text(PATH_ID, &self.path[..count]);
     }
 
     fn init_path(&mut self) {
@@ -78,15 +83,11 @@ impl Editor {
         let result = syscall::file_stat(&self.path[..self.path_len], &mut stat);
         if result == ERR_NOT_FOUND {
             self.len = 0;
-            self.caret = 0;
-            self.top_line = 0;
             self.set_status(b"new file");
             return;
         }
         if result != 0 {
             self.len = 0;
-            self.caret = 0;
-            self.top_line = 0;
             self.set_status(b"open failed");
             return;
         }
@@ -94,23 +95,17 @@ impl Editor {
         let size = u32::from_le_bytes([stat[4], stat[5], stat[6], stat[7]]);
         if kind != 1 {
             self.len = 0;
-            self.caret = 0;
-            self.top_line = 0;
             self.set_status(b"not a file");
             return;
         }
         if size as usize > MAX_TEXT {
             self.len = 0;
-            self.caret = 0;
-            self.top_line = 0;
             self.set_status(b"file too big");
             return;
         }
         let fd = syscall::file_open(&self.path[..self.path_len], false);
         if is_error(fd) {
             self.len = 0;
-            self.caret = 0;
-            self.top_line = 0;
             self.set_status(b"open failed");
             return;
         }
@@ -120,8 +115,6 @@ impl Editor {
             if is_error(count) {
                 let _ = syscall::file_close(fd);
                 self.len = 0;
-                self.caret = 0;
-                self.top_line = 0;
                 self.set_status(b"read failed");
                 return;
             }
@@ -135,8 +128,6 @@ impl Editor {
         }
         let _ = syscall::file_close(fd);
         self.len = total;
-        self.caret = 0;
-        self.top_line = 0;
         self.clear_status();
     }
 
@@ -167,193 +158,21 @@ impl Editor {
         self.set_status(b"saved");
     }
 
-    fn line_start(&self, pos: usize) -> usize {
-        let mut start = pos.min(self.len);
-        while start > 0 && self.text[start - 1] != b'\n' {
-            start -= 1;
-        }
-        start
-    }
-
-    fn line_end(&self, pos: usize) -> usize {
-        let mut end = pos.min(self.len);
-        while end < self.len && self.text[end] != b'\n' {
-            end += 1;
-        }
-        end
-    }
-
-    fn line_number(&self, pos: usize) -> usize {
-        let mut line = 0usize;
-        let limit = pos.min(self.len);
-        for &byte in &self.text[..limit] {
-            if byte == b'\n' {
-                line += 1;
-            }
-        }
-        line
-    }
-
-    fn line_start_at(&self, line: usize) -> usize {
-        let mut current = 0usize;
-        let mut start = 0usize;
-        while current < line && start < self.len {
-            if self.text[start] == b'\n' {
-                current += 1;
-            }
-            start += 1;
-        }
-        start
-    }
-
-    fn insert(&mut self, byte: u8) {
-        if self.len >= MAX_TEXT {
-            self.set_status(b"full");
-            return;
-        }
-        let caret = self.caret.min(self.len);
-        self.text.copy_within(caret..self.len, caret + 1);
-        self.text[caret] = byte;
-        self.len += 1;
-        self.caret = caret + 1;
-        self.set_status(b"modified");
-    }
-
-    fn backspace(&mut self) {
-        if self.caret == 0 {
-            return;
-        }
-        let caret = self.caret.min(self.len);
-        self.text.copy_within(caret..self.len, caret - 1);
-        self.len -= 1;
-        self.caret = caret - 1;
-        self.set_status(b"modified");
-    }
-
-    fn delete(&mut self) {
-        let caret = self.caret.min(self.len);
-        if caret >= self.len {
-            return;
-        }
-        self.text.copy_within(caret + 1..self.len, caret);
-        self.len -= 1;
-        self.set_status(b"modified");
-    }
-
-    fn move_vertical(&mut self, down: bool) {
-        let start = self.line_start(self.caret);
-        let column = self.caret - start;
-        if down {
-            let end = self.line_end(self.caret);
-            if end >= self.len {
-                return;
-            }
-            let next_start = end + 1;
-            let next_end = self.line_end(next_start);
-            self.caret = next_start + column.min(next_end - next_start);
-        } else {
-            if start == 0 {
-                return;
-            }
-            let prev_end = start - 1;
-            let prev_start = self.line_start(prev_end);
-            let prev_len = prev_end - prev_start;
-            self.caret = prev_start + column.min(prev_len);
-        }
-    }
-
-    fn handle_key(&mut self, event: u32) {
+    /// Returns true when the key saved the file.
+    fn handle_key(&mut self, event: u32) -> bool {
         let flags = event_flags(event);
         if flags & key_flag::RELEASED != 0 {
-            return;
+            return false;
         }
-        let ctrl = flags & key_flag::CTRL != 0;
+        if flags & key_flag::CTRL == 0 {
+            return false;
+        }
         let character = event_character(event);
-        if character != 0 {
-            if ctrl {
-                if character == b's' as u32 || character == b'S' as u32 {
-                    self.save();
-                }
-                return;
-            }
-            if (0x20..=0x7e).contains(&character) {
-                self.insert(character as u8);
-            }
-            return;
+        if character == b's' as u32 || character == b'S' as u32 {
+            self.save();
+            return true;
         }
-        if ctrl {
-            return;
-        }
-        match event_code(event) {
-            key_code::ENTER => self.insert(b'\n'),
-            key_code::BACKSPACE => self.backspace(),
-            key_code::DELETE => self.delete(),
-            key_code::LEFT => {
-                if self.caret > 0 {
-                    self.caret -= 1;
-                }
-            }
-            key_code::RIGHT => {
-                if self.caret < self.len {
-                    self.caret += 1;
-                }
-            }
-            key_code::UP => self.move_vertical(false),
-            key_code::DOWN => self.move_vertical(true),
-            key_code::HOME => self.caret = self.line_start(self.caret),
-            key_code::END => self.caret = self.line_end(self.caret),
-            _ => {}
-        }
-    }
-
-    fn draw(&mut self, list: &mut DrawList, handle: u32) {
-        let caret_line = self.line_number(self.caret);
-        if caret_line < self.top_line {
-            self.top_line = caret_line;
-        } else if caret_line >= self.top_line + ROWS {
-            self.top_line = caret_line + 1 - ROWS;
-        }
-
-        list.begin(handle);
-        list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
-        list.fill(0, 0, WIN_W as u32, 16, gray(5));
-        let path_len = self.path_len.min(26);
-        list.text(8, 0, gray(15), &self.path[..path_len], 1);
-        if self.status_len > 0 {
-            let x = WIN_W as i32 - 8 - self.status_len as i32 * 8;
-            list.text(x, 0, gray(0), &self.status[..self.status_len], 1);
-        }
-
-        let mut start = self.line_start_at(self.top_line);
-        for row in 0..ROWS {
-            if start > self.len {
-                break;
-            }
-            let end = self.line_end(start);
-            let count = (end - start).min(COLS);
-            if count > 0 {
-                list.text(
-                    TEXT_X,
-                    TEXT_Y + row as i32 * ROW_H,
-                    gray(0),
-                    &self.text[start..start + count],
-                    1,
-                );
-            }
-            if end >= self.len {
-                break;
-            }
-            start = end + 1;
-        }
-
-        let caret_start = self.line_start(self.caret);
-        let row = caret_line - self.top_line;
-        if row < ROWS {
-            let column = (self.caret - caret_start).min(COLS);
-            let x = TEXT_X + column as i32 * 8;
-            let y = TEXT_Y + row as i32 * ROW_H;
-            list.fill(x, y, 2, 16, gray(0));
-        }
+        false
     }
 }
 
@@ -369,22 +188,53 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
+    let _ = window.control_set(LABEL, PATH_ID, 8, 4, 384, 16, b"");
+    let _ = window.control_set(TEXT_AREA, TEXT_ID, 4, 24, 392, 188, b"");
+    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 320, 16, b"");
+    let _ = window.control_set(BUTTON, SAVE_ID, 336, 220, 56, 20, b"Save");
+    // Draw the window background once; the host draws the controls.
+    list.begin(handle);
+    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(5));
+    if list.submit().is_err() {
+        syscall::exit(1);
+    }
     editor.init_path();
     editor.load();
+    editor.show_path(&window);
+    editor.show_status(&window);
+    let _ = window.control_set_text(TEXT_ID, &editor.text[..editor.len]);
 
     loop {
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
-                Ok(Some(Event::Key(word))) => editor.handle_key(word),
+                Ok(Some(Event::Change { control, .. })) => {
+                    if control == TEXT_ID {
+                        match window.control_get_text(TEXT_ID, &mut editor.text) {
+                            Ok(count) => {
+                                editor.len = count;
+                                editor.set_status(b"modified");
+                            }
+                            Err(_) => editor.set_status(b"read failed"),
+                        }
+                        editor.show_status(&window);
+                    }
+                }
+                Ok(Some(Event::Press { control, .. })) => {
+                    if control == SAVE_ID {
+                        editor.save();
+                        editor.show_status(&window);
+                    }
+                }
+                Ok(Some(Event::Key(word))) => {
+                    if editor.handle_key(word) {
+                        editor.show_status(&window);
+                    }
+                }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(_) => syscall::exit(1),
             }
-        }
-        editor.draw(&mut list, handle);
-        if list.submit().is_err() {
-            syscall::exit(1);
         }
         if window.present().is_err() {
             syscall::exit(1);

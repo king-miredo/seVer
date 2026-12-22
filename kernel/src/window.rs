@@ -16,6 +16,7 @@ use sver_abi::syscall::{
 };
 use sver_abi::ui::{
     CONTROL_ID_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
+    TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
     UI_EVENT_RING, UI_REQUEST_RING, control_kind, request,
@@ -492,6 +493,7 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::TEXT_FIELD
         || kind == control_kind::LIST
         || kind == control_kind::SCROLL_AREA
+        || kind == control_kind::TEXT_AREA
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -580,7 +582,7 @@ pub fn control_get_text(
     if lookup_owned(table, owner, handle).is_none() {
         return ERR_BAD_WINDOW;
     }
-    let cap = len.min(CONTROL_TEXT_MAX as u32);
+    let cap = len.min(TEXT_AREA_TEXT_MAX as u32);
     let words = request_header(
         request::CONTROL_GET_TEXT,
         owner,
@@ -612,7 +614,7 @@ pub fn control_set_text(
     ptr: u32,
     len: u32,
 ) -> u32 {
-    if id == 0 || id > CONTROL_ID_MAX || len as usize > CONTROL_TEXT_MAX {
+    if id == 0 || id > CONTROL_ID_MAX || len as usize > TEXT_AREA_TEXT_MAX {
         return ERR_BAD_COMMAND;
     }
     let table = unsafe { &*table() };

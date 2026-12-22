@@ -279,6 +279,7 @@ mod imp {
         }
 
         /// Read the text of control `id` into `buf`. Returns the byte count.
+        /// A text area can hold up to `abi::ui::TEXT_AREA_TEXT_MAX` bytes.
         pub fn control_get_text(&self, id: u32, buf: &mut [u8]) -> Result<usize, u32> {
             let result = syscall::control_get_text(self.handle, id, buf);
             if is_error(result) {
@@ -290,6 +291,7 @@ mod imp {
 
         /// Set the text of control `id`. For a list control this fails with
         /// `ERR_BAD_COMMAND`; use `control_list_clear` and `control_list_add`.
+        /// For a text area, setting the text moves the caret to the start.
         pub fn control_set_text(&self, id: u32, text: &[u8]) -> Result<(), u32> {
             let result = syscall::control_set_text(self.handle, id, text);
             if result == 0 { Ok(()) } else { Err(result) }

@@ -239,8 +239,8 @@ Commands:
 - `trace syscalls on|off` prints user syscalls, arguments and return values.
 - `ui` prints the open windows, their controls and their open dialogs.
 - `ui focus <handle> <id>` focuses a control.
-- `ui press <handle> <id>` presses a button, text field or list.
-- `ui set <handle> <id> <text>` replaces a text field value.
+- `ui press <handle> <id>` presses a button, text field, text area or list.
+- `ui set <handle> <id> <text>` replaces a text field or text area value.
 - `ui select <handle> <id> <index>` selects a list item.
 - `ui answer <handle> <button>` answers an open dialog with `ok`, `yes`, `no` or `cancel`.
 
@@ -406,11 +406,15 @@ The kernel starts one process per app folder in `/apps` and shows the Editor
 and Files windows. The task bar at the bottom shows one button per open window
 and the local clock in `HH:MM` form. Click a task bar button to focus and
 raise that window. Drag a window by its title bar, click to focus it, and
-click the `x` close box to close it. Editor controls: type ASCII text, Enter
-for a new line, Backspace/Delete, arrow keys, Home/End, and Ctrl+S to save. It
-opens its launch argument or `notes.txt`. Files controls: Up/Down select, Enter
-opens a folder or opens a file in Editor, Backspace goes up, `n` creates
-`new.txt` (or `newN.txt`), and Delete deletes a file. When all windows are
+click the `x` close box to close it. Editor uses system controls: a path label,
+a multi-line text area, a status label and a `Save` button. Click the text
+area and type ASCII text, use Enter for a new line, Backspace/Delete, arrow
+keys, Home/End, PageUp/PageDown, and Ctrl+S or `Save` to save. It opens its
+launch argument or `notes.txt`. Files uses system controls: a path label, a
+list, `Open`, `Up`, `New` and `Delete` buttons and a status label. Up/Down or
+a click selects, Enter or `Open` opens a folder or a file in Editor,
+Backspace or `Up` goes up, `n` or `New` creates `new.txt` (or `newN.txt`), and
+Delete or `Delete` deletes a file. When all windows are
 closed, the kernel prints `kernel: all processes exited` and exits 0 if all
 apps exited with code 0, else prints `kernel: a process exited with an error`
 and exits 1. A boot app failure prints `kernel: apps failed: <message>` and

@@ -57,8 +57,11 @@ pub const TITLE_MAX: usize = 31;
 
 /// Largest number of controls in one window.
 pub const CONTROL_MAX: usize = 32;
-/// Largest control label or text length in bytes.
+/// Largest control label or text length in bytes. Text areas use
+/// `TEXT_AREA_TEXT_MAX` instead.
 pub const CONTROL_TEXT_MAX: usize = 255;
+/// Largest text area text length in bytes.
+pub const TEXT_AREA_TEXT_MAX: usize = 8192;
 /// Largest dialog title length in bytes.
 pub const DIALOG_TITLE_MAX: usize = 31;
 /// Largest dialog message length in bytes.
@@ -88,6 +91,11 @@ pub mod control_kind {
     /// `CONTROL_SCROLL_SET`; the app reads the scroll position with
     /// `CONTROL_SCROLL_GET` and gets scroll events.
     pub const SCROLL_AREA: u32 = 5;
+    /// Multi-line text area. The system edits its text value with a caret
+    /// and sends change events. The label is placeholder text shown while the
+    /// value is empty. Up to `TEXT_AREA_TEXT_MAX` bytes. Setting the text
+    /// moves the caret to the start.
+    pub const TEXT_AREA: u32 = 6;
 }
 
 /// Request opcodes. The first 8 words of a request slot are the header; the
@@ -117,11 +125,14 @@ pub mod request {
     /// Read the text of control `arg0`. `arg1` is the buffer size, `arg2` is
     /// the guest physical address of the buffer in kernel RAM. The host writes
     /// up to `arg1` bytes there and replies with the full text length, or an
-    /// error value when the control does not exist.
+    /// error value when the control does not exist. A text area stores up to
+    /// `TEXT_AREA_TEXT_MAX` bytes; other kinds store up to `CONTROL_TEXT_MAX`.
     pub const CONTROL_GET_TEXT: u32 = 7;
     /// Set the text of control `arg0`. `arg1` is the byte length, `arg2` is
     /// the guest physical address of the text in kernel RAM. The host replies
-    /// 1 when it stored the text and 0 when the control does not exist.
+    /// 1 when it stored the text and 0 when the control does not exist or the
+    /// text is too long for the control kind. Text areas accept up to
+    /// `TEXT_AREA_TEXT_MAX` bytes; other kinds accept up to `CONTROL_TEXT_MAX`.
     pub const CONTROL_SET_TEXT: u32 = 8;
     /// Remove all items from list control `arg0`. The host replies 1 when it
     /// cleared the list and 0 when the control is not a list.

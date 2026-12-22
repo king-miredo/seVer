@@ -74,8 +74,8 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), UI channel and control contract (`ui.rs`), syscall numbers/errors and helpers. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic handling, window/event wrappers, control wrappers, draw list helper (including clip rectangles) and `abi` re-export. `sdk/template/` is the `sver app new` source template. |
 | `apps/` | - | Built-in apps for the kernel. They use `sver-sdk`; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app keeps `manifest` in its source folder. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
-| `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB, saves with Ctrl+S. |
-| `apps/files/` | - | File manager app: lists folders, opens files in Editor, creates and deletes files. |
+| `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB in a text area control, saves with Ctrl+S or its Save button. |
+| `apps/files/` | - | File manager app: a list control of folders and files, buttons and keys to open, go up, create and delete files, and start Editor on a file. |
 | `apps/controls/` | - | Controls demo app: system-drawn labels, buttons with a counter, a confirm dialog, a text field, a list and a clipped scroll area, all with scrollbars and arrow buttons. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |

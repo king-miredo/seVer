@@ -1,8 +1,9 @@
 //! File manager app.
 //!
-//! Lists the volume root and its folders. Up/Down selects, Enter opens a folder
-//! or launches the editor for a file, Backspace goes up, Delete deletes a file
-//! and `n` creates a new text file.
+//! Uses system controls: a path label, a list of entries, four buttons and a
+//! status label. Up/Down selects, Enter or Open opens a folder or launches the
+//! editor for a file, Backspace or Up goes up, Delete deletes a file and `n`
+//! creates a new text file.
 
 #![no_std]
 #![no_main]
@@ -10,6 +11,7 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::input::{event_character, event_code, event_flags, key_code, key_flag};
 use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
@@ -19,11 +21,15 @@ const WIN_H: u16 = 240;
 const MAX_ENTRIES: usize = 64;
 const LIST_BYTES: usize = 4096;
 const PATH_MAX: usize = 256;
-const ROWS: usize = 13;
-const COLS: usize = 43;
-const LIST_Y: i32 = 16;
-const ROW_H: i32 = 16;
 const STATUS_MAX: usize = 43;
+const PATH_ID: u32 = 1;
+const LIST_ID: u32 = 2;
+const STATUS_ID: u32 = 3;
+const OPEN_ID: u32 = 4;
+const UP_ID: u32 = 5;
+const NEW_ID: u32 = 6;
+const DELETE_ID: u32 = 7;
+const HINT: &[u8] = b"Enter open  n new  Del delete";
 
 struct Manager {
     dir: [u8; PATH_MAX],
@@ -33,7 +39,6 @@ struct Manager {
     offsets: [u16; MAX_ENTRIES],
     count: usize,
     selected: usize,
-    top: usize,
     status: [u8; STATUS_MAX],
     status_len: usize,
 }
@@ -57,7 +62,6 @@ impl Manager {
             offsets: [0; MAX_ENTRIES],
             count: 0,
             selected: 0,
-            top: 0,
             status: [0; STATUS_MAX],
             status_len: 0,
         }
@@ -84,42 +88,50 @@ impl Manager {
         read_u32(&self.raw, offset + 4)
     }
 
-    fn ensure_visible(&mut self) {
-        if self.selected < self.top {
-            self.top = self.selected;
-        }
-        if self.selected >= self.top + ROWS {
-            self.top = self.selected + 1 - ROWS;
+    fn show_path(&self, window: &Window) {
+        let mut path = [0u8; 255];
+        path[0] = b'/';
+        let count = self.dir_len.min(254);
+        path[1..1 + count].copy_from_slice(&self.dir[..count]);
+        let _ = window.control_set_text(PATH_ID, &path[..1 + count]);
+    }
+
+    fn show_status(&self, window: &Window) {
+        if self.status_len > 0 {
+            let _ = window.control_set_text(STATUS_ID, &self.status[..self.status_len]);
+        } else {
+            let _ = window.control_set_text(STATUS_ID, HINT);
         }
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, window: &Window) {
         let result = syscall::file_list(&self.dir[..self.dir_len], &mut self.raw);
+        self.count = 0;
+        self.selected = 0;
+        let _ = window.control_list_clear(LIST_ID);
         if is_error(result) {
             self.raw_len = 0;
-            self.count = 0;
-            self.selected = 0;
-            self.top = 0;
             self.set_status(b"cannot list folder");
+            self.show_path(window);
+            self.show_status(window);
             return;
         }
         self.raw_len = result as usize;
-        self.count = 0;
-        self.selected = 0;
-        self.top = 0;
         let mut offset = 0usize;
         while offset < self.raw_len {
             if offset + 12 > self.raw_len {
                 self.count = 0;
+                let _ = window.control_list_clear(LIST_ID);
                 self.set_status(b"bad folder list");
-                return;
+                break;
             }
             let name_len = read_u32(&self.raw, offset) as usize;
             let record = 12 + (name_len + 3) / 4 * 4;
             if name_len == 0 || offset + record > self.raw_len {
                 self.count = 0;
+                let _ = window.control_list_clear(LIST_ID);
                 self.set_status(b"bad folder list");
-                return;
+                break;
             }
             if self.count >= MAX_ENTRIES {
                 self.set_status(b"too many entries");
@@ -127,8 +139,26 @@ impl Manager {
             }
             self.offsets[self.count] = offset as u16;
             self.count += 1;
+            let offset_here = offset;
             offset += record;
+            let kind = read_u32(&self.raw, offset_here + 4);
+            let name_len = read_u32(&self.raw, offset_here) as usize;
+            if name_len > 255 {
+                continue;
+            }
+            let mut item = [0u8; 256];
+            item[..name_len]
+                .copy_from_slice(&self.raw[offset_here + 12..offset_here + 12 + name_len]);
+            let item_len = if kind == 2 && name_len < 255 {
+                item[name_len] = b'/';
+                name_len + 1
+            } else {
+                name_len
+            };
+            let _ = window.control_list_add(LIST_ID, &item[..item_len]);
         }
+        self.show_path(window);
+        self.show_status(window);
     }
 
     fn full_path(&self, name: &[u8], out: &mut [u8; PATH_MAX]) -> Result<usize, ()> {
@@ -148,22 +178,8 @@ impl Manager {
         Ok(len + name.len())
     }
 
-    fn move_selection(&mut self, delta: i32) {
-        if self.count == 0 {
-            return;
-        }
-        if delta < 0 {
-            if self.selected > 0 {
-                self.selected -= 1;
-            }
-        } else if self.selected + 1 < self.count {
-            self.selected += 1;
-        }
-        self.ensure_visible();
-    }
-
-    fn enter(&mut self) {
-        if self.count == 0 {
+    fn enter(&mut self, window: &Window) {
+        if self.count == 0 || self.selected >= self.count {
             return;
         }
         let mut name = [0u8; PATH_MAX];
@@ -174,6 +190,7 @@ impl Manager {
             name_len = source.len();
             if name_len > 255 {
                 self.set_status(b"name too long");
+                self.show_status(window);
                 return;
             }
             name[..name_len].copy_from_slice(source);
@@ -182,6 +199,7 @@ impl Manager {
         if kind == 2 {
             if self.dir_len + if self.dir_len > 0 { 1 } else { 0 } + name_len > 255 {
                 self.set_status(b"path too long");
+                self.show_status(window);
                 return;
             }
             if self.dir_len > 0 {
@@ -190,14 +208,15 @@ impl Manager {
             }
             self.dir[self.dir_len..self.dir_len + name_len].copy_from_slice(&name[..name_len]);
             self.dir_len += name_len;
-            self.refresh();
             self.clear_status();
+            self.refresh(window);
         } else {
             let mut path = [0u8; PATH_MAX];
             let len = match self.full_path(&name[..name_len], &mut path) {
                 Ok(len) => len,
                 Err(()) => {
                     self.set_status(b"path too long");
+                    self.show_status(window);
                     return;
                 }
             };
@@ -207,10 +226,11 @@ impl Manager {
             } else {
                 self.set_status(b"launch failed");
             }
+            self.show_status(window);
         }
     }
 
-    fn go_up(&mut self) {
+    fn go_up(&mut self, window: &Window) {
         if self.dir_len == 0 {
             return;
         }
@@ -222,12 +242,12 @@ impl Manager {
             len -= 1;
         }
         self.dir_len = len;
-        self.refresh();
         self.clear_status();
+        self.refresh(window);
     }
 
-    fn delete_selected(&mut self) {
-        if self.count == 0 {
+    fn delete_selected(&mut self, window: &Window) {
+        if self.count == 0 || self.selected >= self.count {
             return;
         }
         let mut name = [0u8; PATH_MAX];
@@ -238,6 +258,7 @@ impl Manager {
             name_len = source.len();
             if name_len > 255 {
                 self.set_status(b"name too long");
+                self.show_status(window);
                 return;
             }
             name[..name_len].copy_from_slice(source);
@@ -245,6 +266,7 @@ impl Manager {
         }
         if kind != 1 {
             self.set_status(b"not a file");
+            self.show_status(window);
             return;
         }
         let mut path = [0u8; PATH_MAX];
@@ -252,23 +274,24 @@ impl Manager {
             Ok(len) => len,
             Err(()) => {
                 self.set_status(b"path too long");
+                self.show_status(window);
                 return;
             }
         };
         if syscall::file_delete(&path[..len]) == 0 {
             let keep = self.selected;
-            self.refresh();
+            self.refresh(window);
             if self.count > 0 {
                 self.selected = keep.min(self.count - 1);
-                self.ensure_visible();
             }
             self.set_status(b"deleted");
         } else {
             self.set_status(b"delete failed");
         }
+        self.show_status(window);
     }
 
-    fn create_new(&mut self) {
+    fn create_new(&mut self, window: &Window) {
         let mut name = [0u8; 32];
         for index in 0..100u32 {
             name[0] = b'n';
@@ -303,6 +326,7 @@ impl Manager {
                 Ok(path_len) => path_len,
                 Err(()) => {
                     self.set_status(b"path too long");
+                    self.show_status(window);
                     return;
                 }
             };
@@ -311,28 +335,32 @@ impl Manager {
             if result == ERR_NOT_FOUND {
                 if syscall::file_create(&path[..path_len]) != 0 {
                     self.set_status(b"create failed");
+                    self.show_status(window);
                     return;
                 }
-                self.refresh();
+                self.clear_status();
+                self.refresh(window);
                 for entry in 0..self.count {
                     if self.entry_name(entry) == &name[..len] {
                         self.selected = entry;
                         break;
                     }
                 }
-                self.ensure_visible();
                 self.set_status(b"created");
+                self.show_status(window);
                 return;
             }
             if result != 0 {
                 self.set_status(b"create failed");
+                self.show_status(window);
                 return;
             }
         }
         self.set_status(b"create failed");
+        self.show_status(window);
     }
 
-    fn handle_key(&mut self, event: u32) {
+    fn handle_key(&mut self, event: u32, window: &Window) {
         let flags = event_flags(event);
         if flags & key_flag::RELEASED != 0 {
             return;
@@ -343,62 +371,14 @@ impl Manager {
                 return;
             }
             if character == b'n' as u32 || character == b'N' as u32 {
-                self.create_new();
+                self.create_new(window);
             }
             return;
         }
         match event_code(event) {
-            key_code::UP => self.move_selection(-1),
-            key_code::DOWN => self.move_selection(1),
-            key_code::ENTER => self.enter(),
-            key_code::BACKSPACE => self.go_up(),
-            key_code::DELETE => self.delete_selected(),
+            key_code::BACKSPACE => self.go_up(window),
+            key_code::DELETE => self.delete_selected(window),
             _ => {}
-        }
-    }
-
-    fn draw(&self, list: &mut DrawList, handle: u32) {
-        list.begin(handle);
-        list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
-        list.fill(0, 0, WIN_W as u32, 16, gray(5));
-        list.text(8, 0, gray(15), b"/", 1);
-        if self.dir_len > 0 {
-            let count = self.dir_len.min(COLS - 1);
-            list.text(16, 0, gray(15), &self.dir[..count], 1);
-        }
-
-        for row in 0..ROWS {
-            let index = self.top + row;
-            if index >= self.count {
-                break;
-            }
-            let y = LIST_Y + row as i32 * ROW_H;
-            let selected = index == self.selected;
-            if selected {
-                list.fill(4, y, WIN_W as u32 - 8, 16, gray(4));
-            }
-            let name = self.entry_name(index);
-            let kind = self.entry_kind(index);
-            let max_name = if kind == 2 { COLS - 1 } else { COLS };
-            let count = name.len().min(max_name);
-            if count > 0 {
-                let color = if selected { gray(15) } else { gray(0) };
-                list.text(8, y, color, &name[..count], 1);
-                if kind == 2 {
-                    list.text(8 + count as i32 * 8, y, color, b"/", 1);
-                }
-            }
-        }
-        if self.count == 0 {
-            list.text(8, LIST_Y, gray(8), b"(empty)", 1);
-        }
-
-        list.fill(0, 224, WIN_W as u32, 16, gray(5));
-        if self.status_len > 0 {
-            let count = self.status_len.min(COLS);
-            list.text(8, 224, gray(15), &self.status[..count], 1);
-        } else {
-            list.text(8, 224, gray(12), b"Enter open  n new  Del delete", 1);
         }
     }
 }
@@ -415,21 +395,42 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    manager.refresh();
+    let _ = window.control_set(LABEL, PATH_ID, 8, 4, 344, 16, b"/");
+    let _ = window.control_set(LIST, LIST_ID, 4, 24, 352, 176, b"Empty folder");
+    let _ = window.control_set(BUTTON, OPEN_ID, 8, 204, 56, 20, b"Open");
+    let _ = window.control_set(BUTTON, UP_ID, 72, 204, 48, 20, b"Up");
+    let _ = window.control_set(BUTTON, NEW_ID, 128, 204, 48, 20, b"New");
+    let _ = window.control_set(BUTTON, DELETE_ID, 184, 204, 64, 20, b"Delete");
+    let _ = window.control_set(LABEL, STATUS_ID, 8, 228, 344, 12, HINT);
+    // Draw the window background once; the host draws the controls.
+    list.begin(handle);
+    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
+    if list.submit().is_err() {
+        syscall::exit(1);
+    }
+    manager.refresh(&window);
 
     loop {
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
-                Ok(Some(Event::Key(word))) => manager.handle_key(word),
+                Ok(Some(Event::Select { control, data })) => {
+                    if control == LIST_ID && (data as usize) < manager.count {
+                        manager.selected = data as usize;
+                    }
+                }
+                Ok(Some(Event::Press { control, .. })) => match control {
+                    LIST_ID | OPEN_ID => manager.enter(&window),
+                    UP_ID => manager.go_up(&window),
+                    NEW_ID => manager.create_new(&window),
+                    DELETE_ID => manager.delete_selected(&window),
+                    _ => {}
+                },
+                Ok(Some(Event::Key(word))) => manager.handle_key(word, &window),
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(_) => syscall::exit(1),
             }
-        }
-        manager.draw(&mut list, handle);
-        if list.submit().is_err() {
-            syscall::exit(1);
         }
         if window.present().is_err() {
             syscall::exit(1);
