@@ -186,6 +186,8 @@ fn parse_u32(text: &str) -> Result<u32, String> {
 
 impl Monitor {
     fn new(machine: Machine, config: &Config) -> Self {
+        let mut ui = UiService::new();
+        ui.set_start_apps(config.run_apps.clone());
         Self {
             machine,
             breakpoints: Vec::new(),
@@ -196,7 +198,7 @@ impl Monitor {
             pixel_scale: config.scale,
             max_steps: config.max_steps,
             total_steps: 0,
-            ui: UiService::new(),
+            ui,
         }
     }
 

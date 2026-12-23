@@ -19,7 +19,7 @@ use sver_abi::ui::{
     TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
-    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request,
+    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event,
 };
 
 const MAX_WINDOWS: usize = 8;
@@ -30,6 +30,8 @@ const STAGE_BYTES: usize = 16384;
 const EVENT_WORDS_APP: usize = 4;
 /// Events queued per window. New events are dropped when the queue is full.
 const EVENT_QUEUE_LEN: usize = 32;
+/// App launch requests waiting for the kernel to start them.
+const LAUNCH_QUEUE_LEN: usize = 8;
 
 #[derive(Clone, Copy)]
 struct EventQueue {
@@ -88,6 +90,9 @@ impl Window {
 struct Table {
     windows: [Window; MAX_WINDOWS],
     next_token: u32,
+    launches: [u32; LAUNCH_QUEUE_LEN],
+    launch_head: u32,
+    launch_len: u32,
 }
 
 impl Table {
@@ -95,6 +100,17 @@ impl Table {
         Self {
             windows: [Window::empty(); MAX_WINDOWS],
             next_token: 1,
+            launches: [0; LAUNCH_QUEUE_LEN],
+            launch_head: 0,
+            launch_len: 0,
+        }
+    }
+
+    fn push_launch(&mut self, index: u32) {
+        if (self.launch_len as usize) < LAUNCH_QUEUE_LEN {
+            let slot = ((self.launch_head + self.launch_len) as usize) % LAUNCH_QUEUE_LEN;
+            self.launches[slot] = index;
+            self.launch_len += 1;
         }
     }
 }
@@ -429,7 +445,8 @@ pub fn get_event(owner: usize, root_pa: u32, handle: u32, ptr: u32, len: u32) ->
     1
 }
 
-/// Drain host events from the event ring into per-window queues. Called from
+/// Drain host events from the event ring into per-window queues. Handle 0 is
+/// a system event; app launch requests wait for `next_launch`. Called from
 /// the timer interrupt and from `get_event`.
 pub fn poll_events() {
     let header = &EVENT_RING.header;
@@ -441,13 +458,29 @@ pub fn poll_events() {
             return;
         }
         let slot = read_event_slot(read);
-        if let Some(index) = find_window(table, slot[0]) {
+        if slot[0] == 0 {
+            if slot[1] == system_event::APP_LAUNCH {
+                table.push_launch(slot[2]);
+            }
+        } else if let Some(index) = find_window(table, slot[0]) {
             table.windows[index]
                 .queue
                 .push([slot[1], slot[2], slot[3], slot[4]]);
         }
         write_header(header, RING_READ, read.wrapping_add(1));
     }
+}
+
+/// Pop the next app launch request from the host UI service.
+pub fn next_launch() -> Option<u32> {
+    let table = unsafe { &mut *table() };
+    if table.launch_len == 0 {
+        return None;
+    }
+    let index = table.launches[table.launch_head as usize];
+    table.launch_head = (table.launch_head + 1) % LAUNCH_QUEUE_LEN as u32;
+    table.launch_len -= 1;
+    Some(index)
 }
 
 /// Copy a user draw list into the kernel staging buffer, check that its target

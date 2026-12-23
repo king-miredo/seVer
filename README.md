@@ -171,8 +171,8 @@ of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>
-sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
@@ -189,6 +189,10 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 - `--image` sets a host file used as the guest disk image. If the file does
   not exist, the runner creates an empty image. Use either `--folder` or
   `--image`, not both. Without a volume, file syscalls return `ERR_IO`.
+- `--run <app>` starts an app after boot. Repeat it for more apps. The value
+  matches the app folder id or the manifest `name` without case, for example
+  `--run editor`. Unknown names print `sver: app not found: <name>`. The kernel
+  starts no apps at boot without `--run`.
 
 ## App projects and SDK
 
@@ -204,7 +208,7 @@ sver app new hello
 sver app build hello
 mkdir -p /tmp/hello-volume
 sver app install --folder /tmp/hello-volume hello
-sver --folder /tmp/hello-volume kernel/target/riscv32i-unknown-none-elf/release/kernel
+sver --folder /tmp/hello-volume --run hello kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 A new app folder has `manifest`, `Cargo.toml`, `.cargo/config.toml`, `app.ld`
@@ -366,7 +370,7 @@ mkdir -p /tmp/sver-share
 ./target/release/sver app install --folder /tmp/sver-share apps/editor
 ./target/release/sver app install --folder /tmp/sver-share apps/files
 ./target/release/sver app install --folder /tmp/sver-share apps/settings
-./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
+./target/release/sver --folder /tmp/sver-share --run editor kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Each installed app is a folder under `<volume>/apps/<id>/` with a `manifest`
@@ -407,8 +411,11 @@ to move focus and Enter or Space to press it; Escape chooses Cancel. The app
 prints each read-back count, name text, selected list item, scroll position and
 dialog answer to the console.
 
-The kernel starts one process per app folder in `/apps` and shows the Editor,
-Files and Settings windows. At boot it reads the volume file `settings` (plain
+The kernel starts no apps at boot. The desktop shows an empty background and
+the task bar. Click `Apps` at the left of the task bar to open a menu of the
+apps in `/apps`, then click an app to start it. Click an app again to start
+another copy. Use `--run <app>` (repeatable) to start apps at boot for debug
+and tests. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
 the screen mode and palette before apps start; a missing or bad file means
 gray mode and a black-to-white palette. Settings shows a screen mode label,
@@ -417,9 +424,9 @@ gray mode and a black-to-white palette. Settings shows a screen mode label,
 `Reset` buttons and a status label. `Preview` shows the palette for 10 seconds
 and then the kernel restores the previous palette. `Apply` sets and saves the
 mode and palette; `Undo` drops unapplied edits; `Reset` puts the defaults into
-the fields without applying them. The task bar at the bottom shows one button per open window
-and the local clock in `HH:MM` form. Click a task bar button to focus and
-raise that window. Drag a window by its title bar, click to focus it, and
+the fields without applying them. The task bar at the bottom has an `Apps`
+button, one button per open window and the local clock in `HH:MM` form. Click
+a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor uses system controls: a path label,
 a multi-line text area, a status label and a `Save` button. Click the text
 area and type ASCII text, use Enter for a new line, Backspace/Delete, arrow
@@ -430,11 +437,9 @@ argument or `notes.txt`. Files uses system controls: a path label, a
 list, `Open`, `Up`, `New` and `Delete` buttons and a status label. Up/Down or
 a click selects, Enter or `Open` opens a folder or a file in Editor,
 Backspace or `Up` goes up, `n` or `New` creates `new.txt` (or `newN.txt`), and
-Delete or `Delete` deletes a file. When all windows are
-closed, the kernel prints `kernel: all processes exited` and exits 0 if all
-apps exited with code 0, else prints `kernel: a process exited with an error`
-and exits 1. A boot app failure prints `kernel: apps failed: <message>` and
-exits 1.
+Delete or `Delete` deletes a file. When all windows are closed, the desktop
+stays open with the task bar, and the `Apps` menu can start apps again. A
+failed app launch prints `kernel: app launch failed`.
 
 On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8) before the
 volume option:

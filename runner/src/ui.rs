@@ -16,11 +16,12 @@ use sver_vm::syscall::{
     WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
+    APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET, APP_TABLE_MAX,
     CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX,
     EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
     REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
-    TEXT_AREA_TEXT_MAX, UI_EVENT_RING, UI_REQUEST_RING, control_kind, event_slot_offset, request,
-    request_slot_offset,
+    TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING, UI_REQUEST_RING, app_table_entry_offset,
+    control_kind, event_slot_offset, request, request_slot_offset, system_event,
 };
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
@@ -35,7 +36,11 @@ const TASKBAR_H: u32 = 16;
 const TASKBAR_PAD: i32 = 4;
 const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
+const TASKBAR_APPS_W: i32 = 40;
 const CLOCK_WIDTH: i32 = 40;
+const MENU_ROW_H: u32 = 16;
+const MENU_PAD_X: u32 = 4;
+const MENU_MIN_W: u32 = 64;
 const LIST_ROW_H: u32 = 16;
 const TEXT_AREA_ROW_H: u32 = 16;
 const TEXT_AREA_PAD: u32 = 4;
@@ -169,6 +174,35 @@ impl Window {
     }
 }
 
+/// One app from the kernel app table, shown in the task bar Apps menu.
+struct AppEntry {
+    id: Vec<u8>,
+    name: Vec<u8>,
+}
+
+/// Action from a host menu item.
+#[derive(Clone, Copy)]
+enum MenuAction {
+    LaunchApp(usize),
+}
+
+/// One item in an open host menu. `action` is `None` for a disabled item.
+struct MenuItem {
+    label: Vec<u8>,
+    action: Option<MenuAction>,
+}
+
+/// One open host popup menu. Menus are drawn above windows and the task bar.
+/// Future menubars can open the same kind of menu under a menubar item.
+struct Menu {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    items: Vec<MenuItem>,
+    hover: Option<usize>,
+}
+
 /// Result of writing a request reply into the request ring header.
 struct Reply {
     token: u32,
@@ -205,8 +239,16 @@ pub struct UiService {
     created: u32,
     screen_width: i32,
     screen_height: i32,
-    /// Input belongs to the host UI once the guest creates its first window.
+    /// Input belongs to the host UI once the guest sets up the UI channel.
     active: bool,
+    /// Apps from the kernel app table.
+    apps: Vec<AppEntry>,
+    app_table_addr: u32,
+    apps_loaded: bool,
+    /// Apps to start as soon as the app table arrives (`--run`).
+    pending_runs: Vec<String>,
+    /// Open host popup menu, if any.
+    menu: Option<Menu>,
 }
 
 /// List selection and items in a UI snapshot.
@@ -624,7 +666,17 @@ impl UiService {
             screen_width: 0,
             screen_height: 0,
             active: false,
+            apps: Vec::new(),
+            app_table_addr: 0,
+            apps_loaded: false,
+            pending_runs: Vec::new(),
+            menu: None,
         }
+    }
+
+    /// Set app names or ids to start when the kernel app table becomes ready.
+    pub fn set_start_apps(&mut self, apps: Vec<String>) {
+        self.pending_runs = apps;
     }
 
     /// Handle guest requests, poll input when active, and redraw the screen if
@@ -641,7 +693,13 @@ impl UiService {
             Ok(addr) if addr != 0 => addr,
             _ => return false,
         };
+        if !self.active {
+            self.active = true;
+            self.dirty = true;
+        }
         self.drain_requests(bus, request_addr, event_addr);
+        self.refresh_app_table(bus);
+        self.launch_pending_runs(bus, event_addr);
         if self.active {
             self.poll_input(bus, event_addr);
         }
@@ -657,6 +715,70 @@ impl UiService {
             true
         } else {
             false
+        }
+    }
+
+    /// Read the kernel app table when its address first appears or changes.
+    fn refresh_app_table(&mut self, bus: &Bus) {
+        let addr = match bus.read32(UI_APP_TABLE) {
+            Ok(addr) if addr != 0 => addr,
+            _ => return,
+        };
+        if self.apps_loaded && addr == self.app_table_addr {
+            return;
+        }
+        self.app_table_addr = addr;
+        self.apps_loaded = true;
+        self.apps.clear();
+        let count = ram_read(bus, addr).min(APP_TABLE_MAX as u32) as usize;
+        for index in 0..count {
+            let base = addr + app_table_entry_offset(index as u32);
+            let id_len = (ram_read(bus, base) as usize).min(APP_ENTRY_ID_MAX);
+            let name_len = (ram_read(bus, base + 4) as usize).min(APP_ENTRY_NAME_MAX);
+            let mut id = vec![0u8; id_len];
+            ram_read_bytes(bus, base + APP_ENTRY_ID_OFFSET, &mut id);
+            let mut name = vec![0u8; name_len];
+            ram_read_bytes(bus, base + APP_ENTRY_NAME_OFFSET, &mut name);
+            self.apps.push(AppEntry { id, name });
+        }
+        self.dirty = true;
+    }
+
+    /// Find an app by exact id, then by id or display name without case.
+    fn find_app_index(&self, query: &str) -> Option<usize> {
+        let bytes = query.as_bytes();
+        if let Some(index) = self.apps.iter().position(|app| app.id == bytes) {
+            return Some(index);
+        }
+        if let Some(index) = self
+            .apps
+            .iter()
+            .position(|app| app.id.eq_ignore_ascii_case(bytes))
+        {
+            return Some(index);
+        }
+        self.apps
+            .iter()
+            .position(|app| app.name.eq_ignore_ascii_case(bytes))
+    }
+
+    fn launch_pending_runs(&mut self, bus: &mut Bus, event_addr: u32) {
+        if self.pending_runs.is_empty() || !self.apps_loaded {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_runs);
+        for query in pending {
+            match self.find_app_index(&query) {
+                Some(index) => {
+                    push_event(
+                        bus,
+                        event_addr,
+                        0,
+                        [system_event::APP_LAUNCH, index as u32, 0, 0],
+                    );
+                }
+                None => eprintln!("sver: app not found: {query}"),
+            }
         }
     }
 
@@ -1740,6 +1862,10 @@ impl UiService {
             if event == 0 {
                 break;
             }
+            if self.menu.is_some() {
+                self.handle_menu_key(event, bus, event_addr);
+                continue;
+            }
             if let Some(index) = self.find_window(self.focused) {
                 let handle = self.windows[index].handle;
                 if let Some(dialog_index) = self.dialog_index_for_window(handle) {
@@ -1800,13 +1926,31 @@ impl UiService {
         let changed =
             mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
         let screen_h = bus.display().height() as i32;
+        if self.menu.is_some() {
+            self.update_menu_hover(mx, my);
+        }
 
         let dialog_click = if left && !self.prev_left {
             self.dialog_hit(mx, my)
         } else {
             None
         };
-        if let Some((dialog_index, hit_button)) = dialog_click {
+        let mut menu_click_handled = false;
+        if self.menu.is_some() && left && !self.prev_left {
+            menu_click_handled = true;
+            let item = self.menu_item_at(mx, my);
+            let action = item.and_then(|index| {
+                self.menu
+                    .as_ref()
+                    .and_then(|menu| menu.items.get(index))
+                    .and_then(|item| item.action)
+            });
+            self.menu = None;
+            self.dirty = true;
+            if let Some(action) = action {
+                self.invoke_menu_action(action, bus, event_addr);
+            }
+        } else if let Some((dialog_index, hit_button)) = dialog_click {
             let owner = self.dialogs[dialog_index].window;
             if let Some(index) = self.find_window(owner) {
                 self.focus_window(index);
@@ -1818,7 +1962,9 @@ impl UiService {
             self.mouse_capture = 0;
             let bar_y = screen_h - TASKBAR_H as i32;
             if my >= bar_y {
-                if let Some(index) = self.taskbar_button_at(mx, my) {
+                if self.taskbar_apps_at(mx, my) {
+                    self.open_apps_menu();
+                } else if let Some(index) = self.taskbar_button_at(mx, my) {
                     self.focus_window(index);
                 }
             } else if let Some(index) = self.top_window_at(mx, my) {
@@ -2218,7 +2364,7 @@ impl UiService {
         let new_press = buttons & !self.prev_buttons != 0;
         let stray_release =
             self.mouse_capture == 0 && buttons != self.prev_buttons && !new_press;
-        if changed && !stray_release {
+        if changed && !stray_release && !menu_click_handled {
             if let Some(index) = self.mouse_target(mx, my) {
                 let window = &mut self.windows[index];
                 let handle = window.handle;
@@ -2407,6 +2553,155 @@ impl UiService {
         true
     }
 
+    /// Open the task bar Apps menu above the Apps button.
+    fn open_apps_menu(&mut self) {
+        let mut items = Vec::new();
+        if self.apps.is_empty() {
+            items.push(MenuItem {
+                label: b"(no apps)".to_vec(),
+                action: None,
+            });
+        } else {
+            for (index, app) in self.apps.iter().enumerate() {
+                let label = if app.name.is_empty() {
+                    app.id.clone()
+                } else {
+                    app.name.clone()
+                };
+                items.push(MenuItem {
+                    label,
+                    action: Some(MenuAction::LaunchApp(index)),
+                });
+            }
+        }
+        let max_label = items.iter().map(|item| item.label.len()).max().unwrap_or(0) as u32;
+        let w = (max_label * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
+        let bar_y = self.screen_height - TASKBAR_H as i32;
+        let max_rows = ((bar_y.max(0) as u32) / MENU_ROW_H).max(1) as usize;
+        if items.len() > max_rows {
+            items.truncate(max_rows);
+        }
+        let h = items.len() as u32 * MENU_ROW_H + 2;
+        let x = TASKBAR_PAD;
+        let y = (bar_y - h as i32).max(0);
+        self.menu = Some(Menu {
+            x,
+            y,
+            w,
+            h,
+            items,
+            hover: None,
+        });
+        self.dirty = true;
+    }
+
+    fn menu_item_at(&self, mx: i32, my: i32) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        if mx < menu.x || mx >= menu.x + menu.w as i32 || my < menu.y || my >= menu.y + menu.h as i32 {
+            return None;
+        }
+        if my < menu.y + 1 || my >= menu.y + menu.h as i32 - 1 {
+            return None;
+        }
+        let row = ((my - (menu.y + 1)) as u32 / MENU_ROW_H) as usize;
+        if row < menu.items.len() {
+            Some(row)
+        } else {
+            None
+        }
+    }
+
+    fn update_menu_hover(&mut self, mx: i32, my: i32) {
+        let hover = self.menu_item_at(mx, my);
+        if let Some(menu) = self.menu.as_mut() {
+            if menu.hover != hover {
+                menu.hover = hover;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn invoke_menu_action(&mut self, action: MenuAction, bus: &mut Bus, event_addr: u32) {
+        match action {
+            MenuAction::LaunchApp(index) => {
+                push_event(
+                    bus,
+                    event_addr,
+                    0,
+                    [system_event::APP_LAUNCH, index as u32, 0, 0],
+                );
+            }
+        }
+    }
+
+    /// Apply one key to the open menu. Returns true (all keys are consumed
+    /// while a menu is open).
+    fn handle_menu_key(&mut self, event: u32, bus: &mut Bus, event_addr: u32) -> bool {
+        if self.menu.is_none() {
+            return false;
+        }
+        if event_flags(event) & key_flag::RELEASED != 0 {
+            return true;
+        }
+        let code = event_code(event);
+        let character = event_character(event);
+        if code == key_code::ESCAPE {
+            self.menu = None;
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::DOWN || code == key_code::UP {
+            let actionable: Vec<usize> = self
+                .menu
+                .as_ref()
+                .map(|menu| {
+                    menu.items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| item.action.is_some())
+                        .map(|(index, _)| index)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !actionable.is_empty() {
+                if let Some(menu) = self.menu.as_mut() {
+                    let current = menu
+                        .hover
+                        .and_then(|hover| actionable.iter().position(|&index| index == hover));
+                    let next = match (current, code) {
+                        (Some(pos), key_code::DOWN) => (pos + 1) % actionable.len(),
+                        (Some(pos), _) => (pos + actionable.len() - 1) % actionable.len(),
+                        (None, key_code::DOWN) => 0,
+                        (None, _) => actionable.len() - 1,
+                    };
+                    menu.hover = Some(actionable[next]);
+                    self.dirty = true;
+                }
+            }
+            return true;
+        }
+        if code == key_code::ENTER || character == b' ' as u32 {
+            let action = self.menu.as_ref().and_then(|menu| {
+                let hover = menu.hover?;
+                menu.items.get(hover).and_then(|item| item.action)
+            });
+            if let Some(action) = action {
+                self.menu = None;
+                self.dirty = true;
+                self.invoke_menu_action(action, bus, event_addr);
+            }
+        }
+        true
+    }
+
+    fn taskbar_apps_at(&self, mx: i32, my: i32) -> bool {
+        let bar_y = self.screen_height - TASKBAR_H as i32;
+        my >= bar_y
+            && my < bar_y + TASKBAR_H as i32
+            && mx >= TASKBAR_PAD
+            && mx < TASKBAR_PAD + TASKBAR_APPS_W
+    }
+
     fn taskbar_button_at(&self, mx: i32, my: i32) -> Option<usize> {
         let bar_y = self.screen_height - TASKBAR_H as i32;
         if my < bar_y || my >= bar_y + TASKBAR_H as i32 {
@@ -2448,15 +2743,16 @@ impl UiService {
     }
 
     fn taskbar_start_and_width(&self, count: usize) -> (i32, i32) {
+        let start = TASKBAR_PAD + TASKBAR_APPS_W + TASKBAR_GAP;
         let clock_x = self.screen_width - TASKBAR_PAD - CLOCK_WIDTH;
-        let available = (clock_x - 2 * TASKBAR_PAD).max(0);
+        let available = (clock_x - start - TASKBAR_PAD).max(0);
         let gaps = TASKBAR_GAP * count.saturating_sub(1) as i32;
         let width = if count == 0 {
             0
         } else {
             ((available - gaps).max(0) / count as i32).clamp(1, TASKBAR_BUTTON_MAX)
         };
-        (TASKBAR_PAD, width)
+        (start, width)
     }
 
     fn composite(&mut self, bus: &mut Bus, clock_minute: u32) {
@@ -2503,6 +2799,7 @@ impl UiService {
             draw_dialog(&mut list, dialog, &layout);
         }
         self.draw_taskbar(&mut list, clock_minute);
+        self.draw_menu(&mut list);
 
         let words = list.finish();
         let status = bus.ui_submit_draw_list(&words);
@@ -2515,6 +2812,22 @@ impl UiService {
         let width = self.screen_width;
         let bar_y = self.screen_height - TASKBAR_H as i32;
         list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
+        let apps_open = self.menu.is_some();
+        let apps_background = draw::gray(if apps_open { 15 } else { 7 });
+        let apps_foreground = draw::gray(if apps_open { 0 } else { 14 });
+        list.fill(
+            TASKBAR_PAD,
+            bar_y,
+            TASKBAR_APPS_W as u32,
+            TASKBAR_H,
+            apps_background,
+        );
+        list.text(
+            TASKBAR_PAD + 4,
+            bar_y,
+            apps_foreground,
+            b"Apps",
+        );
 
         let (windows, count) = self.ordered_windows();
         let (start, button_w) = self.taskbar_start_and_width(count);
@@ -2543,6 +2856,47 @@ impl UiService {
             draw::gray(0),
             &clock,
         );
+    }
+
+    fn draw_menu(&self, list: &mut List) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        if menu.w < 2 || menu.h < 2 {
+            return;
+        }
+        list.fill(menu.x, menu.y, menu.w, menu.h, draw::gray(0));
+        list.fill(
+            menu.x + 1,
+            menu.y + 1,
+            menu.w - 2,
+            menu.h - 2,
+            draw::gray(15),
+        );
+        let max_chars = ((menu.w.saturating_sub(2 + 2 * MENU_PAD_X)) / 8) as usize;
+        for (index, item) in menu.items.iter().enumerate() {
+            let y = menu.y + 1 + index as i32 * MENU_ROW_H as i32;
+            let hovered = menu.hover == Some(index);
+            if hovered {
+                list.fill(menu.x + 1, y, menu.w - 2, MENU_ROW_H, draw::gray(7));
+            }
+            let foreground = if item.action.is_none() {
+                draw::gray(8)
+            } else if hovered {
+                draw::gray(14)
+            } else {
+                draw::gray(0)
+            };
+            let text_len = item.label.len().min(max_chars);
+            if text_len > 0 {
+                list.text(
+                    menu.x + 1 + MENU_PAD_X as i32,
+                    y,
+                    foreground,
+                    &item.label[..text_len],
+                );
+            }
+        }
     }
 }
 
@@ -5383,8 +5737,8 @@ mod tests {
         let handle = reply(&machine);
         assert_ne!(handle, 0);
 
-        let mut set_control = |machine: &mut Machine,
-                               ui: &mut UiService,
+        let set_control = |machine: &mut Machine,
+                           ui: &mut UiService,
                                req_index: &mut u32,
                                kind: u32,
                                id: u32,
@@ -5763,5 +6117,87 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
         assert_eq!((area.caret, area.top_line), (20, 5));
+    }
+
+    #[test]
+    fn service_apps_menu_launch_and_start_apps() {
+        use sver_vm::Machine;
+        use sver_vm::input::key_event;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let table_addr = 0x8001_6000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.write32(UI_APP_TABLE, table_addr).unwrap();
+        let apps: [(&[u8], &[u8]); 2] = [
+            (b"editor", b"Editor"),
+            (b"files", b"File Manager"),
+        ];
+        ram_write(&mut machine.bus, table_addr, apps.len() as u32);
+        for (index, (id, name)) in apps.iter().enumerate() {
+            let base = table_addr + app_table_entry_offset(index as u32);
+            ram_write(&mut machine.bus, base, id.len() as u32);
+            ram_write(&mut machine.bus, base + 4, name.len() as u32);
+            ram_write_bytes(&mut machine.bus, base + APP_ENTRY_ID_OFFSET, id);
+            ram_write_bytes(&mut machine.bus, base + APP_ENTRY_NAME_OFFSET, name);
+        }
+        let mut ui = UiService::new();
+        assert!(ui.service(&mut machine.bus, 0));
+        assert_eq!(ui.apps.len(), 2);
+        assert_eq!(ui.apps[1].name, b"File Manager");
+
+        let click = |machine: &mut Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, 0);
+            machine.bus.set_mouse(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        // The Apps button is at the left of the task bar (y 344..360).
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        assert_eq!(menu.items.len(), 2);
+        assert_eq!(menu.items[0].label, b"Editor");
+        assert_eq!(menu.items[1].label, b"File Manager");
+        // Click the second item. It starts app index 1.
+        let item_x = menu.x as u32 + 10;
+        let item_y = menu.y as u32 + 1 + MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, item_x, item_y);
+        assert!(ui.menu.is_none());
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), 0);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            system_event::APP_LAUNCH
+        );
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
+
+        // Escape closes an open menu.
+        click(&mut machine, &mut ui, 10, 350);
+        assert!(ui.menu.is_some());
+        machine
+            .bus
+            .push_key_event(key_event(0, key_code::ESCAPE, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.menu.is_none());
+
+        // Start apps match ids and display names without case.
+        let mut ui = UiService::new();
+        ui.set_start_apps(vec!["editor".to_string(), "file manager".to_string()]);
+        let _ = ui.service(&mut machine.bus, 0);
+        let slot = event_addr + event_slot_offset(1);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), 0);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            system_event::APP_LAUNCH
+        );
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 0);
+        let slot = event_addr + event_slot_offset(2);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), 0);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            system_event::APP_LAUNCH
+        );
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
     }
 }

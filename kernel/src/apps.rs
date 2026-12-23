@@ -16,6 +16,9 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_NO_SPACE,
     ERR_TOO_SMALL, is_error,
 };
+use sver_abi::ui::{
+    APP_ENTRY_BYTES, APP_ENTRY_ID_MAX, APP_ENTRY_NAME_MAX, APP_TABLE_MAX, UI_APP_TABLE,
+};
 use sver_abi::{
     DEFAULT_RAM_SIZE, DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE,
     USER_ROOT_ENTRIES, USER_SPACE_BASE,
@@ -46,6 +49,46 @@ unsafe impl<const N: usize> Sync for Buf<N> {}
 static LIST_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
 static MANIFEST_BUF: Buf<MANIFEST_MAX> = Buf(UnsafeCell::new([0; MANIFEST_MAX]));
 static CHUNK_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
+
+#[repr(C)]
+struct TableEntry {
+    id_len: u32,
+    name_len: u32,
+    id: [u8; APP_ENTRY_ID_MAX],
+    name: [u8; APP_ENTRY_NAME_MAX],
+    pad: u8,
+}
+
+impl TableEntry {
+    const fn empty() -> Self {
+        Self {
+            id_len: 0,
+            name_len: 0,
+            id: [0; APP_ENTRY_ID_MAX],
+            name: [0; APP_ENTRY_NAME_MAX],
+            pad: 0,
+        }
+    }
+}
+
+#[repr(C)]
+struct AppTable {
+    count: u32,
+    entries: [TableEntry; APP_TABLE_MAX],
+}
+
+const _: () = assert!(core::mem::size_of::<TableEntry>() == APP_ENTRY_BYTES as usize);
+
+struct AppTableCell(UnsafeCell<AppTable>);
+
+// SAFETY: the kernel has one core. The table is built at boot before
+// interrupts are enabled and then only read in trap handlers.
+unsafe impl Sync for AppTableCell {}
+
+static APP_TABLE: AppTableCell = AppTableCell(UnsafeCell::new(AppTable {
+    count: 0,
+    entries: [const { TableEntry::empty() }; APP_TABLE_MAX],
+}));
 
 fn list_buf() -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(LIST_BUF.0.get().cast::<u8>(), FILE_IO_MAX) }
@@ -79,15 +122,6 @@ impl AppError {
         }
     }
 
-    fn message(self) -> &'static str {
-        match self {
-            AppError::NotFound => "app not found",
-            AppError::BadPath => "bad app name or path",
-            AppError::BadCommand => "bad manifest or app binary",
-            AppError::NoSpace => "no free process slot",
-            AppError::Io => "I/O error",
-        }
-    }
 }
 
 fn map_error(code: u32) -> AppError {
@@ -158,12 +192,16 @@ fn trim(mut bytes: &[u8]) -> &[u8] {
 }
 
 struct Manifest {
+    name: [u8; APP_NAME_MAX],
+    name_len: usize,
     entry: [u8; FILE_PATH_MAX],
     entry_len: usize,
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
     let mut manifest = Manifest {
+        name: [0; APP_NAME_MAX],
+        name_len: 0,
         entry: [0; FILE_PATH_MAX],
         entry_len: 0,
     };
@@ -189,6 +227,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
                 return Err(AppError::BadCommand);
             }
             have_name = true;
+            manifest.name[..value.len()].copy_from_slice(value);
+            manifest.name_len = value.len();
         } else if key == &b"entry"[..] {
             if have_entry || !valid_entry(value) {
                 return Err(AppError::BadCommand);
@@ -566,52 +606,76 @@ fn launch_app(id: &[u8], arg: &[u8]) -> Result<usize, AppError> {
     Ok(slot)
 }
 
-/// Launch every app folder in the volume `apps` folder. Returns the count.
-pub fn launch_boot_apps() -> Result<u32, &'static str> {
-    if !crate::files::available() {
-        return Err("no volume");
-    }
-    let buf = list_buf();
-    let count = crate::files::kernel_list(APP_FOLDER, buf);
-    if is_error(count) {
-        return Err(match map_error(count) {
-            AppError::NotFound => "apps folder not found",
-            AppError::BadPath => "bad apps folder path",
-            AppError::NoSpace => "no space in apps folder list",
-            AppError::BadCommand => "apps folder list too large",
-            AppError::Io => "cannot read apps folder",
-        });
-    }
-    let count = count as usize;
-    let mut offset = 0usize;
-    let mut launched = 0u32;
-    while offset < count {
-        if offset + FILE_LIST_HEADER_BYTES > count {
-            return Err("bad apps folder list");
+/// Scan the volume `apps` folder at boot, fill the app table, and publish its
+/// address to the host UI service. Bad app folders are skipped.
+pub fn load_app_list() {
+    let table = unsafe { &mut *APP_TABLE.0.get() };
+    table.count = 0;
+    if crate::files::available() {
+        let buf = list_buf();
+        let count = crate::files::kernel_list(APP_FOLDER, buf);
+        if !is_error(count) {
+            let count = count as usize;
+            let mut offset = 0usize;
+            while offset < count && (table.count as usize) < APP_TABLE_MAX {
+                if offset + FILE_LIST_HEADER_BYTES > count {
+                    break;
+                }
+                let name_len = match get_u32(buf, offset) {
+                    Some(value) => value as usize,
+                    None => break,
+                };
+                let kind = match get_u32(buf, offset + 4) {
+                    Some(value) => value,
+                    None => break,
+                };
+                if name_len == 0 || name_len > APP_ID_MAX {
+                    break;
+                }
+                let record_bytes = list_entry_bytes(name_len);
+                if offset + record_bytes > count {
+                    break;
+                }
+                let name_start = offset + FILE_LIST_HEADER_BYTES;
+                let mut id = [0u8; APP_ID_MAX];
+                id[..name_len].copy_from_slice(&buf[name_start..name_start + name_len]);
+                offset += record_bytes;
+                if kind != file::kind::DIR {
+                    continue;
+                }
+                let manifest = match read_manifest(&id[..name_len]) {
+                    Ok(manifest) => manifest,
+                    Err(_) => continue,
+                };
+                let entry = &mut table.entries[table.count as usize];
+                entry.id_len = name_len as u32;
+                entry.name_len = manifest.name_len as u32;
+                entry.id[..name_len].copy_from_slice(&id[..name_len]);
+                entry.name[..manifest.name_len]
+                    .copy_from_slice(&manifest.name[..manifest.name_len]);
+                table.count += 1;
+            }
         }
-        let name_len = get_u32(buf, offset).ok_or("bad apps folder list")? as usize;
-        let kind = get_u32(buf, offset + 4).ok_or("bad apps folder list")?;
-        if name_len == 0 || name_len > APP_ID_MAX {
-            return Err("bad app folder name");
-        }
-        let record_bytes = list_entry_bytes(name_len);
-        if offset + record_bytes > count {
-            return Err("bad apps folder list");
-        }
-        let name_start = offset + FILE_LIST_HEADER_BYTES;
-        let mut id = [0u8; APP_ID_MAX];
-        id[..name_len].copy_from_slice(&buf[name_start..name_start + name_len]);
-        offset += record_bytes;
-        if kind != file::kind::DIR {
-            continue;
-        }
-        launch_app(&id[..name_len], b"").map_err(|error| error.message())?;
-        launched += 1;
     }
-    if launched == 0 {
-        return Err("no apps found");
+    crate::write32(UI_APP_TABLE, APP_TABLE.0.get() as u32);
+}
+
+/// Start app `index` from the app table with an empty argument.
+pub fn launch_index(index: u32) {
+    let table = unsafe { &*APP_TABLE.0.get() };
+    if index >= table.count || index as usize >= APP_TABLE_MAX {
+        return;
     }
-    Ok(launched)
+    let entry = &table.entries[index as usize];
+    let id_len = entry.id_len as usize;
+    if id_len == 0 || id_len > APP_ID_MAX {
+        return;
+    }
+    let mut id = [0u8; APP_ID_MAX];
+    id[..id_len].copy_from_slice(&entry.id[..id_len]);
+    if launch_app(&id[..id_len], b"").is_err() {
+        crate::console::write_str("kernel: app launch failed\n");
+    }
 }
 
 /// `app_launch` syscall: start an app with id bytes and an argument path.

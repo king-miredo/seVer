@@ -3,10 +3,13 @@
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
 //! mode. The kernel builds one Sv32 page table per process slot, maps each
 //! process to a private 128 KiB user area at `0x4000_0000`, and enters user
-//! mode. At boot it loads every app folder in `<volume>/apps` through the
-//! manifest and ELF loader in `apps.rs`. On each timer interrupt the kernel
-//! saves the current process frame, switches `satp` to the next process in
-//! round-robin order, restores that frame, and returns with `sret`.
+//! mode. At boot it scans app folders in `<volume>/apps` through the manifest
+//! and ELF loader in `apps.rs`, publishes an app table to the host UI service,
+//! and enters an idle loop in supervisor mode. The host sends app launch
+//! events; the kernel starts a new process for each one. On each timer
+//! interrupt the kernel saves the current process frame, switches `satp` to
+//! the next process in round-robin order, restores that frame, and returns
+//! with `sret`. When no process is active, it returns to the idle loop.
 //!
 //! Apps use `ecall` to create windows, submit draw lists, present, poll
 //! events, use files, start other apps, yield and exit. The kernel forwards
@@ -42,9 +45,6 @@ const BOOT_STACK_SIZE: usize = 16 * 1024;
 
 /// Size of the kernel trap stack in bytes.
 const TRAP_STACK_SIZE: usize = 16 * 1024;
-
-/// Bytes reserved on the trap stack for one saved trap frame.
-const TRAP_FRAME_SIZE: usize = 144;
 
 /// Number of process slots.
 const MAX_PROCS: usize = 4;
@@ -101,7 +101,6 @@ struct Process {
     satp: u32,
     frame: TrapFrame,
     active: bool,
-    exit_code: u32,
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
@@ -113,7 +112,6 @@ impl Process {
             satp: 0,
             frame: TrapFrame::new(),
             active: false,
-            exit_code: 0,
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
@@ -124,7 +122,6 @@ impl Process {
 struct State {
     processes: [Process; MAX_PROCS],
     current: usize,
-    failed: bool,
     launches: u32,
     preview: Option<settings::Preview>,
 }
@@ -134,7 +131,6 @@ impl State {
         Self {
             processes: [Process::new(); MAX_PROCS],
             current: 0,
-            failed: false,
             launches: 0,
             preview: None,
         }
@@ -282,6 +278,9 @@ extern "C" fn trap_entry() {
         "sw x30, 120(sp)",
         "sw x31, 124(sp)",
         "csrr x5, sscratch",
+        "bnez x5, 5f",
+        "addi x5, sp, 144",
+        "5:",
         "sw x5, 8(sp)",
         "csrw sscratch, zero",
         "csrr x5, sepc",
@@ -300,8 +299,14 @@ extern "C" fn trap_entry() {
 #[unsafe(link_section = ".text.trap")]
 extern "C" fn trap_exit() -> ! {
     naked_asm!(
-        "addi t0, sp, 144",
+        "csrr t0, sstatus",
+        "andi t0, t0, 256",
+        "bnez t0, 2f",
+        "la t0, {trap_stack}",
+        "li t1, {trap_stack_size}",
+        "add t0, t0, t1",
         "csrw sscratch, t0",
+        "2:",
         "lw t0, 128(sp)",
         "csrw sepc, t0",
         "lw x1, 4(sp)",
@@ -336,25 +341,38 @@ extern "C" fn trap_exit() -> ! {
         "lw x31, 124(sp)",
         "lw sp, 8(sp)",
         "sret",
+        trap_stack = sym TRAP_STACK,
+        trap_stack_size = const TRAP_STACK_SIZE,
     );
 }
 
-/// Switch to the trap stack at the initial frame, clear `sstatus`, and enter
-/// user mode through `trap_exit`.
+/// Drop user state and run the kernel idle loop in supervisor mode with timer
+/// interrupts enabled. The host UI service can start apps while the kernel is
+/// idle.
 #[unsafe(naked)]
-#[unsafe(link_section = ".text.trap")]
-extern "C" fn enter_user() -> ! {
+extern "C" fn enter_idle() -> ! {
     naked_asm!(
         "la sp, {stack}",
         "li t0, {stack_size}",
         "add sp, sp, t0",
-        "addi sp, sp, -144",
+        "csrw satp, zero",
+        "csrw sscratch, zero",
         "csrw sstatus, zero",
-        "j {exit}",
-        stack = sym TRAP_STACK,
-        stack_size = const TRAP_STACK_SIZE,
-        exit = sym trap_exit,
+        "li t0, 2",
+        "csrs sstatus, t0",
+        "j {idle}",
+        stack = sym BOOT_STACK,
+        stack_size = const BOOT_STACK_SIZE,
+        idle = sym idle_loop,
     );
+}
+
+fn idle_loop() -> ! {
+    loop {
+        unsafe {
+            asm!("wfi", options(nomem, nostack));
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -368,55 +386,10 @@ extern "C" fn kernel_main() -> ! {
 
     window::init();
     settings::load_at_boot();
-    match apps::launch_boot_apps() {
-        Ok(count) => {
-            if count == 0 {
-                console::write_str("kernel: apps failed: no apps\n");
-                halt(1);
-            }
-        }
-        Err(message) => {
-            console::write_str("kernel: apps failed: ");
-            console::write_str(message);
-            console::write_str("\n");
-            halt(1);
-        }
-    }
+    apps::load_app_list();
     arm_timer();
-    // Enable supervisor timer interrupts. Supervisor mode stays non-interruptible
-    // until `enter_user` clears sstatus and returns to user mode.
     write_csr_sie(read_csr_sie() | (1 << 5));
-
-    start_first_process();
-}
-
-/// Copy the first runnable process's frame to the top of the trap stack and
-/// enter user mode.
-fn start_first_process() -> ! {
-    let state = unsafe { &mut *STATE.0.get() };
-    let first = match next_runnable(state, MAX_PROCS - 1) {
-        Some(index) => index,
-        None => {
-            console::write_str("kernel: no apps\n");
-            halt(1);
-        }
-    };
-    state.current = first;
-    let frame_ptr = trap_frame_ptr();
-    copy_frame(frame_ptr, core::ptr::addr_of!(state.processes[first].frame));
-    write_csr_satp(state.processes[first].satp);
-    unsafe {
-        asm!("sfence.vma", options(nomem, nostack));
-    }
-    enter_user()
-}
-
-/// The frame sits at `TRAP_STACK_TOP - TRAP_FRAME_SIZE`.
-fn trap_frame_ptr() -> *mut TrapFrame {
-    unsafe {
-        (core::ptr::addr_of!(TRAP_STACK) as *mut u8)
-            .add(TRAP_STACK_SIZE - TRAP_FRAME_SIZE) as *mut TrapFrame
-    }
+    enter_idle();
 }
 
 /// Copy one trap frame word by word. Volatile access keeps the optimizer from
@@ -469,8 +442,20 @@ fn switch_to(state: &mut State, frame: *mut TrapFrame, next: usize) {
     state.current = next;
     copy_frame(frame, core::ptr::addr_of!(state.processes[next].frame));
     write_csr_satp(state.processes[next].satp);
+    clear_sstatus_spp();
     unsafe {
         asm!("sfence.vma", options(nomem, nostack));
+    }
+}
+
+/// Clear `sstatus.SPP` so `sret` returns to user mode when the kernel switches
+/// from an idle supervisor trap to a new process.
+fn clear_sstatus_spp() {
+    let mut value: u32;
+    unsafe {
+        asm!("csrr {value}, sstatus", value = out(reg) value, options(nomem, nostack));
+        value &= !(1 << 8);
+        asm!("csrw sstatus, {value}", value = in(reg) value, options(nomem, nostack));
     }
 }
 
@@ -497,16 +482,28 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
 }
 
 fn handle_timer(frame: *mut TrapFrame) {
+    let from_idle = {
+        let state = unsafe { &mut *STATE.0.get() };
+        let current = state.current;
+        let from_idle = !state.processes[current].active;
+        if !from_idle {
+            copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
+        }
+        arm_timer();
+        settings::check_preview(state);
+        from_idle
+    };
+    window::poll_events();
+    while let Some(index) = window::next_launch() {
+        apps::launch_index(index);
+    }
+
     let state = unsafe { &mut *STATE.0.get() };
     let current = state.current;
-    copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
-    arm_timer();
-    settings::check_preview(state);
-    window::poll_events();
-
     match next_runnable(state, current) {
         Some(next) => switch_to(state, frame, next),
-        None => finish_processes(state),
+        None if !from_idle => enter_idle(),
+        None => {}
     }
 }
 
@@ -537,22 +534,18 @@ fn handle_syscall(frame: *mut TrapFrame) {
             copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
-                None => finish_processes(state),
+                None => enter_idle(),
             }
             return;
         }
         EXIT => {
             state.processes[current].active = false;
-            state.processes[current].exit_code = arg0;
-            if arg0 != 0 {
-                state.failed = true;
-            }
             files::close_owned_by(current);
             window::close_owned_by(current);
             settings::cancel_preview(state);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
-                None => finish_processes(state),
+                None => enter_idle(),
             }
             return;
         }
@@ -853,16 +846,6 @@ fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
         return None;
     }
     Some(ppn << 12)
-}
-
-fn finish_processes(state: &State) -> ! {
-    console::write_str("kernel: all processes exited\n");
-    if !state.failed {
-        halt(0);
-    } else {
-        console::write_str("kernel: a process exited with an error\n");
-        halt(1);
-    }
 }
 
 #[panic_handler]

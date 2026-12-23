@@ -19,7 +19,7 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
     ERR_TOO_SMALL,
 };
-use sver_abi::ui::{UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING};
+use sver_abi::ui::{UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING};
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
@@ -382,6 +382,7 @@ pub struct Bus {
     file_result: u32,
     ui_request_ring: u32,
     ui_event_ring: u32,
+    ui_app_table: u32,
 }
 
 impl Bus {
@@ -430,6 +431,7 @@ impl Bus {
             file_result: 0,
             ui_request_ring: 0,
             ui_event_ring: 0,
+            ui_app_table: 0,
         }
     }
 
@@ -707,6 +709,7 @@ impl Bus {
             UI_REQUEST_RING => Ok(self.ui_request_ring),
             UI_EVENT_RING => Ok(self.ui_event_ring),
             UI_DOORBELL => Ok(0),
+            UI_APP_TABLE => Ok(self.ui_app_table),
             _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
@@ -887,6 +890,10 @@ impl Bus {
             }
             UI_EVENT_RING => {
                 self.ui_event_ring = value;
+                Ok(())
+            }
+            UI_APP_TABLE => {
+                self.ui_app_table = value;
                 Ok(())
             }
             UI_DOORBELL => {

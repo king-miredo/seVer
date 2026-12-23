@@ -410,6 +410,7 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
 fn run(config: Config) -> Result<u8, String> {
     let mut machine = prepare_machine(&config)?;
     let mut ui = ui::UiService::new();
+    ui.set_start_apps(config.run_apps.clone());
 
     let mut window: Option<HostWindow> = None;
     let mut pixels: Vec<u32> = Vec::new();
@@ -443,16 +444,15 @@ fn run(config: Config) -> Result<u8, String> {
             RunResult::StepLimit { steps } => {
                 total_steps += steps;
                 let changed = ui.service(&mut machine.bus, minute);
-                if window.is_some() {
-                    if changed {
-                        show_frame(
-                            &mut window,
-                            &mut pixels,
-                            machine.bus.display(),
-                            config.scale,
-                        )?;
-                    }
-                    let win = window.as_mut().expect("window exists");
+                if changed {
+                    show_frame(
+                        &mut window,
+                        &mut pixels,
+                        machine.bus.display(),
+                        config.scale,
+                    )?;
+                }
+                if let Some(win) = window.as_mut() {
                     win.poll();
                     if !win.is_open() {
                         return Ok(0);

@@ -15,7 +15,8 @@
 //! - Request slot: 8 header words, then data bytes. Header words:
 //!   `[opcode, owner, handle, arg0, arg1, arg2, arg3, 0]`.
 //! - Event slot: `[handle, event type, word 1, word 2, word 3, 0, 0, 0]`,
-//!   where the event type and words match a `WINDOW_EVENT_*` record.
+//!   where the event type and words match a `WINDOW_EVENT_*` record. Handle 0
+//!   is reserved for system events (`system_event`).
 
 /// UI channel registers start here. All are 32-bit words.
 pub const UI_BASE: u32 = 0x1000_0700;
@@ -25,8 +26,12 @@ pub const UI_REQUEST_RING: u32 = UI_BASE;
 pub const UI_EVENT_RING: u32 = UI_BASE + 4;
 /// Write-only: write 1 to wake the host UI service. A read returns 0.
 pub const UI_DOORBELL: u32 = UI_BASE + 8;
+/// Read/write: guest physical address of the kernel app table (supervisor
+/// only). The host reads the table to show the app launcher menu. The table
+/// starts with a count word and then `APP_ENTRY_BYTES` bytes per app.
+pub const UI_APP_TABLE: u32 = UI_BASE + 12;
 /// End of the UI channel register block.
-pub const UI_REGS_END: u32 = UI_BASE + 12;
+pub const UI_REGS_END: u32 = UI_BASE + 16;
 
 /// Words in a ring header.
 pub const RING_HEADER_WORDS: usize = 4;
@@ -96,6 +101,29 @@ pub mod control_kind {
     /// value is empty. Up to `TEXT_AREA_TEXT_MAX` bytes. Setting the text
     /// moves the caret to the start.
     pub const TEXT_AREA: u32 = 6;
+}
+
+/// Host-to-kernel system events. These use handle 0 in the event ring.
+pub mod system_event {
+    /// Start app `word 1` from the app table with an empty argument.
+    pub const APP_LAUNCH: u32 = 1;
+}
+
+/// App table layout. The kernel publishes it at `UI_APP_TABLE`. The table is
+/// `[count, 0, 0, 0]` followed by `count` entries. An entry is
+/// `[id_len, name_len, id bytes (APP_ENTRY_ID_MAX), name bytes
+/// (APP_ENTRY_NAME_MAX), zero pad]`, `APP_ENTRY_BYTES` in total.
+pub const APP_TABLE_MAX: usize = 32;
+pub const APP_ENTRY_ID_MAX: usize = 64;
+pub const APP_ENTRY_NAME_MAX: usize = 31;
+pub const APP_TABLE_HEADER_BYTES: u32 = 4;
+pub const APP_ENTRY_ID_OFFSET: u32 = 8;
+pub const APP_ENTRY_NAME_OFFSET: u32 = 72;
+pub const APP_ENTRY_BYTES: u32 = 104;
+
+/// Byte offset of app table entry `index` from the table start.
+pub const fn app_table_entry_offset(index: u32) -> u32 {
+    APP_TABLE_HEADER_BYTES + index * APP_ENTRY_BYTES
 }
 
 /// Request opcodes. The first 8 words of a request slot are the header; the
@@ -183,7 +211,8 @@ mod tests {
         assert_eq!(UI_REQUEST_RING, UI_BASE);
         assert_eq!(UI_EVENT_RING, UI_BASE + 4);
         assert_eq!(UI_DOORBELL, UI_BASE + 8);
-        assert_eq!(UI_REGS_END, UI_BASE + 12);
+        assert_eq!(UI_APP_TABLE, UI_BASE + 12);
+        assert_eq!(UI_REGS_END, UI_BASE + 16);
     }
 
     #[test]
@@ -192,5 +221,13 @@ mod tests {
         assert_eq!(request_slot_offset(1), 16 + 256);
         assert_eq!(event_slot_offset(1), 16 + 32);
         assert!(REQUEST_TITLE_MAX < (REQUEST_WORDS - REQUEST_HEADER_WORDS) * 4 - 1);
+    }
+
+    #[test]
+    fn app_table_entry_layout_is_word_sized() {
+        assert_eq!(APP_ENTRY_ID_OFFSET + APP_ENTRY_ID_MAX as u32, APP_ENTRY_NAME_OFFSET);
+        assert_eq!(APP_ENTRY_NAME_OFFSET + APP_ENTRY_NAME_MAX as u32 + 1, APP_ENTRY_BYTES);
+        assert_eq!(APP_ENTRY_BYTES % 4, 0);
+        assert_eq!(app_table_entry_offset(1), APP_TABLE_HEADER_BYTES + APP_ENTRY_BYTES);
     }
 }

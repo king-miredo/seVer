@@ -5,7 +5,7 @@ use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, M
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -17,6 +17,7 @@ pub struct Config {
     pub scale: u32,
     pub folder: Option<String>,
     pub image: Option<String>,
+    pub run_apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum CliError {
     SizeOutOfRange(String),
     BadScale(String),
     ScaleOutOfRange(String),
+    BadApp(String),
     TwoVolumes,
     UnknownOption(String),
     TooManyArguments,
@@ -60,6 +62,7 @@ impl fmt::Display for CliError {
             CliError::ScaleOutOfRange(value) => {
                 write!(f, "scale out of range (1..={MAX_PIXEL_SCALE}): {value}")
             }
+            CliError::BadApp(value) => write!(f, "bad app name: {value}"),
             CliError::TwoVolumes => write!(f, "use either --folder or --image, not both"),
             CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
             CliError::TooManyArguments => write!(f, "too many arguments"),
@@ -80,6 +83,7 @@ where
     let mut scale = 1;
     let mut folder: Option<String> = None;
     let mut image: Option<String> = None;
+    let mut run_apps: Vec<String> = Vec::new();
     let mut path: Option<String> = None;
     let mut args = args.into_iter();
 
@@ -108,6 +112,13 @@ where
                 if !(1..=MAX_PIXEL_SCALE).contains(&scale) {
                     return Err(CliError::ScaleOutOfRange(value));
                 }
+            }
+            "--run" => {
+                let value = args.next().ok_or(CliError::MissingValue("--run"))?;
+                if value.is_empty() || value.contains('/') {
+                    return Err(CliError::BadApp(value));
+                }
+                run_apps.push(value);
             }
             "--folder" => {
                 let value = args.next().ok_or(CliError::MissingValue("--folder"))?;
@@ -143,6 +154,7 @@ where
         scale,
         folder,
         image,
+        run_apps,
     }))
 }
 
@@ -211,6 +223,25 @@ mod tests {
         assert_eq!(config.scale, 1);
         assert_eq!(config.folder, None);
         assert_eq!(config.image, None);
+        assert!(config.run_apps.is_empty());
+    }
+
+    #[test]
+    fn run_option_collects_apps_in_order() {
+        let config = run_config(&["--run", "editor", "prog.bin", "--run", "files"]);
+        assert_eq!(config.run_apps, vec!["editor", "files"]);
+        assert_eq!(
+            parse(args(&["--run"])),
+            Err(CliError::MissingValue("--run"))
+        );
+        assert_eq!(
+            parse(args(&["--run", "", "a.bin"])),
+            Err(CliError::BadApp(String::new()))
+        );
+        assert_eq!(
+            parse(args(&["--run", "apps/editor", "a.bin"])),
+            Err(CliError::BadApp("apps/editor".to_string()))
+        );
     }
 
     #[test]
@@ -292,6 +323,7 @@ mod tests {
                 scale: 1,
                 folder: None,
                 image: None,
+                run_apps: Vec::new(),
             }))
         );
         assert_eq!(
@@ -305,6 +337,7 @@ mod tests {
                 scale: 1,
                 folder: None,
                 image: Some("/tmp/disk.img".to_string()),
+                run_apps: Vec::new(),
             }))
         );
         assert_eq!(
