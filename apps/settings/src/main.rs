@@ -1,11 +1,16 @@
 //! Settings app.
 //!
-//! Edits the screen mode and the palette (two or three color stops) and saves
-//! them to the volume file `settings`. Apply sets and saves; Preview shows the
-//! palette for 10 seconds and then the kernel reverts it; Undo drops unapplied
-//! edits; Reset puts the defaults into the fields without applying them. A row
-//! of fixed RGB swatches shows color in color mode and gray levels in gray
-//! mode, so the active mode is visible even with a black-to-white palette.
+//! Edits the screen mode, the palette (two or three color stops), the screen
+//! size and the host pixel scale, and saves them to the volume file `settings`.
+//! Apply sets them and saves; the size and scale apply at once with no
+//! restart, and the kernel lowers the scale to fit the host screen. When the
+//! requested size does not fit the host even at scale 1, Apply changes nothing
+//! and shows a message. Preview shows the palette for 10 seconds and then the
+//! kernel reverts it; Undo drops unapplied edits; Reset puts the defaults into
+//! the fields without applying them. A row of fixed RGB swatches shows color
+//! in color mode and gray levels in gray mode, so the active mode is visible
+//! even with a black-to-white palette. A `now` label shows the size and scale
+//! in use.
 
 #![no_std]
 #![no_main]
@@ -20,7 +25,7 @@ use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 entry!();
 
 const WIN_W: u16 = 400;
-const WIN_H: u16 = 224;
+const WIN_H: u16 = 252;
 const STRIP_X: i32 = 12;
 const STRIP_Y: i32 = 144;
 const STRIP_BAND_W: i32 = 20;
@@ -50,6 +55,13 @@ const UNDO_ID: u32 = 12;
 const RESET_ID: u32 = 13;
 const STATUS_ID: u32 = 14;
 const TEST_LABEL_ID: u32 = 15;
+const SIZE_LABEL_ID: u32 = 16;
+const WIDTH_ID: u32 = 17;
+const X_LABEL_ID: u32 = 18;
+const HEIGHT_ID: u32 = 19;
+const SCALE_LABEL_ID: u32 = 20;
+const SCALE_ID: u32 = 21;
+const ACTIVE_ID: u32 = 22;
 
 const FIELD_BUF: usize = 255;
 
@@ -93,6 +105,12 @@ fn show_color(window: &Window, id: u32, rgb: u32) {
     let _ = window.control_set_text(id, &hex);
 }
 
+fn show_number(window: &Window, id: u32, value: u32) {
+    let mut digits = [0u8; 10];
+    let len = settings::format_u32(value, &mut digits);
+    let _ = window.control_set_text(id, &digits[..len]);
+}
+
 fn show_fields(window: &Window, pending: &Settings) {
     show_color(window, DARK_ID, pending.dark);
     match pending.mid {
@@ -102,6 +120,38 @@ fn show_fields(window: &Window, pending: &Settings) {
         }
     }
     show_color(window, LIGHT_ID, pending.light);
+    show_number(window, WIDTH_ID, pending.width);
+    show_number(window, HEIGHT_ID, pending.height);
+    show_number(window, SCALE_ID, pending.scale);
+}
+
+/// Show the screen size and host pixel scale in use, for example `now 640x360 x1`.
+fn show_active(window: &Window) {
+    let packed = syscall::display_get_size();
+    let scale = syscall::display_get_scale();
+    if is_error(packed) || is_error(scale) {
+        return;
+    }
+    let mut buf = [0u8; 24];
+    buf[..4].copy_from_slice(b"now ");
+    let mut len = 4usize;
+    let mut digits = [0u8; 10];
+    let count = settings::format_u32(packed & 0xffff, &mut digits);
+    buf[len..len + count].copy_from_slice(&digits[..count]);
+    len += count;
+    buf[len] = b'x';
+    len += 1;
+    let count = settings::format_u32(packed >> 16, &mut digits);
+    buf[len..len + count].copy_from_slice(&digits[..count]);
+    len += count;
+    buf[len] = b' ';
+    len += 1;
+    buf[len] = b'x';
+    len += 1;
+    let count = settings::format_u32(scale, &mut digits);
+    buf[len..len + count].copy_from_slice(&digits[..count]);
+    len += count;
+    let _ = window.control_set_text(ACTIVE_ID, &buf[..len]);
 }
 
 fn field_text(window: &Window, id: u32, buf: &mut [u8; FIELD_BUF]) -> Option<usize> {
@@ -117,23 +167,47 @@ fn field_color(window: &Window, id: u32) -> Option<u32> {
     parse_hex_color(trim(&buf[..count]))
 }
 
-/// Read the three color fields. A blank Mid field means a two-color palette.
-fn read_pending(window: &Window, mode: u32) -> Option<Settings> {
-    let dark = field_color(window, DARK_ID)?;
-    let light = field_color(window, LIGHT_ID)?;
+fn field_number(window: &Window, id: u32) -> Option<u32> {
     let mut buf = [0u8; FIELD_BUF];
-    let count = field_text(window, MID_ID, &mut buf)?;
+    let count = field_text(window, id, &mut buf)?;
+    settings::parse_u32(trim(&buf[..count]))
+}
+
+/// Read the palette color fields, the size fields and the scale field. A blank
+/// Mid field means a two-color palette. Returns a message for a bad field.
+fn read_pending(window: &Window, mode: u32) -> Result<Settings, &'static [u8]> {
+    const BAD_COLOR: &[u8] = b"bad color (use RRGGBB)";
+    let dark = field_color(window, DARK_ID).ok_or(BAD_COLOR)?;
+    let light = field_color(window, LIGHT_ID).ok_or(BAD_COLOR)?;
+    let mut buf = [0u8; FIELD_BUF];
+    let count = field_text(window, MID_ID, &mut buf).ok_or(BAD_COLOR)?;
     let mid_text = trim(&buf[..count]);
     let mid = if mid_text.is_empty() {
         None
     } else {
-        Some(parse_hex_color(mid_text)?)
+        Some(parse_hex_color(mid_text).ok_or(BAD_COLOR)?)
     };
-    Some(Settings {
+    let width = field_number(window, WIDTH_ID).unwrap_or(0);
+    let height = field_number(window, HEIGHT_ID).unwrap_or(0);
+    if width < settings::MIN_WIDTH
+        || width > settings::MAX_WIDTH
+        || height < settings::MIN_HEIGHT
+        || height > settings::MAX_HEIGHT
+    {
+        return Err(b"bad size (use 640..8192)");
+    }
+    let scale = field_number(window, SCALE_ID).unwrap_or(0);
+    if !(settings::MIN_SCALE..=settings::MAX_SCALE).contains(&scale) {
+        return Err(b"bad scale (use 1..8)");
+    }
+    Ok(Settings {
         mode,
         dark,
         mid,
         light,
+        width,
+        height,
+        scale,
     })
 }
 
@@ -266,7 +340,14 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(BUTTON, APPLY_ID, 84, 176, 56, 20, b"Apply");
     let _ = window.control_set(BUTTON, UNDO_ID, 148, 176, 56, 20, b"Undo");
     let _ = window.control_set(BUTTON, RESET_ID, 212, 176, 56, 20, b"Reset");
-    let _ = window.control_set(LABEL, STATUS_ID, 12, 202, 376, 16, b"");
+    let _ = window.control_set(LABEL, SIZE_LABEL_ID, 12, 204, 32, 16, b"Size");
+    let _ = window.control_set(TEXT_FIELD, WIDTH_ID, 46, 202, 48, 18, b"");
+    let _ = window.control_set(LABEL, X_LABEL_ID, 98, 204, 10, 16, b"x");
+    let _ = window.control_set(TEXT_FIELD, HEIGHT_ID, 110, 202, 48, 18, b"");
+    let _ = window.control_set(LABEL, SCALE_LABEL_ID, 162, 204, 40, 16, b"Scale");
+    let _ = window.control_set(TEXT_FIELD, SCALE_ID, 204, 202, 32, 18, b"");
+    let _ = window.control_set(LABEL, ACTIVE_ID, 242, 204, 150, 16, b"");
+    let _ = window.control_set(LABEL, STATUS_ID, 12, 228, 376, 16, b"");
     let _ = window.control_set(LABEL, TEST_LABEL_ID, 176, 10, 120, 16, b"Test colors");
 
     let mut file_buf = [0u8; SETTINGS_MAX];
@@ -274,6 +355,7 @@ pub extern "C" fn sver_main() -> ! {
     let mut pending = applied;
     show_fields(&window, &pending);
     show_mode(&window, pending.mode);
+    show_active(&window);
     set_status(&window, b"ready");
     render(&mut list, handle, &pending, current_mode());
     if window.present().is_err() {
@@ -291,7 +373,7 @@ pub extern "C" fn sver_main() -> ! {
                     changed = true;
                     if control == PREVIEW_ID {
                         match read_pending(&window, pending.mode) {
-                            Some(next) => {
+                            Ok(next) => {
                                 pending = next;
                                 let ramp = pending.ramp();
                                 if syscall::display_preview_ramp(&ramp) == 0 {
@@ -300,27 +382,39 @@ pub extern "C" fn sver_main() -> ! {
                                     set_status(&window, b"preview failed");
                                 }
                             }
-                            None => set_status(&window, b"bad color (use RRGGBB)"),
+                            Err(message) => set_status(&window, message),
                         }
                     } else if control == APPLY_ID {
                         match read_pending(&window, pending.mode) {
-                            Some(next) => {
-                                pending = next;
-                                let ramp = pending.ramp();
-                                let mode_result = syscall::display_set_mode(pending.mode);
-                                let ramp_result = syscall::display_set_ramp(&ramp);
-                                if mode_result == 0 && ramp_result == 0 {
-                                    applied = pending;
-                                    if save_settings(&pending) {
-                                        set_status(&window, b"saved");
+                            Ok(next) => {
+                                let geometry = syscall::display_set_geometry(
+                                    next.width,
+                                    next.height,
+                                    next.scale,
+                                );
+                                if geometry == 0 {
+                                    pending = next;
+                                    let ramp = pending.ramp();
+                                    let mode_result = syscall::display_set_mode(pending.mode);
+                                    let ramp_result = syscall::display_set_ramp(&ramp);
+                                    if mode_result == 0 && ramp_result == 0 {
+                                        applied = pending;
+                                        show_active(&window);
+                                        if save_settings(&pending) {
+                                            set_status(&window, b"saved");
+                                        } else {
+                                            set_status(&window, b"applied, save failed");
+                                        }
                                     } else {
-                                        set_status(&window, b"applied, save failed");
+                                        set_status(&window, b"apply failed");
                                     }
+                                } else if geometry == syscall::ERR_NO_FIT {
+                                    set_status(&window, b"does not fit on this screen");
                                 } else {
                                     set_status(&window, b"apply failed");
                                 }
                             }
-                            None => set_status(&window, b"bad color (use RRGGBB)"),
+                            Err(message) => set_status(&window, message),
                         }
                     } else if control == UNDO_ID {
                         pending = applied;
@@ -355,15 +449,21 @@ pub extern "C" fn sver_main() -> ! {
                         } else {
                             set_status(&window, b"mode not applied");
                         }
-                    } else if control == DARK_ID || control == MID_ID || control == LIGHT_ID {
+                    } else if control == DARK_ID
+                        || control == MID_ID
+                        || control == LIGHT_ID
+                        || control == WIDTH_ID
+                        || control == HEIGHT_ID
+                        || control == SCALE_ID
+                    {
                         redraw = true;
                         changed = true;
                         match read_pending(&window, pending.mode) {
-                            Some(next) => {
+                            Ok(next) => {
                                 pending = next;
                                 set_status(&window, b"changed (not applied)");
                             }
-                            None => set_status(&window, b"bad color (use RRGGBB)"),
+                            Err(message) => set_status(&window, message),
                         }
                     }
                 }

@@ -10,10 +10,11 @@ use std::io::{self, Write};
 
 use sver_vm::syscall::{
     APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK,
-    DIALOG_BUTTON_YES, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD,
-    ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NOT_FOUND, ERR_NO_SPACE,
-    ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ,
-    FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_WAIT_EVENT,
+    DIALOG_BUTTON_YES, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_SET_GEOMETRY, DRAW_SUBMIT,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW,
+    ERR_IO, ERR_NO_FIT, ERR_NOT_FOUND, ERR_NO_SPACE, ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE,
+    FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, WINDOW_CREATE,
+    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_WAIT_EVENT,
     CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR, CONTROL_REMOVE,
     CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_CHECKED, CONTROL_SET_GROUP,
     CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD, is_error,
@@ -54,7 +55,6 @@ struct Monitor {
     pending: HashMap<u32, PendingSyscall>,
     window: Option<crate::HostWindow>,
     pixels: Vec<u32>,
-    pixel_scale: u32,
     max_steps: u64,
     total_steps: u64,
     ui: UiService,
@@ -100,6 +100,9 @@ fn syscall_name(number: u32) -> &'static str {
         FILE_DELETE => "file_delete",
         APP_LAUNCH => "app_launch",
         APP_ARG => "app_arg",
+        DISPLAY_GET_SIZE => "display_get_size",
+        DISPLAY_GET_SCALE => "display_get_scale",
+        DISPLAY_SET_GEOMETRY => "display_set_geometry",
         _ => "unknown",
     }
 }
@@ -116,6 +119,7 @@ fn error_name(code: u32) -> Option<&'static str> {
         ERR_TOO_SMALL => Some("ERR_TOO_SMALL"),
         ERR_IO => Some("ERR_IO"),
         ERR_NO_SPACE => Some("ERR_NO_SPACE"),
+        ERR_NO_FIT => Some("ERR_NO_FIT"),
         _ => None,
     }
 }
@@ -199,7 +203,6 @@ impl Monitor {
             pending: HashMap::new(),
             window: None,
             pixels: Vec::new(),
-            pixel_scale: config.scale,
             max_steps: config.max_steps,
             total_steps: 0,
             ui,
@@ -406,7 +409,6 @@ impl Monitor {
             &mut self.window,
             &mut self.pixels,
             self.machine.bus.display(),
-            self.pixel_scale,
         )?;
         let win = self.window.as_mut().expect("show_frame opens the window");
         let redraw = win.poll();
@@ -418,7 +420,6 @@ impl Monitor {
                 &mut self.window,
                 &mut self.pixels,
                 self.machine.bus.display(),
-                self.pixel_scale,
             )?;
         }
         self.window

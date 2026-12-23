@@ -160,6 +160,12 @@ impl DrawEngine {
         }
     }
 
+    /// Resize the screen surface (handle 0) and clear it. App surfaces and
+    /// handles stay valid.
+    pub(crate) fn resize_screen(&mut self, width: usize, height: usize, mode: DisplayMode) {
+        self.slots[0].surface = Some(Surface::new(width, height, mode));
+    }
+
     /// Create an app surface. Returns its handle, or `None` if dimensions are
     /// bad or no slot is free.
     pub(crate) fn create_surface(&mut self, width: u32, height: u32, mode: DisplayMode) -> Option<u32> {

@@ -4,7 +4,7 @@
 //! `key=value` lines. Unknown keys are ignored. A bad known value fails the
 //! whole file; the caller then uses the defaults.
 
-use crate::{DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY};
+use crate::{DISPLAY_MAX_SCALE, DISPLAY_MAX_SIDE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY};
 
 /// Path of the settings file at the volume root.
 pub const SETTINGS_PATH: &[u8] = b"settings";
@@ -16,8 +16,26 @@ pub const PREVIEW_SECONDS: u64 = 10;
 pub const DEFAULT_DARK: u32 = 0x000000;
 /// Default light palette stop: white.
 pub const DEFAULT_LIGHT: u32 = 0xffffff;
+/// Default screen width in pixels.
+pub const DEFAULT_WIDTH: u32 = 640;
+/// Default screen height in pixels.
+pub const DEFAULT_HEIGHT: u32 = 360;
+/// Default host pixel scale.
+pub const DEFAULT_SCALE: u32 = 1;
+/// Smallest screen width saved in the settings file, in pixels.
+pub const MIN_WIDTH: u32 = 640;
+/// Smallest screen height saved in the settings file, in pixels.
+pub const MIN_HEIGHT: u32 = 360;
+/// Largest screen width saved in the settings file, in pixels.
+pub const MAX_WIDTH: u32 = DISPLAY_MAX_SIDE;
+/// Largest screen height saved in the settings file, in pixels.
+pub const MAX_HEIGHT: u32 = DISPLAY_MAX_SIDE;
+/// Smallest host pixel scale saved in the settings file.
+pub const MIN_SCALE: u32 = 1;
+/// Largest host pixel scale saved in the settings file.
+pub const MAX_SCALE: u32 = DISPLAY_MAX_SCALE;
 
-/// Parsed settings: screen mode and palette stops.
+/// Parsed settings: screen mode, palette stops, screen size and pixel scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// `DISPLAY_MODE_GRAY` or `DISPLAY_MODE_COLOR`.
@@ -28,16 +46,25 @@ pub struct Settings {
     pub mid: Option<u32>,
     /// Light palette stop (`0x00RRGGBB`).
     pub light: u32,
+    /// Screen width in pixels, `MIN_WIDTH` to `MAX_WIDTH`.
+    pub width: u32,
+    /// Screen height in pixels, `MIN_HEIGHT` to `MAX_HEIGHT`.
+    pub height: u32,
+    /// Host pixel scale, `MIN_SCALE` to `MAX_SCALE`.
+    pub scale: u32,
 }
 
 impl Settings {
-    /// Gray mode and a black-to-white two-color palette.
+    /// Gray mode, a black-to-white two-color palette and 640x360 at scale 1.
     pub const fn default() -> Self {
         Self {
             mode: DISPLAY_MODE_GRAY,
             dark: DEFAULT_DARK,
             mid: None,
             light: DEFAULT_LIGHT,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            scale: DEFAULT_SCALE,
         }
     }
 
@@ -130,6 +157,72 @@ pub fn format_hex_color(rgb: u32, out: &mut [u8; 6]) {
     }
 }
 
+/// Parse a decimal number with no sign and no spaces. Leading zeros are fine.
+pub fn parse_u32(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u32::from(byte - b'0'))?;
+    }
+    Some(value)
+}
+
+/// Write a decimal number into `out` with no sign. Returns the byte count.
+pub fn format_u32(mut value: u32, out: &mut [u8; 10]) -> usize {
+    let mut digits = [0u8; 10];
+    let mut len = 0usize;
+    loop {
+        digits[len] = b'0' + (value % 10) as u8;
+        len += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for index in 0..len {
+        out[index] = digits[len - 1 - index];
+    }
+    len
+}
+
+/// Fit a requested screen size and scale to the host screen.
+///
+/// `host_width` and `host_height` are the usable host screen size in host
+/// physical pixels; 0 means unknown and skips the fit. Returns `None` when the
+/// screen size does not fit the host even at scale 1. Otherwise returns the
+/// size and the largest scale up to `scale` that fits, at least 1.
+pub fn fit_geometry(
+    width: u32,
+    height: u32,
+    scale: u32,
+    host_width: u32,
+    host_height: u32,
+) -> Option<(u32, u32, u32)> {
+    if width == 0
+        || height == 0
+        || width > MAX_WIDTH
+        || height > MAX_HEIGHT
+        || scale == 0
+        || scale > MAX_SCALE
+    {
+        return None;
+    }
+    if host_width == 0 || host_height == 0 {
+        return Some((width, height, scale));
+    }
+    if width > host_width || height > host_height {
+        return None;
+    }
+    let fit = (host_width / width).min(host_height / height);
+    let scale = scale.min(fit).clamp(MIN_SCALE, MAX_SCALE);
+    Some((width, height, scale))
+}
+
 /// Parse the settings file. Returns `None` for a bad known value.
 pub fn parse(bytes: &[u8]) -> Option<Settings> {
     let mut settings = Settings::default();
@@ -149,6 +242,24 @@ pub fn parse(bytes: &[u8]) -> Option<Settings> {
             } else {
                 return None;
             };
+        } else if key == b"width" || key == b"height" || key == b"scale" {
+            let value = parse_u32(value)?;
+            if key == b"width" {
+                if !(MIN_WIDTH..=MAX_WIDTH).contains(&value) {
+                    return None;
+                }
+                settings.width = value;
+            } else if key == b"height" {
+                if !(MIN_HEIGHT..=MAX_HEIGHT).contains(&value) {
+                    return None;
+                }
+                settings.height = value;
+            } else {
+                if !(MIN_SCALE..=MAX_SCALE).contains(&value) {
+                    return None;
+                }
+                settings.scale = value;
+            }
         } else if key == b"ramp" {
             let mut parts = value.split(|&byte| byte == b',');
             let dark = parse_hex_color(parts.next()?)?;
@@ -207,8 +318,17 @@ pub fn format(settings: &Settings, out: &mut [u8]) -> usize {
         }
         && push(out, &mut len, b",")
         && push_color(out, &mut len, settings.light)
+        && push_decimal(out, &mut len, b"\nwidth=", settings.width)
+        && push_decimal(out, &mut len, b"\nheight=", settings.height)
+        && push_decimal(out, &mut len, b"\nscale=", settings.scale)
         && push(out, &mut len, b"\n");
     if ok { len } else { 0 }
+}
+
+fn push_decimal(out: &mut [u8], len: &mut usize, prefix: &[u8], value: u32) -> bool {
+    let mut digits = [0u8; 10];
+    let count = format_u32(value, &mut digits);
+    push(out, len, prefix) && push(out, len, &digits[..count])
 }
 
 #[cfg(test)]
@@ -254,10 +374,16 @@ mod tests {
             dark: 0x102030,
             mid: Some(0xabcdef),
             light: 0xfedcba,
+            width: 960,
+            height: 600,
+            scale: 2,
         };
         let mut text = [0u8; SETTINGS_MAX];
         let len = format(&settings, &mut text);
-        assert_eq!(&text[..len], b"mode=color\nramp=102030,abcdef,fedcba\n");
+        assert_eq!(
+            &text[..len],
+            b"mode=color\nramp=102030,abcdef,fedcba\nwidth=960\nheight=600\nscale=2\n"
+        );
         assert_eq!(parse(&text[..len]), Some(settings));
 
         let two = Settings {
@@ -265,7 +391,10 @@ mod tests {
             ..settings
         };
         let len = format(&two, &mut text);
-        assert_eq!(&text[..len], b"mode=color\nramp=102030,fedcba\n");
+        assert_eq!(
+            &text[..len],
+            b"mode=color\nramp=102030,fedcba\nwidth=960\nheight=600\nscale=2\n"
+        );
         assert_eq!(parse(&text[..len]), Some(two));
     }
 
@@ -276,13 +405,57 @@ mod tests {
         assert_eq!(settings.dark, 0x112233);
         assert_eq!(settings.mid, None);
         assert_eq!(settings.light, 0x445566);
+        assert_eq!((settings.width, settings.height), (640, 360));
+        assert_eq!(settings.scale, 2);
+
+        let sized = parse(b"width=960\nheight=600\nscale=1\nbogus=ignored\n").unwrap();
+        assert_eq!((sized.width, sized.height, sized.scale), (960, 600, 1));
 
         assert_eq!(parse(b"mode=sepia\n"), None);
         assert_eq!(parse(b"ramp=112233\n"), None);
         assert_eq!(parse(b"ramp=11223g,445566\n"), None);
         assert_eq!(parse(b"ramp=112233,445566,778899,000000\n"), None);
         assert_eq!(parse(b"no equals sign\n"), None);
+        assert_eq!(parse(b"width=639\n"), None);
+        assert_eq!(parse(b"width=8193\n"), None);
+        assert_eq!(parse(b"height=359\n"), None);
+        assert_eq!(parse(b"width=wide\n"), None);
+        assert_eq!(parse(b"width=-640\n"), None);
+        assert_eq!(parse(b"scale=0\n"), None);
+        assert_eq!(parse(b"scale=9\n"), None);
         assert_eq!(parse(b""), Some(Settings::default()));
+    }
+
+    #[test]
+    fn decimal_numbers_round_trip() {
+        let mut out = [0u8; 10];
+        for value in [0, 7, 42, 640, 8192, 4_294_967_295] {
+            let len = format_u32(value, &mut out);
+            assert_eq!(parse_u32(&out[..len]), Some(value));
+        }
+        assert_eq!(parse_u32(b""), None);
+        assert_eq!(parse_u32(b"12a"), None);
+        assert_eq!(parse_u32(b" 12"), None);
+        assert_eq!(parse_u32(b"99999999999"), None);
+    }
+
+    #[test]
+    fn fit_geometry_uses_the_same_rule_as_the_host() {
+        // 960x600 at scale 2 fits a 1920x1200 screen.
+        assert_eq!(fit_geometry(960, 600, 2, 1920, 1200), Some((960, 600, 2)));
+        // On 1280x1024 the scale drops to 1.
+        assert_eq!(fit_geometry(960, 600, 2, 1280, 1024), Some((960, 600, 1)));
+        // 960x600 does not fit 800x600 at scale 1.
+        assert_eq!(fit_geometry(960, 600, 2, 800, 600), None);
+        // Height can be the limit.
+        assert_eq!(fit_geometry(640, 360, 4, 1920, 1000), Some((640, 360, 2)));
+        // Unknown host size skips the fit.
+        assert_eq!(fit_geometry(960, 600, 2, 0, 0), Some((960, 600, 2)));
+        // Bad values are rejected.
+        assert_eq!(fit_geometry(0, 360, 1, 1920, 1200), None);
+        assert_eq!(fit_geometry(640, 360, 0, 1920, 1200), None);
+        assert_eq!(fit_geometry(640, 360, 9, 1920, 1200), None);
+        assert_eq!(fit_geometry(8193, 360, 1, 0, 0), None);
     }
 
     #[test]

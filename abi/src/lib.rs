@@ -55,13 +55,28 @@ pub const DISPLAY_HEIGHT: u32 = DISPLAY_BASE + 4;
 /// Write-only: a store asks the runner to show the current frame.
 pub const DISPLAY_PRESENT: u32 = DISPLAY_BASE + 8;
 /// Read/write: screen mode. Use `DISPLAY_MODE_GRAY` or `DISPLAY_MODE_COLOR`.
-/// A mode change clears and resizes the framebuffer.
+/// A mode change converts the framebuffer and all surfaces to the new format
+/// and keeps their content.
 pub const DISPLAY_MODE: u32 = DISPLAY_BASE + 12;
 /// Read/write: 16-entry color ramp, one 32-bit `0x00RRGGBB` word per entry.
 /// The ramp maps gray values 0–15 to screen colors.
 pub const DISPLAY_RAMP: u32 = DISPLAY_BASE + 16;
 /// Number of entries in the color ramp.
 pub const DISPLAY_RAMP_ENTRIES: usize = 16;
+/// Write-only: resize the screen. Pack `(height << 16) | width` in the store.
+/// Both sides must be 1 to `DISPLAY_MAX_SIDE`; other values fault. App
+/// surfaces and handles stay valid; the screen content is cleared. A read
+/// returns 0.
+pub const DISPLAY_SIZE_SET: u32 = DISPLAY_BASE + 80;
+/// Read/write: host pixel scale in use, 1 to `DISPLAY_MAX_SCALE`. The kernel
+/// writes it; the runner sizes and scales its window from it.
+pub const DISPLAY_SCALE: u32 = DISPLAY_BASE + 84;
+/// End of the display register block.
+pub const DISPLAY_REGS_END: u32 = DISPLAY_BASE + 88;
+/// Largest framebuffer side accepted by the display, in pixels.
+pub const DISPLAY_MAX_SIDE: u32 = 8192;
+/// Largest host pixel scale.
+pub const DISPLAY_MAX_SCALE: u32 = 8;
 /// 16-level gray screen mode: 4 bits per pixel.
 pub const DISPLAY_MODE_GRAY: u32 = 0;
 /// 32-bit full color screen mode.
@@ -90,6 +105,22 @@ pub const WALL_CLOCK_SECONDS_HI: u32 = WALL_CLOCK_BASE + 4;
 pub const WALL_CLOCK_OFFSET_MIN: u32 = WALL_CLOCK_BASE + 8;
 /// End of the wall-clock register block.
 pub const WALL_CLOCK_REGS_END: u32 = WALL_CLOCK_BASE + 12;
+
+/// Host display info registers start here. Read-only, supervisor only, 32-bit
+/// access only. The runner fills them before the first instruction.
+pub const HOST_BASE: u32 = 0x1000_0800;
+/// Usable host screen width in host physical pixels, or 0 when unknown.
+pub const HOST_DISPLAY_WIDTH: u32 = HOST_BASE;
+/// Usable host screen height in host physical pixels, or 0 when unknown.
+pub const HOST_DISPLAY_HEIGHT: u32 = HOST_BASE + 4;
+/// Command-line screen width override, or 0 when not given.
+pub const HOST_BOOT_WIDTH: u32 = HOST_BASE + 8;
+/// Command-line screen height override, or 0 when not given.
+pub const HOST_BOOT_HEIGHT: u32 = HOST_BASE + 12;
+/// Command-line pixel scale override, or 0 when not given.
+pub const HOST_BOOT_SCALE: u32 = HOST_BASE + 16;
+/// End of the host display info register block.
+pub const HOST_REGS_END: u32 = HOST_BASE + 20;
 
 /// Stop the machine with an exit code.
 pub fn halt(code: u8) -> ! {
@@ -246,6 +277,17 @@ pub mod display {
                 core::ptr::write_volatile(DISPLAY_PRESENT as *mut u32, 1);
             }
         }
+
+        /// Pack a size for `DISPLAY_SIZE_SET` and `DISPLAY_GET_SIZE`:
+        /// `(height << 16) | width`.
+        pub const fn pack_size(width: u32, height: u32) -> u32 {
+            ((height & 0xffff) << 16) | (width & 0xffff)
+        }
+
+        /// Unpack a size word into `(width, height)`.
+        pub const fn unpack_size(packed: u32) -> (u32, u32) {
+            (packed & 0xffff, packed >> 16)
+        }
     }
 }
 
@@ -297,7 +339,15 @@ mod tests {
         let ramp_end = DISPLAY_RAMP + (DISPLAY_RAMP_ENTRIES as u32) * 4;
         assert_eq!(DISPLAY_MODE, DISPLAY_BASE + 12);
         assert_eq!(DISPLAY_RAMP, DISPLAY_MODE + 4);
-        assert!(ramp_end <= TIMER_BASE);
+        assert!(ramp_end <= DISPLAY_SIZE_SET);
+        assert_eq!(DISPLAY_SIZE_SET, DISPLAY_BASE + 80);
+        assert_eq!(DISPLAY_SCALE, DISPLAY_SIZE_SET + 4);
+        assert_eq!(DISPLAY_REGS_END, DISPLAY_SCALE + 4);
+        assert!(DISPLAY_REGS_END <= TIMER_BASE);
+        assert_eq!(HOST_DISPLAY_WIDTH, HOST_BASE);
+        assert_eq!(HOST_BOOT_SCALE, HOST_BASE + 16);
+        assert_eq!(HOST_REGS_END, HOST_BASE + 20);
+        assert!(ui::UI_REGS_END <= HOST_BASE);
         assert_ne!(DISPLAY_MODE_GRAY, DISPLAY_MODE_COLOR);
         let timer_end = TIMER_BASE + 16;
         assert!(timer_end <= draw::DRAW_BASE);
@@ -360,6 +410,9 @@ mod tests {
         assert_eq!(CONTROL_GET_CHECKED, 34);
         assert_eq!(CONTROL_SET_GROUP, 35);
         assert_eq!(APP_WAIT, 36);
+        assert_eq!(DISPLAY_GET_SIZE, 37);
+        assert_eq!(DISPLAY_GET_SCALE, 38);
+        assert_eq!(DISPLAY_SET_GEOMETRY, 39);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);
@@ -399,8 +452,11 @@ mod tests {
         assert_eq!(ERR_TOO_SMALL, u32::MAX - 7);
         assert_eq!(ERR_IO, u32::MAX - 8);
         assert_eq!(ERR_NO_SPACE, u32::MAX - 9);
+        assert_eq!(ERR_NO_FIT, u32::MAX - 10);
         assert!(is_error(ERR_BAD_BUFFER));
         assert!(is_error(ERR_NO_SPACE));
+        assert!(is_error(ERR_NO_FIT));
+        assert!(!is_error(ERR_NO_FIT - 1));
         assert!(!is_error(0));
         assert!(!is_error(crate::file::FILE_IO_MAX as u32));
         assert_eq!(WINDOW_EVENT_NONE, 0);

@@ -2,7 +2,7 @@
 //!
 //! User code executes `ecall` with the number in `a7`, arguments in `a0`, `a1`,
 //! `a2` and `a3`, and receives the result in `a0`. A result below
-//! [`crate::syscall::ERR_NO_SPACE`] is a value; an error is at or above it (and
+//! [`crate::syscall::ERR_NO_FIT`] is a value; an error is at or above it (and
 //! is negative as a signed 32-bit integer). Use [`is_error`] to test.
 
 #![allow(dead_code)]
@@ -124,6 +124,17 @@ pub const CONTROL_SET_GROUP: u32 = 35;
 /// caller has no live child and no child exit to collect. While a child runs,
 /// the caller sleeps and the kernel returns to its idle loop.
 pub const APP_WAIT: u32 = 36;
+/// Read the screen size. Returns `(height << 16) | width` (see
+/// `display::pack_size`), or an error.
+pub const DISPLAY_GET_SIZE: u32 = 37;
+/// Read the host pixel scale in use, 1 to `DISPLAY_MAX_SCALE`, or an error.
+pub const DISPLAY_GET_SCALE: u32 = 38;
+/// Set the screen size and host pixel scale at once. `a0` is the width,
+/// `a1` the height (1 to `DISPLAY_MAX_SIDE`) and `a2` the scale (1 to
+/// `DISPLAY_MAX_SCALE`). The kernel lowers the scale to fit the host screen.
+/// Returns 0, `ERR_BAD_COMMAND` for bad values, or `ERR_NO_FIT` when the size
+/// does not fit the host screen at scale 1; then nothing changes.
+pub const DISPLAY_SET_GEOMETRY: u32 = 39;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -157,10 +168,12 @@ pub const DIALOG_BUTTON_CANCEL: u32 = 8;
 pub const ERR_IO: u32 = u32::MAX - 8;
 /// No free file descriptor or host file handle is available.
 pub const ERR_NO_SPACE: u32 = u32::MAX - 9;
+/// The requested screen size does not fit the host screen at scale 1.
+pub const ERR_NO_FIT: u32 = u32::MAX - 10;
 
 /// True for every syscall error value.
 pub const fn is_error(value: u32) -> bool {
-    value >= ERR_NO_SPACE
+    value >= ERR_NO_FIT
 }
 
 /// No window event is ready.
@@ -549,6 +562,25 @@ pub fn display_set_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn display_preview_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
     call(DISPLAY_PREVIEW_RAMP, ramp.as_ptr() as u32, 0, 0, 0)
+}
+
+/// Read the screen size as `(height << 16) | width`.
+#[cfg(target_arch = "riscv32")]
+pub fn display_get_size() -> u32 {
+    call(DISPLAY_GET_SIZE, 0, 0, 0, 0)
+}
+
+/// Read the host pixel scale in use.
+#[cfg(target_arch = "riscv32")]
+pub fn display_get_scale() -> u32 {
+    call(DISPLAY_GET_SCALE, 0, 0, 0, 0)
+}
+
+/// Set the screen size and host pixel scale. Returns 0, `ERR_BAD_COMMAND` or
+/// `ERR_NO_FIT`.
+#[cfg(target_arch = "riscv32")]
+pub fn display_set_geometry(width: u32, height: u32, scale: u32) -> u32 {
+    call(DISPLAY_SET_GEOMETRY, width, height, scale, 0)
 }
 
 /// Set the menu bar of `window` from the definition bytes. An empty slice

@@ -15,7 +15,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
-  - `apps/settings/` - settings app: screen mode and palette (two or three color stops) with preview, apply, undo and reset.
+  - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
   - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
@@ -176,9 +176,14 @@ The runner prints console bytes to stdout. It opens a window on the first
 present, so programs that never draw never open a window. Closing the window
 stops the runner with exit code 0. The window is limited to 60 frames per second.
 The runner uses SDL3 and needs the SDL3 development files to build (on Fedora,
-install `SDL3-devel`). By default the window shows one framebuffer pixel per
-host physical pixel. `--scale N` shows each framebuffer pixel as an N×N block
-of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
+install `SDL3-devel`). The guest screen size and host pixel scale come from the
+volume `settings` file (default 640x360 at scale 1). The runner fits them to
+the host screen: it lowers the scale to the largest integer that fits, and a
+size that does not fit at scale 1 at boot falls back to 640x360 at scale 1 for
+that run without changing the file. `--size` and `--scale` override the file
+for one run. By default the window shows one framebuffer pixel per host
+physical pixel. Scale N shows each framebuffer pixel as an N×N block of host
+pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
@@ -197,11 +202,14 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   as the host allows. The guest runs slower when the host cannot keep up.
   Guest time stops while the guest waits in `wfi`. The debugger does not use
   this option.
-- `--size` sets the framebuffer and window size in pixels (default `640x360`,
-  each side from 1 to 8192).
-- `--scale` sets an integer pixel scale from 1 to 8 (default 1). `--scale 2`
-  doubles the window size and each framebuffer pixel; mouse input maps back to
-  framebuffer pixels. The scaled window must be at most 8192 pixels per side.
+- `--size` sets the framebuffer size for one run and overrides the width and
+  height in the volume `settings` file (default `640x360`, each side from 1 to
+  8192). The runner fits it to the host screen.
+- `--scale` sets an integer pixel scale from 1 to 8 for one run and overrides
+  the scale in the volume `settings` file. `--scale 2` doubles the window size
+  and each framebuffer pixel; mouse input maps back to framebuffer pixels. The
+  runner lowers the scale to fit the host screen. The scaled window must be at
+  most 8192 pixels per side.
 - `--folder` sets the host folder used as the guest file volume. Paths are
   relative to it and cannot escape it.
 - `--image` sets a host file used as the guest disk image. If the file does
@@ -482,16 +490,23 @@ left of the task bar to open a menu of the apps in `/apps`, then click an app
 to start it. Click an app again to start another copy. Use `--run <app>`
 (repeatable) to start apps at boot for debug and tests; boot apps start
 first. At boot the kernel reads the volume file `settings` (plain
-text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
-the screen mode and palette before apps start; a missing or bad file means
-gray mode and a black-to-white palette. Settings shows a screen mode label,
+text `mode=gray` or `mode=color`, `ramp=rrggbb,rrggbb[,rrggbb]`, `width=N`,
+`height=N` and `scale=N`) and sets the screen size, scale, mode and palette
+before apps start; a missing or bad file means 640x360 at scale 1, gray mode
+and a black-to-white palette. Settings shows a screen mode label,
 `Gray` and `Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields (blank
 `Mid` means two colors), a palette strip, a `Test colors` row of fixed RGB
-swatches, `Preview`, `Apply`, `Undo` and `Reset` buttons and a status label.
-The swatches show their colors in color mode and gray levels in gray mode,
-so the active mode is easy to see. `Preview` shows the palette for 10 seconds
-and then the kernel restores the previous palette. `Apply` sets and saves the
-mode and palette; `Undo` drops unapplied edits; `Reset` puts the defaults into
+swatches, `Size` width and height fields, a `Scale` field, a `now WxH xS`
+label for the size and scale in use, `Preview`, `Apply`, `Undo` and `Reset`
+buttons and a status label. The swatches show their colors in color mode and
+gray levels in gray mode, so the active mode is easy to see. `Preview` shows
+the palette for 10 seconds and then the kernel restores the previous palette.
+`Apply` sets the size, scale, mode and palette at once and saves them; the
+size and scale change at once with no restart. Width and height are 640 to
+8192 and the scale is 1 to 8. If the requested size does not fit the host
+screen at scale 1, `Apply` changes nothing and shows `does not fit on this
+screen`; when the host lowers the scale to fit, the `now` label shows the
+scale in use. `Undo` drops unapplied edits; `Reset` puts the defaults into
 the fields without applying them. The task bar at the bottom has an `Apps`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
@@ -518,8 +533,9 @@ wait until it exits, and print `app exited with code N` when the code is not
 desktop stays open with the task bar, and the `Apps` menu can start apps
 again. A failed app launch prints `kernel: app launch failed`.
 
-On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8) before the
-volume option:
+On a HiDPI screen, set `scale=2` in the volume `settings` file, use the
+`Scale` field in Settings, or add `--scale 2` (or another scale from 1 to 8)
+for one run before the volume option:
 
 ```sh
 ./target/release/sver --scale 2 --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel

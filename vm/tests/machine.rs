@@ -1983,3 +1983,79 @@ fn wall_clock_registers_are_read_only_and_32_bit() {
         })
     );
 }
+
+#[test]
+fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
+    use sver_vm::draw;
+    use sver_vm::{
+        DISPLAY_SCALE, DISPLAY_SIZE_SET, HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH,
+        HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
+    };
+    let mut machine = Machine::with_display(256 * 1024, Box::new(Vec::new()), 640, 360);
+    machine.bus.write8(FRAMEBUFFER_BASE, 0x05).unwrap();
+    assert_eq!(machine.bus.display().gray_pixel(0, 0), Some(5));
+
+    // Create an app surface 32x16 and keep its handle.
+    machine.bus.write32(draw::SURFACE_W, 32).unwrap();
+    machine.bus.write32(draw::SURFACE_H, 16).unwrap();
+    machine.bus.write32(draw::SURFACE_CMD, draw::SURFACE_CREATE).unwrap();
+    let handle = machine.bus.read32(draw::SURFACE_HANDLE).unwrap();
+    assert_ne!(handle, draw::NO_SURFACE);
+    let revision = machine.bus.display().content_revision();
+
+    // Resize to 800x500: the screen surface is cleared and resized.
+    assert_eq!(
+        machine.bus.write32(DISPLAY_SIZE_SET, (500 << 16) | 800),
+        Ok(())
+    );
+    assert_eq!(machine.bus.read32(DISPLAY_WIDTH).unwrap(), 800);
+    assert_eq!(machine.bus.read32(DISPLAY_HEIGHT).unwrap(), 500);
+    assert_eq!(machine.bus.display().frame().len(), 400 * 500);
+    assert_eq!(machine.bus.display().gray_pixel(0, 0), Some(0));
+    assert!(machine.bus.display().content_revision() > revision);
+    // Framebuffer bounds follow the new size.
+    let end = FRAMEBUFFER_BASE + 400 * 500;
+    assert!(machine.bus.write8(end, 0).is_err());
+    assert!(machine.bus.write8(end - 1, 0x0a).is_ok());
+
+    // The app surface and its handle stay valid.
+    machine.bus.write32(draw::SURFACE_HANDLE, handle).unwrap();
+    machine.bus.write32(draw::SURFACE_CMD, draw::SURFACE_DESTROY).unwrap();
+    assert_eq!(
+        machine.bus.read32(draw::DRAW_STATUS).unwrap(),
+        draw::status::OK
+    );
+
+    // Bad sizes fault and keep the size.
+    assert!(machine.bus.write32(DISPLAY_SIZE_SET, 0).is_err());
+    assert!(machine
+        .bus
+        .write32(DISPLAY_SIZE_SET, (8193 << 16) | 640)
+        .is_err());
+    assert!(machine
+        .bus
+        .write32(DISPLAY_SIZE_SET, (600 << 16) | 0)
+        .is_err());
+    assert_eq!(machine.bus.read32(DISPLAY_WIDTH).unwrap(), 800);
+    assert_eq!(machine.bus.read32(DISPLAY_HEIGHT).unwrap(), 500);
+
+    // The scale register defaults to 1 and takes 1 to 8.
+    assert_eq!(machine.bus.read32(DISPLAY_SCALE).unwrap(), 1);
+    machine.bus.write32(DISPLAY_SCALE, 3).unwrap();
+    assert_eq!(machine.bus.display().scale(), 3);
+    assert!(machine.bus.write32(DISPLAY_SCALE, 0).is_err());
+    assert!(machine.bus.write32(DISPLAY_SCALE, 9).is_err());
+    assert_eq!(machine.bus.display().scale(), 3);
+
+    // Host display info registers are read-only and 32-bit.
+    machine.bus.set_host_display(1920, 1200);
+    machine.bus.set_boot_display(960, 600, 2);
+    assert_eq!(machine.bus.read32(HOST_DISPLAY_WIDTH).unwrap(), 1920);
+    assert_eq!(machine.bus.read32(HOST_DISPLAY_HEIGHT).unwrap(), 1200);
+    assert_eq!(machine.bus.read32(HOST_BOOT_WIDTH).unwrap(), 960);
+    assert_eq!(machine.bus.read32(HOST_BOOT_HEIGHT).unwrap(), 600);
+    assert_eq!(machine.bus.read32(HOST_BOOT_SCALE).unwrap(), 2);
+    assert!(machine.bus.write32(HOST_DISPLAY_WIDTH, 1).is_err());
+    assert!(machine.bus.read8(HOST_DISPLAY_WIDTH).is_err());
+    assert!(machine.bus.read16(HOST_BOOT_SCALE).is_err());
+}

@@ -8,9 +8,11 @@
 use core::cell::UnsafeCell;
 
 use sver_abi::settings::{self as abi_settings, SETTINGS_MAX};
-use sver_abi::syscall::{ERR_BAD_BUFFER, ERR_BAD_COMMAND, is_error};
+use sver_abi::syscall::{ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_NO_FIT, is_error};
 use sver_abi::{
-    DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,
+    DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT,
+    DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH,
+    HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
     WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
 
@@ -54,23 +56,23 @@ fn apply(settings: &abi_settings::Settings) {
     write_ramp(&settings.ramp());
 }
 
-/// Read `settings` from the volume and apply it. A missing or bad file leaves
-/// the defaults in place: gray mode and the black-to-white ramp.
-pub(crate) fn load_at_boot() {
+/// Read and parse `settings` from the volume. A missing or bad file gives
+/// `None`.
+fn read_settings() -> Option<abi_settings::Settings> {
     if !crate::files::available() {
-        return;
+        return None;
     }
     let mut kind = 0u32;
     let mut size = 0u32;
     if crate::files::kernel_stat(abi_settings::SETTINGS_PATH, &mut kind, &mut size) != 0 {
-        return;
+        return None;
     }
     if kind != sver_abi::file::kind::FILE || size as usize > SETTINGS_MAX {
-        return;
+        return None;
     }
     let handle = crate::files::kernel_open(abi_settings::SETTINGS_PATH);
     if is_error(handle) {
-        return;
+        return None;
     }
     let buf = unsafe { core::slice::from_raw_parts_mut(SETTINGS_BUF.0.get().cast::<u8>(), SETTINGS_MAX) };
     let mut total = 0usize;
@@ -78,14 +80,51 @@ pub(crate) fn load_at_boot() {
         let count = crate::files::kernel_read(handle, &mut buf[total..size as usize]);
         if is_error(count) || count == 0 {
             let _ = crate::files::kernel_close(handle);
-            return;
+            return None;
         }
         total += count as usize;
     }
     let _ = crate::files::kernel_close(handle);
-    if let Some(settings) = abi_settings::parse(&buf[..total]) {
+    abi_settings::parse(&buf[..total])
+}
+
+/// Fit a requested size and scale to the host screen from the host registers.
+fn fit_request(width: u32, height: u32, scale: u32) -> Option<(u32, u32, u32)> {
+    let host_width = read32(HOST_DISPLAY_WIDTH);
+    let host_height = read32(HOST_DISPLAY_HEIGHT);
+    abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+}
+
+/// Apply the boot screen size and scale. `--size` and `--scale` overrides
+/// from the runner win over the settings file. A size that does not fit the
+/// host screen falls back to 640x360 at scale 1 for this run.
+pub(crate) fn apply_boot_geometry(settings: &abi_settings::Settings) {
+    let boot_width = read32(HOST_BOOT_WIDTH);
+    let boot_height = read32(HOST_BOOT_HEIGHT);
+    let boot_scale = read32(HOST_BOOT_SCALE);
+    let width = if boot_width != 0 { boot_width } else { settings.width };
+    let height = if boot_height != 0 { boot_height } else { settings.height };
+    let scale = if boot_scale != 0 { boot_scale } else { settings.scale };
+    let (width, height, scale) = fit_request(width, height, scale).unwrap_or((
+        abi_settings::DEFAULT_WIDTH,
+        abi_settings::DEFAULT_HEIGHT,
+        abi_settings::DEFAULT_SCALE,
+    ));
+    if width != read32(DISPLAY_WIDTH) || height != read32(DISPLAY_HEIGHT) {
+        write32(DISPLAY_SIZE_SET, (height << 16) | width);
+    }
+    write32(DISPLAY_SCALE, scale);
+}
+
+/// Read `settings` from the volume and apply it. A missing or bad file leaves
+/// the defaults in place: gray mode and the black-to-white ramp. The screen
+/// size and scale also use the host fit rule and command-line overrides.
+pub(crate) fn load_at_boot() {
+    let parsed = read_settings();
+    if let Some(settings) = parsed {
         apply(&settings);
     }
+    apply_boot_geometry(&parsed.unwrap_or(abi_settings::Settings::default()));
 }
 
 fn copy_ramp(root_pa: u32, ptr: u32) -> Option<[u32; DISPLAY_RAMP_ENTRIES]> {
@@ -109,6 +148,47 @@ fn copy_ramp(root_pa: u32, ptr: u32) -> Option<[u32; DISPLAY_RAMP_ENTRIES]> {
 /// `display_get_mode` syscall.
 pub(crate) fn get_mode() -> u32 {
     read32(DISPLAY_MODE)
+}
+
+/// `display_get_size` syscall. Returns `(height << 16) | width`.
+pub(crate) fn get_size() -> u32 {
+    let width = read32(DISPLAY_WIDTH);
+    let height = read32(DISPLAY_HEIGHT);
+    (height << 16) | width
+}
+
+/// `display_get_scale` syscall.
+pub(crate) fn get_scale() -> u32 {
+    read32(DISPLAY_SCALE)
+}
+
+/// `display_set_geometry` syscall. Lowers the scale to fit the host screen.
+/// Returns `ERR_NO_FIT` and changes nothing when the size does not fit the
+/// host screen at scale 1.
+pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
+    if width == 0
+        || height == 0
+        || width > abi_settings::MAX_WIDTH
+        || height > abi_settings::MAX_HEIGHT
+        || scale == 0
+        || scale > abi_settings::MAX_SCALE
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let (width, height, scale) = match fit_request(width, height, scale) {
+        Some(fit) => fit,
+        None => return ERR_NO_FIT,
+    };
+    let old_scale = read32(DISPLAY_SCALE);
+    let resized = width != read32(DISPLAY_WIDTH) || height != read32(DISPLAY_HEIGHT);
+    if resized {
+        write32(DISPLAY_SIZE_SET, (height << 16) | width);
+    }
+    if resized || scale != old_scale {
+        write32(DISPLAY_SCALE, scale);
+        write32(DISPLAY_PRESENT, 1);
+    }
+    0
 }
 
 /// `display_set_mode` syscall.

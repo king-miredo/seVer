@@ -943,8 +943,18 @@ impl UiService {
     /// window and control changes are drawn but stay hidden until a present
     /// request or a host change.
     pub fn service(&mut self, bus: &mut Bus, clock_minute: u32) -> bool {
-        self.screen_width = bus.display().width() as i32;
-        self.screen_height = bus.display().height() as i32;
+        let screen_width = bus.display().width() as i32;
+        let screen_height = bus.display().height() as i32;
+        let mut resized = false;
+        if screen_width != self.screen_width || screen_height != self.screen_height {
+            if self.active {
+                self.clamp_windows(screen_width, screen_height);
+                self.dirty = true;
+                resized = true;
+            }
+            self.screen_width = screen_width;
+            self.screen_height = screen_height;
+        }
         let request_addr = match bus.read32(UI_REQUEST_RING) {
             Ok(addr) if addr != 0 => addr,
             _ => return false,
@@ -986,6 +996,9 @@ impl UiService {
                 self.dirty = false;
                 show = true;
             }
+        }
+        if resized {
+            show = true;
         }
         if show {
             self.unshown = false;
@@ -1751,6 +1764,20 @@ impl UiService {
                 }
             }
             _ => Reply::none(),
+        }
+    }
+
+    /// Keep open windows inside the screen after the screen shrinks.
+    fn clamp_windows(&mut self, screen_width: i32, screen_height: i32) {
+        let usable_h = (screen_height - TASKBAR_H as i32).max(0);
+        for window in self.windows.iter_mut() {
+            if !window.open {
+                continue;
+            }
+            let max_x = (screen_width - window.w as i32).max(0);
+            let max_y = (usable_h - window.h as i32).max(0);
+            window.x = window.x.clamp(0, max_x);
+            window.y = window.y.clamp(0, max_y);
         }
     }
 
@@ -4709,6 +4736,44 @@ mod tests {
         // padded to 16 words (64 bytes) before the text data.
         assert_eq!(words[4 + 5] as usize, 64);
         assert_eq!(words[16], u32::from_le_bytes(*b"hi\0\0"));
+    }
+
+    #[test]
+    fn service_clamps_windows_when_the_screen_shrinks() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        // Create a 200x100 window. The host places the first window at (40, 40).
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::WINDOW_CREATE;
+        words[1] = 1;
+        words[3] = (100u32 << 16) | 200;
+        words[5] = 1;
+        words[REQUEST_HEADER_WORDS] = u32::from_le_bytes(*b"Test");
+        write_request(&mut machine, request_addr, 0, &words);
+        assert!(ui.service(&mut machine.bus, 0));
+        let before = ui.snapshot();
+        assert_eq!((before[0].x, before[0].y), (40, 40));
+
+        // Shrink the screen to 200x150. The window is 202x117, so it clamps
+        // to the top-left corner below the title bar limit: x = 0 and
+        // y = (150 - 16) - 117 = 17.
+        machine
+            .bus
+            .write32(sver_vm::DISPLAY_SIZE_SET, (150 << 16) | 200)
+            .unwrap();
+        assert!(ui.service(&mut machine.bus, 0));
+        let after = ui.snapshot();
+        assert_eq!((after[0].x, after[0].y), (0, 17));
+        assert_eq!(machine.bus.display().width(), 200);
+        assert_eq!(machine.bus.display().height(), 150);
+        // The desktop is redrawn at the new size: the task bar spans 200 px.
+        assert_eq!(machine.bus.display().gray_pixel(199, 149), Some(11));
     }
 
     fn write_request(

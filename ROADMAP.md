@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-22)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The C desktop app example (`programs/c/hello-app/`) builds, installs and runs under the kernel with built-in controls. Verified under Xvfb: the Count and Reset buttons update the label, and the close button exits the app.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
@@ -64,6 +64,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
   - [x] Stage 4: agent control snapshot and actions in the debug monitor.
   - [x] Stage 5: move Editor and Files to SDK controls. Editor uses a text area control with a scrollbar; Files uses a list, labels and buttons. The debug monitor has `ui key` and quoted `ui set` escapes.
 - [x] Settings app (`apps/settings`): screen mode, palette from two or three color stops, palette strip, fixed RGB color swatches, 10-second preview, apply, undo, reset, saved in the volume file `settings`; the kernel applies it at boot.
+- [x] Settings screen size and pixel scale: `width`, `height` and `scale` keys in the `settings` file, host screen fit rule with boot fallback (640x360 at scale 1), `--size` / `--scale` override the file for one run, `display_get_size` (37), `display_get_scale` (38) and `display_set_geometry` (39); live size and scale changes with no restart, refused with `ERR_NO_FIT` when the size does not fit at scale 1, open windows clamped on shrink, runner window and input follow the new size and scale. Settings has width, height, scale and `now` fields. Verified under Xvfb: 800x600 scale 2 on a 1024x768 host shows 800x600 at scale 1; live change saved 640x360; 1200x900 was refused; 960x600 scale 2 on 1920x1200 shows 1920x1200, on 1280x1024 shows 960x600; 960x600 scale 1 on 800x600 fell back to 640x360; `--size 800x600 --scale 1` overrode the file.
 - [x] Task bar `Apps` menu and `--run <app>` start option; the kernel keeps an idle desktop when no app runs. Apps sleep while they wait for events, and the host skips unchanged present frames.
 - [x] In-window menu bars (`menubar_set`, `WINDOW_EVENT_MENU`): host-drawn 16px bar below the title bar, popup menus, mouse and key selection, and Editor's `File` menu with `Save` and `Close`.
 - [x] Check boxes and radio buttons (`control_set_checked`, `control_get_checked`, `control_set_group`): click or Enter/Space toggles or selects and sends a change event; radios group by a group id in one window; Settings uses a Gray/Color radio pair. Tab focus between window controls is deferred until a tab order policy and mechanism exist.
@@ -106,4 +107,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Next: the Tab focus order policy, Settings resolution and scale fields when those features exist, and the Pi Zero performance measurement tooling.
+Next: the Tab focus order policy and the Pi Zero performance measurement tooling.

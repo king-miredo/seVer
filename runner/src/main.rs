@@ -276,6 +276,24 @@ impl HostWindow {
         }
     }
 
+    /// Update the cached framebuffer size and pixel scale after the guest
+    /// changes the screen size or scale. Returns true when they changed.
+    fn sync_display(&mut self, width: u32, height: u32, pixel_scale: u32) -> bool {
+        let pixel_scale = pixel_scale.max(1);
+        if self.framebuffer_width == width
+            && self.framebuffer_height == height
+            && self.pixel_scale == pixel_scale
+        {
+            return false;
+        }
+        self.framebuffer_width = width;
+        self.framebuffer_height = height;
+        self.pixel_scale = pixel_scale;
+        self.fit_logical_size();
+        self.needs_present = true;
+        true
+    }
+
     fn feed(&mut self, machine: &mut Machine) {
         self.input.feed(machine);
     }
@@ -380,6 +398,20 @@ fn valid_scale(scale: f32) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+/// Usable host screen area in host physical pixels for the fit rule. Returns
+/// `None` when SDL cannot report a display (for example, no display server).
+fn host_display_area() -> Option<(u32, u32)> {
+    let sdl = sdl3::init().ok()?;
+    let video = sdl.video().ok()?;
+    let display = video.get_primary_display().ok()?;
+    let usable = display.get_usable_bounds().ok()?;
+    let content_scale =
+        valid_scale(display.get_content_scale().ok().unwrap_or(1.0)).unwrap_or(1.0);
+    let width = (usable.width() as f32 * content_scale).round() as u32;
+    let height = (usable.height() as f32 * content_scale).round() as u32;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Convert framebuffer pixels to SDL window coordinates (logical points),
 /// including the runner's integer pixel scale.
 fn logical_size(width: u32, height: u32, display_scale: f32, pixel_scale: u32) -> (u32, u32) {
@@ -475,6 +507,15 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
         (None, None) => {}
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
+    if let Some((width, height)) = host_display_area() {
+        machine.bus.set_host_display(width, height);
+    }
+    let boot_width = if config.size_given { config.width as u32 } else { 0 };
+    let boot_height = if config.size_given { config.height as u32 } else { 0 };
+    let boot_scale = if config.scale_given { config.scale } else { 0 };
+    machine
+        .bus
+        .set_boot_display(boot_width, boot_height, boot_scale);
     Ok(machine)
 }
 
@@ -516,7 +557,7 @@ fn run(config: Config) -> Result<u8, String> {
                 total_steps += steps;
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
-                show_frame(&mut window, &mut pixels, machine.bus.display(), config.scale)?;
+                show_frame(&mut window, &mut pixels, machine.bus.display())?;
                 let win = window.as_mut().expect("show_frame opens the window");
                 let redraw = win.poll();
                 if !win.is_open() {
@@ -532,12 +573,7 @@ fn run(config: Config) -> Result<u8, String> {
                 pace_steps += steps;
                 let changed = ui.service(&mut machine.bus, minute);
                 if changed {
-                    show_frame(
-                        &mut window,
-                        &mut pixels,
-                        machine.bus.display(),
-                        config.scale,
-                    )?;
+                    show_frame(&mut window, &mut pixels, machine.bus.display())?;
                 }
                 if let Some(win) = window.as_mut() {
                     let redraw = win.poll();
@@ -573,12 +609,7 @@ fn run(config: Config) -> Result<u8, String> {
                     machine.bus.set_wall_time(seconds, offset_minutes);
                     let changed = ui.service(&mut machine.bus, minute);
                     if changed {
-                        show_frame(
-                            &mut window,
-                            &mut pixels,
-                            machine.bus.display(),
-                            config.scale,
-                        )?;
+                        show_frame(&mut window, &mut pixels, machine.bus.display())?;
                     } else if redraw && window.is_some() {
                         let win = window.as_mut().expect("window is open");
                         win.present(&mut pixels, machine.bus.display())?;
@@ -606,14 +637,17 @@ fn run(config: Config) -> Result<u8, String> {
     }
 }
 
-/// Open the window on the first frame, then draw `display` into it.
+/// Open the window on the first frame, then draw `display` into it. The
+/// window follows a screen size or pixel scale change from the guest.
 fn show_frame(
     window: &mut Option<HostWindow>,
     pixels: &mut Vec<u32>,
     display: &Display,
-    pixel_scale: u32,
 ) -> Result<(), String> {
-    if window.is_none() {
+    let pixel_scale = display.scale();
+    if let Some(win) = window.as_mut() {
+        win.sync_display(display.width(), display.height(), pixel_scale);
+    } else {
         let win = HostWindow::open(display.width(), display.height(), pixel_scale)?;
         *window = Some(win);
     }

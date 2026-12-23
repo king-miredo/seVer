@@ -17,6 +17,10 @@ pub struct Config {
     pub width: usize,
     pub height: usize,
     pub scale: u32,
+    /// True when `--size` was given (overrides the image settings).
+    pub size_given: bool,
+    /// True when `--scale` was given (overrides the image settings).
+    pub scale_given: bool,
     pub folder: Option<String>,
     pub image: Option<String>,
     pub run_apps: Vec<String>,
@@ -90,6 +94,8 @@ where
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
+    let mut size_given = false;
+    let mut scale_given = false;
     let mut folder: Option<String> = None;
     let mut image: Option<String> = None;
     let mut run_apps: Vec<String> = Vec::new();
@@ -116,6 +122,7 @@ where
             "--size" => {
                 let value = args.next().ok_or(CliError::MissingValue("--size"))?;
                 (width, height) = parse_display_size(&value)?;
+                size_given = true;
             }
             "--scale" => {
                 let value = args.next().ok_or(CliError::MissingValue("--scale"))?;
@@ -125,6 +132,7 @@ where
                 if !(1..=MAX_PIXEL_SCALE).contains(&scale) {
                     return Err(CliError::ScaleOutOfRange(value));
                 }
+                scale_given = true;
             }
             "--run" => {
                 let value = args.next().ok_or(CliError::MissingValue("--run"))?;
@@ -166,6 +174,8 @@ where
         width,
         height,
         scale,
+        size_given,
+        scale_given,
         folder,
         image,
         run_apps,
@@ -260,6 +270,8 @@ mod tests {
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
         );
         assert_eq!(config.scale, 1);
+        assert!(!config.size_given);
+        assert!(!config.scale_given);
         assert_eq!(config.folder, None);
         assert_eq!(config.image, None);
         assert!(config.run_apps.is_empty());
@@ -303,6 +315,8 @@ mod tests {
         assert_eq!(config.max_steps, 500);
         assert_eq!((config.width, config.height), (320, 200));
         assert_eq!(config.scale, 2);
+        assert!(config.size_given);
+        assert!(config.scale_given);
         assert_eq!(config.folder.as_deref(), Some("/tmp/share"));
     }
 
@@ -393,6 +407,8 @@ mod tests {
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
+                size_given: false,
+                scale_given: false,
                 folder: None,
                 image: None,
                 run_apps: Vec::new(),
@@ -408,6 +424,8 @@ mod tests {
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
+                size_given: false,
+                scale_given: false,
                 folder: None,
                 image: Some("/tmp/disk.img".to_string()),
                 run_apps: Vec::new(),
@@ -470,5 +488,7 @@ mod tests {
         // The largest allowed size is accepted.
         let config = run_config(&["--size", "8192x8192", "a.bin"]);
         assert_eq!((config.width, config.height), (8192, 8192));
+        assert!(config.size_given);
+        assert!(!config.scale_given);
     }
 }

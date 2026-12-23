@@ -21,10 +21,11 @@ use sver_abi::syscall::{
 };
 use sver_abi::ui::{UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING};
 use sver_abi::{
-    CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
-    DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
-    FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE,
-    TIMER_MTIMECMP_HI,
+    CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MAX_SCALE, DISPLAY_MAX_SIDE, DISPLAY_MODE,
+    DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,
+    DISPLAY_REGS_END, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH, FRAMEBUFFER_BASE, HALT_ADDR,
+    HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
+    HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE, TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_OFFSET_MIN,
     WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
@@ -37,10 +38,8 @@ pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
 /// Default framebuffer height in pixels.
 pub const DEFAULT_DISPLAY_HEIGHT: usize = 360;
 
-/// End of the display register block.
-const DISPLAY_REGS_END: u32 = DISPLAY_RAMP + (DISPLAY_RAMP_ENTRIES as u32) * 4;
 /// End of the color ramp register block.
-const DISPLAY_RAMP_END: u32 = DISPLAY_REGS_END;
+const DISPLAY_RAMP_END: u32 = DISPLAY_RAMP + (DISPLAY_RAMP_ENTRIES as u32) * 4;
 /// End of the timer register block.
 const TIMER_REGS_END: u32 = TIMER_BASE + 16;
 
@@ -204,6 +203,7 @@ pub struct Display {
     width: u32,
     height: u32,
     mode: DisplayMode,
+    scale: u32,
     presents: u64,
     content_revision: u64,
     ramp: [u32; DISPLAY_RAMP_ENTRIES],
@@ -221,6 +221,7 @@ impl Display {
             width: width as u32,
             height: height as u32,
             mode: DisplayMode::Gray,
+            scale: 1,
             presents: 0,
             content_revision: 0,
             ramp,
@@ -238,6 +239,27 @@ impl Display {
 
     pub fn mode(&self) -> DisplayMode {
         self.mode
+    }
+
+    /// Host pixel scale in use, 1 to 8.
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// Set the host pixel scale in use.
+    pub fn set_scale(&mut self, scale: u32) {
+        self.scale = scale.clamp(1, DISPLAY_MAX_SCALE);
+    }
+
+    /// Resize the screen and clear it. App surfaces and handles stay valid.
+    pub fn resize(&mut self, width: usize, height: usize) {
+        if width == self.width as usize && height == self.height as usize {
+            return;
+        }
+        self.width = width as u32;
+        self.height = height as u32;
+        self.engine.resize_screen(width, height, self.mode);
+        self.content_revision = self.content_revision.wrapping_add(1);
     }
 
     /// Switch screen mode. A change converts every surface and keeps its
@@ -407,6 +429,11 @@ pub struct Bus {
     ui_request_ring: u32,
     ui_event_ring: u32,
     ui_app_table: u32,
+    host_display_width: u32,
+    host_display_height: u32,
+    boot_width: u32,
+    boot_height: u32,
+    boot_scale: u32,
 }
 
 impl Bus {
@@ -457,7 +484,27 @@ impl Bus {
             ui_request_ring: 0,
             ui_event_ring: 0,
             ui_app_table: 0,
+            host_display_width: 0,
+            host_display_height: 0,
+            boot_width: 0,
+            boot_height: 0,
+            boot_scale: 0,
         }
+    }
+
+    /// Set the usable host screen size in host physical pixels for the fit
+    /// rule. 0 means unknown.
+    pub fn set_host_display(&mut self, width: u32, height: u32) {
+        self.host_display_width = width;
+        self.host_display_height = height;
+    }
+
+    /// Set the command-line screen overrides the kernel reads at boot. 0 means
+    /// not given.
+    pub fn set_boot_display(&mut self, width: u32, height: u32, scale: u32) {
+        self.boot_width = width;
+        self.boot_height = height;
+        self.boot_scale = scale;
     }
 
     /// Create a surface for the host UI service. Returns the handle or
@@ -659,6 +706,10 @@ impl Bus {
         (UI_REQUEST_RING..UI_REGS_END).contains(&addr)
     }
 
+    fn in_host_regs(addr: u32) -> bool {
+        (sver_abi::HOST_BASE..HOST_REGS_END).contains(&addr)
+    }
+
     fn in_any_device_regs(addr: u32) -> bool {
         addr == RAM_SIZE_ADDR
             || Self::in_display_regs(addr)
@@ -668,6 +719,7 @@ impl Bus {
             || Self::in_file_regs(addr)
             || Self::in_wall_clock_regs(addr)
             || Self::in_ui_regs(addr)
+            || Self::in_host_regs(addr)
     }
 
     fn ramp_index(addr: u32) -> Option<usize> {
@@ -720,6 +772,8 @@ impl Bus {
             DISPLAY_WIDTH => Ok(self.display.width),
             DISPLAY_HEIGHT => Ok(self.display.height),
             DISPLAY_MODE => Ok(self.display.mode.as_register()),
+            DISPLAY_SIZE_SET => Ok(0),
+            DISPLAY_SCALE => Ok(self.display.scale),
             _ if Self::in_display_regs(addr) => match Self::ramp_index(addr) {
                 Some(index) => Ok(self.display.ramp[index]),
                 None => Err(BusError::BadAccess { addr }),
@@ -753,6 +807,12 @@ impl Bus {
             UI_DOORBELL => Ok(0),
             UI_APP_TABLE => Ok(self.ui_app_table),
             _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
+            HOST_DISPLAY_WIDTH => Ok(self.host_display_width),
+            HOST_DISPLAY_HEIGHT => Ok(self.host_display_height),
+            HOST_BOOT_WIDTH => Ok(self.boot_width),
+            HOST_BOOT_HEIGHT => Ok(self.boot_height),
+            HOST_BOOT_SCALE => Ok(self.boot_scale),
+            _ if Self::in_host_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {
                     let frame = self.display.frame();
@@ -824,6 +884,22 @@ impl Bus {
                 None => Err(BusError::BadAccess { addr }),
             },
             DISPLAY_WIDTH | DISPLAY_HEIGHT => Err(BusError::BadAccess { addr }),
+            DISPLAY_SIZE_SET => {
+                let width = value & 0xffff;
+                let height = value >> 16;
+                if width == 0 || height == 0 || width > DISPLAY_MAX_SIDE || height > DISPLAY_MAX_SIDE {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.display.resize(width as usize, height as usize);
+                Ok(())
+            }
+            DISPLAY_SCALE => {
+                if !(1..=DISPLAY_MAX_SCALE).contains(&value) {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.display.set_scale(value);
+                Ok(())
+            }
             _ if Self::in_display_regs(addr) => match Self::ramp_index(addr) {
                 Some(index) => {
                     self.display.set_ramp(index, value);
@@ -947,6 +1023,7 @@ impl Bus {
                 Ok(())
             }
             _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
+            _ if Self::in_host_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
                 if let Some(offset) = self.fb_offset(addr, 4) {
