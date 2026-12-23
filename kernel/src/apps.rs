@@ -824,30 +824,51 @@ pub enum WaitResult {
     Blocked,
 }
 
-fn pop_exit(process: &mut Process) -> u32 {
+fn pop_exit(process: &mut Process) -> (u32, u32) {
+    let pid = process.exit_pids[process.exit_head as usize];
     let code = process.exit_codes[process.exit_head as usize];
     process.exit_head = (process.exit_head + 1) % crate::MAX_PROCS as u32;
     process.exit_count -= 1;
-    code
+    (pid, code)
 }
 
-/// `app_wait` syscall: collect a child exit code, report an error when the
-/// caller has no child, or report that the caller must sleep.
-pub fn wait_user(owner: usize) -> WaitResult {
+fn write_pid(root_pa: u32, ptr: u32, pid: u32) -> bool {
+    let bytes = pid.to_le_bytes();
+    crate::copy_bytes_to_user(root_pa, bytes.as_ptr(), ptr, 4)
+}
+
+/// `app_wait` syscall: collect a child exit code and id, report an error when
+/// the caller has no child or lost an exit record, or report that the caller
+/// must sleep.
+pub fn wait_user(owner: usize, root_pa: u32, pid_ptr: u32, pid_len: u32) -> WaitResult {
+    if pid_len < 4 || !crate::user_range_writable(root_pa, pid_ptr, 4) {
+        return WaitResult::Ready(ERR_BAD_BUFFER);
+    }
     let state = unsafe { &mut *STATE.0.get() };
     let process = &mut state.processes[owner];
     if process.exit_count > 0 {
-        return WaitResult::Ready(pop_exit(process));
+        let (pid, code) = pop_exit(process);
+        if !write_pid(root_pa, pid_ptr, pid) {
+            return WaitResult::Ready(ERR_BAD_BUFFER);
+        }
+        return WaitResult::Ready(code);
+    }
+    if process.exit_overflow > 0 {
+        process.exit_overflow -= 1;
+        return WaitResult::Ready(ERR_NO_SPACE);
     }
     if process.live_children == 0 {
         return WaitResult::Ready(ERR_NOT_FOUND);
     }
+    process.wait_pid_ptr = pid_ptr;
     WaitResult::Blocked
 }
 
-/// Record that a child of process `parent_id` exited with `code`. A parent
-/// that sleeps in `app_wait` gets the code as the syscall return value.
-pub fn child_exited(parent_id: u32, code: u32) {
+/// Record that child `pid` of process `parent_id` exited with `code`. A parent
+/// that sleeps in `app_wait` gets the id in its user buffer and the code as
+/// the syscall return value. An exit that does not fit the parent's queue is
+/// dropped and counted, so a later `app_wait` returns `ERR_NO_SPACE`.
+pub fn child_exited(parent_id: u32, pid: u32, code: u32) {
     if parent_id == 0 {
         return;
     }
@@ -863,13 +884,18 @@ pub fn child_exited(parent_id: u32, code: u32) {
         if (parent.exit_count as usize) < crate::MAX_PROCS {
             let slot = (parent.exit_head as usize + parent.exit_count as usize) % crate::MAX_PROCS;
             parent.exit_codes[slot] = code;
+            parent.exit_pids[slot] = pid;
             parent.exit_count += 1;
             if parent.waiting && parent.wait_child {
-                let value = pop_exit(parent);
+                let (child_pid, value) = pop_exit(parent);
                 parent.waiting = false;
                 parent.wait_child = false;
+                let root_pa = (parent.satp & 0x3f_ffff) << 12;
+                let _ = write_pid(root_pa, parent.wait_pid_ptr, child_pid);
                 parent.frame.regs[10] = value;
             }
+        } else {
+            parent.exit_overflow = parent.exit_overflow.saturating_add(1);
         }
         break;
     }

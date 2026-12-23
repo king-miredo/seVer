@@ -307,7 +307,7 @@ mod imp {
         /// and `control_list_add`. For a text area, setting the text moves
         /// the caret to the start.
         pub fn control_set_text(&self, id: u32, text: &[u8]) -> Result<(), u32> {
-            self.control_set_text_mode(id, text, abi::ui::text_mode::REPLACE)
+            self.control_set_text_mode(id, text, sver_abi::ui::text_mode::REPLACE)
         }
 
         /// Set the text of control `id` with mode flags from

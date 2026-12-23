@@ -440,7 +440,8 @@ impl Shell {
             self.line(error_text(result));
             return;
         }
-        let code = syscall::app_wait();
+        let mut pid = 0u32;
+        let code = syscall::app_wait(&mut pid);
         if is_error(code) {
             self.push(b"wait failed: ");
             self.line(error_text(code));

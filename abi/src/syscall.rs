@@ -118,9 +118,11 @@ pub const CONTROL_GET_CHECKED: u32 = 34;
 /// window with the same group number form one group. Returns 0 or an error.
 pub const CONTROL_SET_GROUP: u32 = 35;
 /// Wait for a child process started by the caller with `APP_LAUNCH` to exit.
-/// Returns the child exit code, or `ERR_NOT_FOUND` when the caller has no
-/// live child and no child exit to collect. While a child runs, the caller
-/// sleeps and the kernel returns to its idle loop.
+/// `a0` is a user buffer of at least 4 bytes and `a1` its length (at least 4).
+/// On success the kernel writes the child process id there as a little-endian
+/// `u32` and returns the child exit code. Returns `ERR_NOT_FOUND` when the
+/// caller has no live child and no child exit to collect. While a child runs,
+/// the caller sleeps and the kernel returns to its idle loop.
 pub const APP_WAIT: u32 = 36;
 
 /// The user buffer is not readable/writable or the range overflows.
@@ -513,12 +515,12 @@ pub fn control_set_group(window: u32, id: u32, group: u32) -> u32 {
     call(CONTROL_SET_GROUP, window, id, group, 0)
 }
 
-/// Wait for a child process started by the caller to exit. Returns the child
-/// exit code, `ERR_NOT_FOUND` when there is no child to wait for, or another
-/// error.
+/// Wait for a child process started by the caller to exit. Writes the child
+/// process id to `pid_out` and returns the child exit code, `ERR_NOT_FOUND`
+/// when there is no child to wait for, or another error.
 #[cfg(target_arch = "riscv32")]
-pub fn app_wait() -> u32 {
-    call(APP_WAIT, 0, 0, 0, 0)
+pub fn app_wait(pid_out: &mut u32) -> u32 {
+    call(APP_WAIT, pid_out as *mut u32 as u32, 4, 0, 0)
 }
 
 /// Read the screen mode. Returns `DISPLAY_MODE_GRAY`, `DISPLAY_MODE_COLOR` or

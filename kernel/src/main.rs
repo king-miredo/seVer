@@ -115,8 +115,14 @@ struct Process {
     live_children: u32,
     /// Exit codes of children that exited before this process collected them.
     exit_codes: [u32; MAX_PROCS],
+    /// Process ids that match `exit_codes`.
+    exit_pids: [u32; MAX_PROCS],
     exit_head: u32,
     exit_count: u32,
+    /// Child exits dropped because the exit queue was full.
+    exit_overflow: u32,
+    /// User address for the child id while the process sleeps in `app_wait`.
+    wait_pid_ptr: u32,
     /// Physical base addresses of the process user pages. 0 means none.
     user_pages: [u32; USER_PAGES_PER_PROC],
     fds: [u32; files::MAX_FDS],
@@ -137,8 +143,11 @@ impl Process {
             parent_id: 0,
             live_children: 0,
             exit_codes: [0; MAX_PROCS],
+            exit_pids: [0; MAX_PROCS],
             exit_head: 0,
             exit_count: 0,
+            exit_overflow: 0,
+            wait_pid_ptr: 0,
             user_pages: [0; USER_PAGES_PER_PROC],
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
@@ -577,6 +586,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         EXIT => {
             let parent_id = state.processes[current].parent_id;
+            let pid = state.processes[current].id;
             state.processes[current].active = false;
             state.processes[current].waiting = false;
             state.processes[current].wait_child = false;
@@ -584,7 +594,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             files::close_owned_by(current);
             window::close_owned_by(current);
             settings::cancel_preview(state);
-            apps::child_exited(parent_id, arg0);
+            apps::child_exited(parent_id, pid, arg0);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => enter_idle(),
@@ -667,7 +677,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             arg3,
         ),
         APP_ARG => apps::arg_user(current, root_pa(state, current), arg0, arg1),
-        APP_WAIT => match apps::wait_user(current) {
+        APP_WAIT => match apps::wait_user(current, root_pa(state, current), arg0, arg1) {
             apps::WaitResult::Ready(value) => value,
             apps::WaitResult::Blocked => {
                 state.processes[current].waiting = true;
