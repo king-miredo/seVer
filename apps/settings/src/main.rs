@@ -227,7 +227,7 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(TEXT_FIELD, DARK_ID, 52, 64, 100, 18, b"");
     let _ = window.control_set(LABEL, MID_LABEL_ID, 12, 92, 36, 16, b"Mid");
     let _ = window.control_set(TEXT_FIELD, MID_ID, 52, 90, 100, 18, b"");
-    let _ = window.control_set(LABEL, LIGHT_LABEL_ID, 12, 118, 36, 16, b"Light");
+    let _ = window.control_set(LABEL, LIGHT_LABEL_ID, 12, 118, 40, 16, b"Light");
     let _ = window.control_set(TEXT_FIELD, LIGHT_ID, 52, 116, 100, 18, b"");
     let _ = window.control_set(BUTTON, PREVIEW_ID, 12, 176, 64, 20, b"Preview");
     let _ = window.control_set(BUTTON, APPLY_ID, 84, 176, 56, 20, b"Apply");
