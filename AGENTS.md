@@ -132,6 +132,7 @@ mkdir -p /tmp/sver-share
 ./target/release/sver image compact /tmp/sver.img
 ./scripts/build-all-image.sh                # build the kernel, all apps and tmp/sver-all.img
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
+./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
 make -C programs/c/hello                     # C example -> hello.bin
 ./target/release/sver programs/c/hello/hello.bin
 ```
