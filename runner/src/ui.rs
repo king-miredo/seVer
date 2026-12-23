@@ -3631,6 +3631,18 @@ fn push_event(bus: &mut Bus, event_addr: u32, handle: u32, event: [u32; 4]) {
     ram_write(bus, event_addr + (RING_WRITE as u32) * 4, write.wrapping_add(1));
 }
 
+/// True when the host UI service has written guest events that the kernel
+/// has not read yet.
+pub fn guest_events_pending(bus: &Bus) -> bool {
+    let addr = match bus.read32(UI_EVENT_RING) {
+        Ok(addr) if addr != 0 => addr,
+        _ => return false,
+    };
+    let read = ram_read(bus, addr + (RING_READ as u32) * 4);
+    let write = ram_read(bus, addr + (RING_WRITE as u32) * 4);
+    read != write
+}
+
 /// Minute of the local day (0 to 1439) from Unix seconds and a local offset.
 pub fn local_minute(seconds: u64, offset_minutes: i32) -> u32 {
     let day_minutes = (seconds / 60) % 1440;

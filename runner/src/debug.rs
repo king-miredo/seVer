@@ -481,6 +481,32 @@ impl Monitor {
                         return Ok(Stop::WindowClosed);
                     }
                 }
+                RunResult::Idle { steps } => {
+                    self.total_steps += steps;
+                    let redraw = if let Some(win) = self.window.as_mut() {
+                        let redraw = win.poll();
+                        if !win.is_open() {
+                            return Ok(Stop::WindowClosed);
+                        }
+                        win.feed(&mut self.machine);
+                        redraw
+                    } else {
+                        false
+                    };
+                    let changed = self.service_ui();
+                    if (changed || redraw) && !self.show_frame()? {
+                        return Ok(Stop::WindowClosed);
+                    }
+                    if crate::ui::guest_events_pending(&self.machine.bus) {
+                        self.machine.bus.raise_timer_interrupt();
+                        continue;
+                    }
+                    if let Some(win) = self.window.as_mut() {
+                        win.wait_event(std::time::Duration::from_millis(50));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
                 RunResult::Breakpoint { steps, .. } => {
                     self.total_steps += steps;
                     return Ok(Stop::Breakpoint);
@@ -527,6 +553,10 @@ impl Monitor {
                 } else {
                     Ok(StepOutcome::Paused)
                 }
+            }
+            RunResult::Idle { steps } => {
+                self.total_steps += steps;
+                Ok(StepOutcome::Paused)
             }
             RunResult::Breakpoint { .. } => unreachable!("step uses no breakpoints"),
         }

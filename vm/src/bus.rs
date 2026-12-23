@@ -533,6 +533,15 @@ impl Bus {
         self.timer.mtime >= self.timer.mtimecmp
     }
 
+    /// Make the timer interrupt pending now. The host calls this to wake a
+    /// guest stopped in `wfi` so the kernel can handle host events. The
+    /// kernel timer handler writes `mtimecmp` and clears it again.
+    pub fn raise_timer_interrupt(&mut self) {
+        if self.timer.mtimecmp > self.timer.mtime {
+            self.timer.mtimecmp = self.timer.mtime;
+        }
+    }
+
     /// Set the host wall clock. `seconds` is Unix time; `offset_minutes` is the
     /// local UTC offset (for example -300 for UTC-5).
     pub fn set_wall_time(&mut self, seconds: u64, offset_minutes: i32) {

@@ -148,6 +148,16 @@ impl Exception {
     }
 }
 
+/// Result of one instruction step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepOutcome {
+    /// The instruction ran normally.
+    Ran,
+    /// The instruction was `wfi` with no interrupt pending. The machine must
+    /// stop and return control to the host.
+    Wait,
+}
+
 /// RV32IM CPU with supervisor and user modes, CSRs and Sv32 paging.
 pub struct Cpu {
     pub regs: [u32; 32],
@@ -285,7 +295,7 @@ impl Cpu {
     ///
     /// On success, `pc` points at the next instruction. On an exception, `pc`
     /// stays at the faulting instruction and the cause goes back to the caller.
-    pub(crate) fn step(&mut self, bus: &mut Bus) -> Result<(), Exception> {
+    pub(crate) fn step(&mut self, bus: &mut Bus) -> Result<StepOutcome, Exception> {
         let pc = self.pc;
         if pc & 3 != 0 {
             return Err(Exception::new(cause::INSTRUCTION_ADDRESS_MISALIGNED, pc));
@@ -311,6 +321,7 @@ impl Cpu {
         let funct7 = (insn >> 25) & 0x7f;
         let illegal = || Exception::new(cause::ILLEGAL_INSTRUCTION, insn);
         let mut next_pc = pc.wrapping_add(4);
+        let mut wait = false;
 
         match opcode {
             // LUI
@@ -466,10 +477,13 @@ impl Cpu {
                         };
                         next_pc = self.csrs.sepc;
                     }
-                    // WFI: a no-op in this VM.
+                    // WFI: stop the machine when no interrupt is pending.
                     0x1050_0073 => {
                         if self.privilege == Privilege::User {
                             return Err(illegal());
+                        }
+                        if self.sip(bus) & self.csrs.sie & SIE_MASK == 0 {
+                            wait = true;
                         }
                     }
                     // SFENCE.VMA: there is no TLB to flush.
@@ -511,7 +525,11 @@ impl Cpu {
         }
 
         self.pc = next_pc;
-        Ok(())
+        Ok(if wait {
+            StepOutcome::Wait
+        } else {
+            StepOutcome::Ran
+        })
     }
 
     /// Translate an access and report failures as an `Exception`.

@@ -79,7 +79,10 @@ Device map:
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
 `mtime` counts executed instructions, one per step. The timer interrupt is
-pending while `mtime >= mtimecmp`. The wall-clock registers are read-only and
+pending while `mtime >= mtimecmp`. When supervisor code runs `wfi` with no
+interrupt pending, the VM stops and the runner waits on SDL events. The runner
+runs the VM again when the guest has events to handle, and makes the timer
+interrupt pending for that wake. The wall-clock registers are read-only and
 supervisor-only. The runner sets them from the host clock before each run
 chunk. Values start at 0. Other widths and writes fault.
 

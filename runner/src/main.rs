@@ -39,6 +39,13 @@ const RUN_CHUNK: u64 = 200_000;
 /// Minimum time between presented frames (about 60 frames per second).
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// Time until the next local minute starts, plus a small margin.
+fn time_until_next_minute() -> Duration {
+    let (seconds, _) = clock::now();
+    let remaining = 60 - (seconds % 60);
+    Duration::from_secs(remaining) + Duration::from_millis(10)
+}
+
 /// The host window. The guest framebuffer is shown with an integer host pixel
 /// scale (`--scale N`) while a high-pixel-density window keeps the pixels crisp
 /// on scaled displays.
@@ -54,6 +61,8 @@ struct HostWindow {
     last_frame: Option<Instant>,
     /// The window still needs a frame after its display scale changed.
     needs_present: bool,
+    /// An SDL event taken by `wait_event`, for the next `poll`.
+    pending_event: Option<Event>,
     // Keep the SDL context alive after the window and event pump are dropped.
     _sdl: sdl3::Sdl,
 }
@@ -129,6 +138,7 @@ impl HostWindow {
             framebuffer_height,
             last_frame: None,
             needs_present: false,
+            pending_event: None,
             _sdl: sdl,
         })
     }
@@ -143,7 +153,11 @@ impl HostWindow {
     /// drawn again.
     fn poll(&mut self) -> bool {
         let density = self.window.pixel_density();
-        while let Some(event) = self.pump.poll_event() {
+        while let Some(event) = self
+            .pending_event
+            .take()
+            .or_else(|| self.pump.poll_event())
+        {
             match event {
                 Event::Quit { .. } => self.closed = true,
                 Event::Window {
@@ -219,6 +233,15 @@ impl HostWindow {
             input::mouse_buttons(&mouse),
         );
         redraw
+    }
+
+    /// Wait for the next SDL event, up to `timeout`. The event stays queued
+    /// for the next `poll`. Returns true when an event is ready.
+    fn wait_event(&mut self, timeout: Duration) -> bool {
+        if self.pending_event.is_none() {
+            self.pending_event = self.pump.wait_event_timeout(timeout);
+        }
+        self.pending_event.is_some()
     }
 
     fn fit_logical_size(&mut self) {
@@ -493,6 +516,52 @@ fn run(config: Config) -> Result<u8, String> {
                         win.present(&mut pixels, machine.bus.display())?;
                     }
                     win.feed(&mut machine);
+                }
+            }
+            RunResult::Idle { steps } => {
+                total_steps += steps;
+                // The guest stopped in `wfi`. Service the host UI and wait for
+                // host work. Run the guest again when it has events to handle.
+                loop {
+                    let redraw = if let Some(win) = window.as_mut() {
+                        let redraw = win.poll();
+                        if !win.is_open() {
+                            return Ok(0);
+                        }
+                        win.feed(&mut machine);
+                        redraw
+                    } else {
+                        false
+                    };
+                    let (seconds, offset_minutes) = clock::now();
+                    let minute = ui::local_minute(seconds, offset_minutes);
+                    machine.bus.set_wall_time(seconds, offset_minutes);
+                    let changed = ui.service(&mut machine.bus, minute);
+                    if changed {
+                        show_frame(
+                            &mut window,
+                            &mut pixels,
+                            machine.bus.display(),
+                            config.scale,
+                        )?;
+                    } else if redraw && window.is_some() {
+                        let win = window.as_mut().expect("window is open");
+                        win.present(&mut pixels, machine.bus.display())?;
+                    }
+                    if ui::guest_events_pending(&machine.bus) {
+                        machine.bus.raise_timer_interrupt();
+                        break;
+                    }
+                    let timeout = time_until_next_minute();
+                    match window.as_mut() {
+                        Some(win) => {
+                            win.wait_event(timeout);
+                            if !win.is_open() {
+                                return Ok(0);
+                            }
+                        }
+                        None => std::thread::sleep(timeout),
+                    }
                 }
             }
             RunResult::Breakpoint { .. } => {

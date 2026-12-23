@@ -3,7 +3,7 @@ use std::fmt;
 use sver_abi::RAM_BASE;
 
 use crate::bus::{Bus, Console, DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH};
-use crate::cpu::{Cpu, Privilege, Trap, cause};
+use crate::cpu::{Cpu, Privilege, StepOutcome, Trap, cause};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadError {
@@ -31,6 +31,9 @@ pub enum RunResult {
     Presented { steps: u64 },
     /// A store to the UI doorbell asked the host to service the UI channel.
     UiWake { steps: u64 },
+    /// The CPU ran `wfi` with no interrupt pending and stopped. The host waits
+    /// for input or other work and then calls `run` again.
+    Idle { steps: u64 },
     /// The step budget for this call ran out.
     StepLimit { steps: u64 },
     /// A debug breakpoint matched the virtual PC before this instruction.
@@ -142,7 +145,7 @@ impl Machine {
             }
             let was_supervisor = self.cpu.privilege == Privilege::Supervisor;
             match self.cpu.step(&mut self.bus) {
-                Ok(()) => {
+                Ok(outcome) => {
                     steps += 1;
                     self.bus.tick();
                     if trace_syscalls
@@ -159,6 +162,9 @@ impl Machine {
                     }
                     if self.bus.take_ui_wake() {
                         return Ok(RunResult::UiWake { steps });
+                    }
+                    if outcome == StepOutcome::Wait {
+                        return Ok(RunResult::Idle { steps });
                     }
                 }
                 Err(exception) => {
@@ -216,7 +222,7 @@ impl Machine {
                 continue;
             }
             match self.cpu.step(&mut self.bus) {
-                Ok(()) => {
+                Ok(outcome) => {
                     steps += 1;
                     self.bus.tick();
                     if self.bus.take_frame() {
@@ -224,6 +230,9 @@ impl Machine {
                     }
                     if self.bus.take_ui_wake() {
                         return Ok(RunResult::UiWake { steps });
+                    }
+                    if outcome == StepOutcome::Wait {
+                        return Ok(RunResult::Idle { steps });
                     }
                 }
                 Err(exception) => {

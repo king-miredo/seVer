@@ -109,6 +109,7 @@ const SYSTEM: u32 = 0x73;
 const ECALL: u32 = 0x0000_0073;
 const SRET: u32 = 0x1020_0073;
 const NOP: u32 = 0x0000_0013;
+const WFI: u32 = 0x1050_0073;
 
 const CSR_SSTATUS: u32 = 0x100;
 const CSR_SIE: u32 = 0x104;
@@ -598,6 +599,46 @@ fn cpu_can_draw_a_byte_and_present() {
 
 // ---------------------------------------------------------------------------
 // Timer
+
+#[test]
+fn wfi_stops_run_until_resumed() {
+    let mut machine = Machine::new(64 * 1024);
+    let program = [
+        WFI,
+        u_type(0x1000_0000, 6, LUI),
+        s_type(4, 0, 6, 2, STORE), // halt
+    ];
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(100).unwrap();
+    assert_eq!(result, RunResult::Idle { steps: 1 });
+    assert_eq!(machine.cpu.pc, RAM_BASE + 4);
+
+    assert!(!machine.bus.timer_pending());
+    machine.bus.raise_timer_interrupt();
+    assert!(machine.bus.timer_pending());
+    assert_eq!(machine.bus.read32(TIMER_MTIMECMP_LO).unwrap(), 1);
+
+    let result = machine.run(100).unwrap();
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 2 });
+}
+
+#[test]
+fn wfi_does_not_wait_when_an_interrupt_is_pending() {
+    let mut machine = Machine::new(64 * 1024);
+    // Timer pending and enabled in sie, but sstatus.SIE is clear.
+    machine.bus.write32(TIMER_MTIMECMP_HI, 0).unwrap();
+    machine.bus.write32(TIMER_MTIMECMP_LO, 0).unwrap();
+    let program = [
+        i_type(0x20, 0, 0, 5, ADDI), // x5 = STIE
+        csrrw(0, CSR_SIE, 5),        // sie = STIE
+        WFI,
+        u_type(0x1000_0000, 6, LUI),
+        s_type(4, 0, 6, 2, STORE), // halt
+    ];
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(100).unwrap();
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 5 });
+}
 
 #[test]
 fn timer_counts_instructions() {
