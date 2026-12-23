@@ -434,8 +434,10 @@ text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
 the screen mode and palette before apps start; a missing or bad file means
 gray mode and a black-to-white palette. Settings shows a screen mode label,
 `Gray` and `Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields (blank
-`Mid` means two colors), a palette strip, `Preview`, `Apply`, `Undo` and
-`Reset` buttons and a status label. `Preview` shows the palette for 10 seconds
+`Mid` means two colors), a palette strip, a `Test colors` row of fixed RGB
+swatches, `Preview`, `Apply`, `Undo` and `Reset` buttons and a status label.
+The swatches show their colors in color mode and gray levels in gray mode,
+so the active mode is easy to see. `Preview` shows the palette for 10 seconds
 and then the kernel restores the previous palette. `Apply` sets and saves the
 mode and palette; `Undo` drops unapplied edits; `Reset` puts the defaults into
 the fields without applying them. The task bar at the bottom has an `Apps`

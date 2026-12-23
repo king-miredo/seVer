@@ -3,7 +3,9 @@
 //! Edits the screen mode and the palette (two or three color stops) and saves
 //! them to the volume file `settings`. Apply sets and saves; Preview shows the
 //! palette for 10 seconds and then the kernel reverts it; Undo drops unapplied
-//! edits; Reset puts the defaults into the fields without applying them.
+//! edits; Reset puts the defaults into the fields without applying them. A row
+//! of fixed RGB swatches shows color in color mode and gray levels in gray
+//! mode, so the active mode is visible even with a black-to-white palette.
 
 #![no_std]
 #![no_main]
@@ -23,6 +25,14 @@ const STRIP_X: i32 = 12;
 const STRIP_Y: i32 = 144;
 const STRIP_BAND_W: i32 = 20;
 const STRIP_H: u32 = 22;
+const SWATCH_X: i32 = 176;
+const SWATCH_Y: i32 = 38;
+const SWATCH_W: u32 = 24;
+const SWATCH_H: u32 = 88;
+const SWATCH_GAP: i32 = 4;
+const SWATCH_COLORS: [u32; 6] = [
+    0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff,
+];
 
 const MODE_ID: u32 = 1;
 const GRAY_ID: u32 = 2;
@@ -39,6 +49,7 @@ const APPLY_ID: u32 = 11;
 const UNDO_ID: u32 = 12;
 const RESET_ID: u32 = 13;
 const STATUS_ID: u32 = 14;
+const TEST_LABEL_ID: u32 = 15;
 
 const FIELD_BUF: usize = 255;
 
@@ -185,20 +196,26 @@ fn current_mode() -> u32 {
     }
 }
 
-/// Redraw the window background and the 16-band palette strip. In color mode
-/// the strip shows the pending palette directly. In gray mode it shows the
-/// gray levels, so the screen ramp (applied or previewed) supplies the colors.
+fn rgb_word(rgb: u32) -> u32 {
+    draw::rgb(
+        ((rgb >> 16) & 0xff) as u8,
+        ((rgb >> 8) & 0xff) as u8,
+        (rgb & 0xff) as u8,
+    )
+}
+
+/// Redraw the window background, the 16-band palette strip and the fixed RGB
+/// swatches. In color mode the strip shows the pending palette directly. In
+/// gray mode it shows the gray levels, so the screen ramp (applied or
+/// previewed) supplies the colors. The swatches always use direct RGB: color
+/// mode shows the colors, and gray mode reduces them to gray levels.
 fn render(list: &mut DrawList, handle: u32, pending: &Settings, mode: u32) {
     let ramp = pending.ramp();
     list.begin(handle);
     list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
     for (index, &rgb) in ramp.iter().enumerate() {
         let color = if mode == DISPLAY_MODE_COLOR {
-            draw::rgb(
-                ((rgb >> 16) & 0xff) as u8,
-                ((rgb >> 8) & 0xff) as u8,
-                (rgb & 0xff) as u8,
-            )
+            rgb_word(rgb)
         } else {
             gray(index as u8)
         };
@@ -208,6 +225,15 @@ fn render(list: &mut DrawList, handle: u32, pending: &Settings, mode: u32) {
             STRIP_BAND_W as u32,
             STRIP_H,
             color,
+        );
+    }
+    for (index, &rgb) in SWATCH_COLORS.iter().enumerate() {
+        list.fill(
+            SWATCH_X + index as i32 * (SWATCH_W as i32 + SWATCH_GAP),
+            SWATCH_Y,
+            SWATCH_W,
+            SWATCH_H,
+            rgb_word(rgb),
         );
     }
     if list.submit().is_err() {
@@ -241,6 +267,7 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(BUTTON, UNDO_ID, 148, 176, 56, 20, b"Undo");
     let _ = window.control_set(BUTTON, RESET_ID, 212, 176, 56, 20, b"Reset");
     let _ = window.control_set(LABEL, STATUS_ID, 12, 202, 376, 16, b"");
+    let _ = window.control_set(LABEL, TEST_LABEL_ID, 176, 10, 120, 16, b"Test colors");
 
     let mut file_buf = [0u8; SETTINGS_MAX];
     let mut applied = load_settings(&mut file_buf).unwrap_or(Settings::default());

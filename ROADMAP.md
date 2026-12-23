@@ -61,7 +61,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
   - [x] Stage 3: alert and confirm dialogs.
   - [x] Stage 4: agent control snapshot and actions in the debug monitor.
   - [x] Stage 5: move Editor and Files to SDK controls. Editor uses a text area control with a scrollbar; Files uses a list, labels and buttons. The debug monitor has `ui key` and quoted `ui set` escapes.
-- [x] Settings app (`apps/settings`): screen mode, palette from two or three color stops, 10-second preview, apply, undo, reset, saved in the volume file `settings`; the kernel applies it at boot.
+- [x] Settings app (`apps/settings`): screen mode, palette from two or three color stops, palette strip, fixed RGB color swatches, 10-second preview, apply, undo, reset, saved in the volume file `settings`; the kernel applies it at boot.
 - [x] Task bar `Apps` menu and `--run <app>` start option; boot starts no apps and the kernel keeps an idle desktop. Apps sleep while they wait for events, and the host skips unchanged present frames.
 - [x] In-window menu bars (`menubar_set`, `WINDOW_EVENT_MENU`): host-drawn 16px bar below the title bar, popup menus, mouse and key selection, and Editor's `File` menu with `Save` and `Close`.
 - [x] Check boxes and radio buttons (`control_set_checked`, `control_get_checked`, `control_set_group`): click or Enter/Space toggles or selects and sends a change event; radios group by a group id in one window; Settings uses a Gray/Color radio pair. Tab focus between window controls is deferred until a tab order policy and mechanism exist.
