@@ -8,11 +8,12 @@
 
 use core::cell::UnsafeCell;
 
+use sver_abi::clip;
 use sver_abi::draw::{self, HEADER_WORDS};
 use sver_abi::info;
 use sver_abi::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, DIALOG_CONFIRM,
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
     WINDOW_TITLE_MAX, is_error,
 };
 use sver_abi::ui::{
@@ -670,6 +671,49 @@ pub(crate) fn host_info_text(name: &[u8], out: &mut [u8]) -> u32 {
         }
     }
     length as u32
+}
+
+/// Write text from the user buffer at `ptr`, length `len`, to the host
+/// clipboard. Checks the clipboard text rules first. Returns 0 or an error.
+pub fn clip_set(root_pa: u32, ptr: u32, len: u32) -> u32 {
+    if len as usize > clip::TEXT_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    // SAFETY: the staging buffer holds `len` bytes and only the kernel core
+    // uses it, with interrupts disabled.
+    let text = unsafe { core::slice::from_raw_parts(stage_ptr(), len as usize) };
+    if text.contains(&0) || core::str::from_utf8(text).is_err() {
+        return ERR_BAD_COMMAND;
+    }
+    let mut words = request_header(request::CLIP_SET, 0, 0, len, 0, 0, 0);
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_IO
+    }
+}
+
+/// Read text from the host clipboard into the user buffer at `ptr`, length
+/// `len`. Returns the byte count or an error.
+pub fn clip_get(root_pa: u32, ptr: u32, len: u32) -> u32 {
+    let capacity = len.min(clip::TEXT_MAX as u32);
+    let mut words = request_header(request::CLIP_GET, 0, 0, capacity, 0, 0, 0);
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    let reply = post_and_wait(&words);
+    if is_error(reply) {
+        return reply;
+    }
+    if reply > capacity {
+        return ERR_TOO_SMALL;
+    }
+    if reply > 0 && !crate::copy_bytes_to_user(root_pa, stage_ptr(), ptr, reply) {
+        return ERR_BAD_BUFFER;
+    }
+    reply
 }
 
 /// Copy the text of control `id` to the user buffer at `ptr`.

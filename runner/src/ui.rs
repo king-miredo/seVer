@@ -11,7 +11,7 @@ use sver_vm::draw::{
 };
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_NO_SPACE, ERR_TOO_SMALL, WINDOW_EVENT_CHANGE,
+    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL, WINDOW_EVENT_CHANGE,
     WINDOW_EVENT_CLOSE,
     WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
     WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
@@ -30,6 +30,7 @@ use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
 };
 use sver_vm::info;
+use sver_vm::clip;
 use sver_vm::{Bus, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
 const MAX_WINDOWS: usize = 8;
@@ -77,6 +78,9 @@ struct Control {
     value_len: usize,
     /// Byte index of the caret in a text field value.
     caret: usize,
+    /// Byte index of the other end of the text field selection. Equal to
+    /// `caret` when there is no selection.
+    anchor: usize,
     /// On/off state of a check box or radio.
     checked: bool,
     /// Radio group of a radio. Radios in one window with the same group
@@ -108,6 +112,9 @@ struct TextAreaState {
     text: Vec<u8>,
     /// Byte index of the caret in `text`.
     caret: usize,
+    /// Byte index of the other end of the text area selection. Equal to
+    /// `caret` when there is no selection.
+    anchor: usize,
     /// First visible line.
     top_line: usize,
 }
@@ -140,6 +147,7 @@ impl Control {
             value: [0; CONTROL_TEXT_MAX],
             value_len: 0,
             caret: 0,
+            anchor: 0,
             checked: false,
             group: 0,
         }
@@ -411,6 +419,12 @@ impl Reply {
     }
 }
 
+/// Host clipboard access for the UI service.
+pub trait HostClipboard {
+    fn get_text(&mut self) -> Result<String, ()>;
+    fn set_text(&mut self, text: &str) -> Result<(), ()>;
+}
+
 pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
@@ -420,6 +434,10 @@ pub struct UiService {
     scroll_drag: u32,
     scroll_drag_control: u32,
     scroll_drag_offset: i32,
+    /// Window and control of a mouse drag that selects text, or 0.
+    text_drag: u32,
+    text_drag_control: u32,
+    clipboard: Option<Box<dyn HostClipboard>>,
     next_z: u32,
     focused: u32,
     drag_handle: u32,
@@ -738,6 +756,7 @@ impl UiService {
                                 control: id,
                                 text: Vec::new(),
                                 caret: 0,
+                                anchor: 0,
                                 top_line: 0,
                             });
                             self.text_areas.len() - 1
@@ -747,6 +766,7 @@ impl UiService {
                     area.text.clear();
                     area.text.extend_from_slice(text.as_bytes());
                     area.caret = text.len();
+                    area.anchor = area.caret;
                     area.top_line = 0;
                     adjust_text_area_scroll(area, rows);
                 } else {
@@ -754,6 +774,7 @@ impl UiService {
                     field.value[..text.len()].copy_from_slice(text.as_bytes());
                     field.value_len = text.len();
                     field.caret = text.len();
+                    field.anchor = field.caret;
                 }
                 self.dirty = true;
                 push_event(
@@ -883,6 +904,7 @@ impl UiService {
         let control = &mut window.controls[slot];
         if control.kind == control_kind::TEXT_FIELD {
             control.caret = control.value_len;
+            control.anchor = control.caret;
         } else if control.kind == control_kind::TEXT_AREA {
             let rows = text_area_rows(control.h);
             if let Some(area) = self
@@ -891,6 +913,7 @@ impl UiService {
                 .find(|area| area.window == handle && area.control == id)
             {
                 area.caret = area.text.len();
+                area.anchor = area.caret;
                 adjust_text_area_scroll(area, rows);
             }
         }
@@ -908,6 +931,9 @@ impl UiService {
             scroll_drag: 0,
             scroll_drag_control: 0,
             scroll_drag_offset: 0,
+            text_drag: 0,
+            text_drag_control: 0,
+            clipboard: None,
             next_z: 0,
             focused: 0,
             drag_handle: 0,
@@ -938,6 +964,26 @@ impl UiService {
     /// Set app names or ids to start when the kernel app table becomes ready.
     pub fn set_start_apps(&mut self, apps: Vec<String>) {
         self.pending_runs = apps;
+    }
+
+    /// Give the UI service the host clipboard for text controls and the
+    /// `CLIP_SET` and `CLIP_GET` requests.
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn HostClipboard>) {
+        self.clipboard = Some(clipboard);
+    }
+
+    fn clipboard_get(&mut self) -> Result<String, ()> {
+        match self.clipboard.as_mut() {
+            Some(clipboard) => clipboard.get_text(),
+            None => Err(()),
+        }
+    }
+
+    fn clipboard_set(&mut self, text: &str) -> bool {
+        match self.clipboard.as_mut() {
+            Some(clipboard) => clipboard.set_text(text).is_ok(),
+            None => false,
+        }
     }
 
     /// Handle guest requests, poll input when active, and redraw the screen if
@@ -1260,6 +1306,7 @@ impl UiService {
                                 control.value = [0; CONTROL_TEXT_MAX];
                                 control.value_len = 0;
                                 control.caret = 0;
+                                control.anchor = 0;
                             }
                             if !keep_items {
                                 self.lists.retain(|list| {
@@ -1435,6 +1482,7 @@ impl UiService {
                                                 control: id,
                                                 text: Vec::new(),
                                                 caret: 0,
+                                                anchor: 0,
                                                 top_line: 0,
                                             });
                                             self.text_areas.len() - 1
@@ -1455,6 +1503,8 @@ impl UiService {
                                     } else {
                                         0
                                     };
+                                    // A programmatic text change clears the selection.
+                                    area.anchor = area.caret;
                                     if keep_scroll {
                                         area.top_line = old_top;
                                         let max_top = text_area_line_count(&area.text)
@@ -1481,6 +1531,7 @@ impl UiService {
                                     } else {
                                         field.value_len
                                     };
+                                    field.anchor = field.caret;
                                 } else {
                                     let control = &mut window.controls[slot];
                                     if append {
@@ -1744,6 +1795,54 @@ impl UiService {
                     value,
                 }
             }
+            request::CLIP_SET => {
+                let len = words[3] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let value = if len <= clip::TEXT_MAX {
+                    let mut bytes = vec![0u8; len];
+                    if len > 0 {
+                        ram_read_bytes(bus, stage_pa, &mut bytes);
+                    }
+                    match std::str::from_utf8(&bytes) {
+                        Ok(text) if !text.contains('\0') => {
+                            if self.clipboard_set(text) { 1 } else { 0 }
+                        }
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CLIP_GET => {
+                let capacity = words[3] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let value = if capacity <= clip::TEXT_MAX {
+                    match self.clipboard_get() {
+                        Ok(text) => {
+                            let bytes = text.as_bytes();
+                            if bytes.contains(&0) {
+                                ERR_IO
+                            } else if bytes.len() > capacity {
+                                ERR_TOO_SMALL
+                            } else {
+                                ram_write_bytes(bus, stage_pa, bytes);
+                                bytes.len() as u32
+                            }
+                        }
+                        Err(()) => ERR_IO,
+                    }
+                } else {
+                    ERR_BAD_COMMAND
+                };
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
             request::DIALOG_REQUEST => {
                 let kind = words[3];
                 let buttons = words[4];
@@ -1916,7 +2015,8 @@ impl UiService {
 
     /// Apply one keyboard event to the focused text field. Returns true when
     /// the field used the event. Sends a change event on edits and a press
-    /// event on Enter.
+    /// event on Enter. Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V use the selection
+    /// and the host clipboard; other Ctrl keys go to the app.
     fn handle_text_key(
         &mut self,
         index: usize,
@@ -1926,22 +2026,58 @@ impl UiService {
         event_addr: u32,
     ) -> bool {
         let flags = event_flags(event);
-        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+        if flags & key_flag::ALT != 0 {
             return false;
         }
-        let handle = self.windows[index].handle;
-        let control = &mut self.windows[index].controls[slot];
-        let id = control.id;
         let character = event_character(event);
         let code = event_code(event);
+        if flags & key_flag::CTRL != 0 {
+            let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
+                character + 32
+            } else {
+                character
+            };
+            if key == b'a' as u32 {
+                let control = &mut self.windows[index].controls[slot];
+                let len = control.value_len;
+                control.anchor = 0;
+                control.caret = len;
+                self.dirty = true;
+                return true;
+            }
+            if key == b'c' as u32 {
+                self.text_field_copy(index, slot);
+                return true;
+            }
+            if key == b'x' as u32 {
+                self.text_field_cut(index, slot, bus, event_addr);
+                return true;
+            }
+            if key == b'v' as u32 {
+                self.text_field_paste(index, slot, bus, event_addr);
+                return true;
+            }
+            return false;
+        }
+        let shift = flags & key_flag::SHIFT != 0;
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
         if character != 0 {
             if character < 0x20 || character == 0x7f {
                 return false;
             }
             let mut bytes = [0u8; 4];
             let count = encode_utf8(character, &mut bytes);
-            if control.value_len + count > CONTROL_TEXT_MAX {
+            let control = &mut self.windows[index].controls[slot];
+            let (sel_start, sel_end) =
+                text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+            if control.value_len - (sel_end - sel_start) + count > CONTROL_TEXT_MAX {
                 return true;
+            }
+            if sel_end > sel_start {
+                control.value.copy_within(sel_end..control.value_len, sel_start);
+                control.value_len -= sel_end - sel_start;
+                control.caret = sel_start;
             }
             let caret = control.caret.min(control.value_len);
             control
@@ -1950,6 +2086,7 @@ impl UiService {
             control.value[caret..caret + count].copy_from_slice(&bytes[..count]);
             control.value_len += count;
             control.caret = caret + count;
+            control.anchor = control.caret;
             let len = control.value_len as u32;
             self.dirty = true;
             push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
@@ -1957,50 +2094,113 @@ impl UiService {
         }
         match code {
             key_code::BACKSPACE => {
-                let caret = control.caret.min(control.value_len);
-                if caret == 0 {
-                    return true;
+                let control = &mut self.windows[index].controls[slot];
+                let (sel_start, sel_end) =
+                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                if sel_end > sel_start {
+                    control.value.copy_within(sel_end..control.value_len, sel_start);
+                    control.value_len -= sel_end - sel_start;
+                    control.caret = sel_start;
+                } else {
+                    let caret = control.caret.min(control.value_len);
+                    if caret == 0 {
+                        return true;
+                    }
+                    let start = prev_char_boundary(&control.value[..control.value_len], caret);
+                    control
+                        .value
+                        .copy_within(caret..control.value_len, start);
+                    control.value_len -= caret - start;
+                    control.caret = start;
                 }
-                let start = prev_char_boundary(&control.value[..control.value_len], caret);
-                control
-                    .value
-                    .copy_within(caret..control.value_len, start);
-                control.value_len -= caret - start;
-                control.caret = start;
+                control.anchor = control.caret;
                 let len = control.value_len as u32;
                 self.dirty = true;
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::DELETE => {
-                let caret = control.caret.min(control.value_len);
-                if caret >= control.value_len {
-                    return true;
+                let control = &mut self.windows[index].controls[slot];
+                let (sel_start, sel_end) =
+                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                if sel_end > sel_start {
+                    control.value.copy_within(sel_end..control.value_len, sel_start);
+                    control.value_len -= sel_end - sel_start;
+                    control.caret = sel_start;
+                } else {
+                    let caret = control.caret.min(control.value_len);
+                    if caret >= control.value_len {
+                        return true;
+                    }
+                    let end = next_char_boundary(&control.value[..control.value_len], caret);
+                    control
+                        .value
+                        .copy_within(end..control.value_len, caret);
+                    control.value_len -= end - caret;
                 }
-                let end = next_char_boundary(&control.value[..control.value_len], caret);
-                control
-                    .value
-                    .copy_within(end..control.value_len, caret);
-                control.value_len -= end - caret;
+                control.anchor = control.caret;
                 let len = control.value_len as u32;
                 self.dirty = true;
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::LEFT => {
-                let caret = control.caret.min(control.value_len);
-                control.caret = prev_char_boundary(&control.value[..control.value_len], caret);
+                let control = &mut self.windows[index].controls[slot];
+                let (sel_start, sel_end) =
+                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                if !shift && sel_end > sel_start {
+                    control.caret = sel_start;
+                    control.anchor = sel_start;
+                } else {
+                    if shift && control.anchor > control.value_len {
+                        control.anchor = control.value_len;
+                    }
+                    let caret = control.caret.min(control.value_len);
+                    control.caret = prev_char_boundary(&control.value[..control.value_len], caret);
+                    if !shift {
+                        control.anchor = control.caret;
+                    }
+                }
                 self.dirty = true;
             }
             key_code::RIGHT => {
-                let caret = control.caret.min(control.value_len);
-                control.caret = next_char_boundary(&control.value[..control.value_len], caret);
+                let control = &mut self.windows[index].controls[slot];
+                let (sel_start, sel_end) =
+                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                if !shift && sel_end > sel_start {
+                    control.caret = sel_end;
+                    control.anchor = sel_end;
+                } else {
+                    if shift && control.anchor > control.value_len {
+                        control.anchor = control.value_len;
+                    }
+                    let caret = control.caret.min(control.value_len);
+                    control.caret = next_char_boundary(&control.value[..control.value_len], caret);
+                    if !shift {
+                        control.anchor = control.caret;
+                    }
+                }
                 self.dirty = true;
             }
             key_code::HOME => {
+                let control = &mut self.windows[index].controls[slot];
+                if shift && control.anchor > control.value_len {
+                    control.anchor = control.value_len;
+                }
                 control.caret = 0;
+                if !shift {
+                    control.anchor = 0;
+                }
                 self.dirty = true;
             }
             key_code::END => {
-                control.caret = control.value_len;
+                let control = &mut self.windows[index].controls[slot];
+                let len = control.value_len;
+                if shift && control.anchor > len {
+                    control.anchor = len;
+                }
+                control.caret = len;
+                if !shift {
+                    control.anchor = len;
+                }
                 self.dirty = true;
             }
             key_code::ENTER => {
@@ -2011,9 +2211,93 @@ impl UiService {
         true
     }
 
+    fn text_field_copy(&mut self, index: usize, slot: usize) {
+        let text = {
+            let control = &self.windows[index].controls[slot];
+            let value = &control.value[..control.value_len];
+            let (start, end) = text_selection(value, control.anchor, control.caret);
+            if end > start {
+                Some(String::from_utf8_lossy(&value[start..end]).into_owned())
+            } else {
+                None
+            }
+        };
+        if let Some(text) = text {
+            self.clipboard_set(&text);
+        }
+    }
+
+    fn text_field_cut(
+        &mut self,
+        index: usize,
+        slot: usize,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let text = {
+            let control = &self.windows[index].controls[slot];
+            let value = &control.value[..control.value_len];
+            let (start, end) = text_selection(value, control.anchor, control.caret);
+            if end > start {
+                Some(String::from_utf8_lossy(&value[start..end]).into_owned())
+            } else {
+                None
+            }
+        };
+        let Some(text) = text else { return };
+        if !self.clipboard_set(&text) {
+            return;
+        }
+        let control = &mut self.windows[index].controls[slot];
+        let (start, end) =
+            text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+        control.value.copy_within(end..control.value_len, start);
+        control.value_len -= end - start;
+        control.caret = start;
+        control.anchor = start;
+        let len = control.value_len as u32;
+        self.dirty = true;
+        push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+    }
+
+    fn text_field_paste(
+        &mut self,
+        index: usize,
+        slot: usize,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        let Some(raw) = self.clipboard_get().ok() else {
+            return;
+        };
+        let bytes = clean_single_line_paste(&raw);
+        if bytes.is_empty() {
+            return;
+        }
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let control = &mut self.windows[index].controls[slot];
+        let (start, end) =
+            text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+        if control.value_len - (end - start) + bytes.len() > CONTROL_TEXT_MAX {
+            return;
+        }
+        control.value.copy_within(end..control.value_len, start);
+        control.value[start..start + bytes.len()].copy_from_slice(&bytes);
+        control.value_len = control.value_len - (end - start) + bytes.len();
+        control.caret = start + bytes.len();
+        control.anchor = control.caret;
+        let len = control.value_len as u32;
+        self.dirty = true;
+        push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+    }
+
     /// Apply one keyboard event to the focused text area. Returns true when
     /// the area used the event. Edits send a change event with the new text
-    /// length; Ctrl and Alt keys go to the app.
+    /// length; other Ctrl and Alt keys go to the app. Ctrl+A, Ctrl+C, Ctrl+X
+    /// and Ctrl+V use the selection and the host clipboard.
     fn handle_text_area_key(
         &mut self,
         index: usize,
@@ -2023,14 +2307,222 @@ impl UiService {
         event_addr: u32,
     ) -> bool {
         let flags = event_flags(event);
-        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+        if flags & key_flag::ALT != 0 {
             return false;
         }
+        let character = event_character(event);
+        let code = event_code(event);
         let handle = self.windows[index].handle;
-        let control = &self.windows[index].controls[slot];
-        let id = control.id;
-        let rows = text_area_rows(control.h);
-        let pos = match self
+        let id = self.windows[index].controls[slot].id;
+        if flags & key_flag::CTRL != 0 {
+            let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
+                character + 32
+            } else {
+                character
+            };
+            if key == b'a' as u32 {
+                let pos = self.ensure_text_area(handle, id);
+                let area = &mut self.text_areas[pos];
+                area.anchor = 0;
+                area.caret = area.text.len();
+                self.dirty = true;
+                return true;
+            }
+            if key == b'c' as u32 {
+                self.text_area_copy(index, slot);
+                return true;
+            }
+            if key == b'x' as u32 {
+                self.text_area_cut(index, slot, bus, event_addr);
+                return true;
+            }
+            if key == b'v' as u32 {
+                self.text_area_paste(index, slot, bus, event_addr);
+                return true;
+            }
+            return false;
+        }
+        let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let pos = self.ensure_text_area(handle, id);
+        let shift = flags & key_flag::SHIFT != 0;
+        let area = &mut self.text_areas[pos];
+        if character != 0 {
+            if character < 0x20 || character == 0x7f {
+                return false;
+            }
+            let mut bytes = [0u8; 4];
+            let count = encode_utf8(character, &mut bytes);
+            if !text_area_replace_with(area, &bytes[..count], rows) {
+                return true;
+            }
+            let len = area.text.len() as u32;
+            self.dirty = true;
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            return true;
+        }
+        match code {
+            key_code::ENTER => {
+                if !text_area_replace_with(area, b"\n", rows) {
+                    return true;
+                }
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::BACKSPACE => {
+                if text_area_delete_selection(area, rows) {
+                    let len = area.text.len() as u32;
+                    self.dirty = true;
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+                    return true;
+                }
+                let caret = area.caret.min(area.text.len());
+                if caret == 0 {
+                    return true;
+                }
+                let start = prev_char_boundary(&area.text, caret);
+                area.text.drain(start..caret);
+                area.caret = start;
+                area.anchor = start;
+                adjust_text_area_scroll(area, rows);
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::DELETE => {
+                if text_area_delete_selection(area, rows) {
+                    let len = area.text.len() as u32;
+                    self.dirty = true;
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+                    return true;
+                }
+                let caret = area.caret.min(area.text.len());
+                if caret >= area.text.len() {
+                    return true;
+                }
+                let end = next_char_boundary(&area.text, caret);
+                area.text.drain(caret..end);
+                area.anchor = caret;
+                adjust_text_area_scroll(area, rows);
+                let len = area.text.len() as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+            }
+            key_code::LEFT => {
+                let (sel_start, sel_end) = text_selection(&area.text, area.anchor, area.caret);
+                if !shift && sel_end > sel_start {
+                    area.caret = sel_start;
+                    area.anchor = sel_start;
+                } else {
+                    if shift && area.anchor > area.text.len() {
+                        area.anchor = area.text.len();
+                    }
+                    let caret = area.caret.min(area.text.len());
+                    area.caret = prev_char_boundary(&area.text, caret);
+                    if !shift {
+                        area.anchor = area.caret;
+                    }
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::RIGHT => {
+                let (sel_start, sel_end) = text_selection(&area.text, area.anchor, area.caret);
+                if !shift && sel_end > sel_start {
+                    area.caret = sel_end;
+                    area.anchor = sel_end;
+                } else {
+                    if shift && area.anchor > area.text.len() {
+                        area.anchor = area.text.len();
+                    }
+                    let caret = area.caret.min(area.text.len());
+                    area.caret = next_char_boundary(&area.text, caret);
+                    if !shift {
+                        area.anchor = area.caret;
+                    }
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::HOME => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                let caret = area.caret.min(area.text.len());
+                area.caret = text_area_line_start(&area.text, caret);
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::END => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                let caret = area.caret.min(area.text.len());
+                area.caret = text_area_line_end(&area.text, caret);
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::UP => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                text_area_move_vertical(area, false);
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::DOWN => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                text_area_move_vertical(area, true);
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::PAGE_UP => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                for _ in 0..rows {
+                    text_area_move_vertical(area, false);
+                }
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            key_code::PAGE_DOWN => {
+                if shift && area.anchor > area.text.len() {
+                    area.anchor = area.text.len();
+                }
+                for _ in 0..rows {
+                    text_area_move_vertical(area, true);
+                }
+                if !shift {
+                    area.anchor = area.caret;
+                }
+                adjust_text_area_scroll(area, rows);
+                self.dirty = true;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn ensure_text_area(&mut self, handle: u32, id: u32) -> usize {
+        match self
             .text_areas
             .iter()
             .position(|area| area.window == handle && area.control == id)
@@ -2042,113 +2534,136 @@ impl UiService {
                     control: id,
                     text: Vec::new(),
                     caret: 0,
+                    anchor: 0,
                     top_line: 0,
                 });
                 self.text_areas.len() - 1
             }
+        }
+    }
+
+    /// Move the caret to the pointer while a mouse drag selects text.
+    fn update_text_drag(&mut self, mx: i32, my: i32) {
+        let handle = self.text_drag;
+        let control_id = self.text_drag_control;
+        let Some(index) = self.find_window(handle) else {
+            self.text_drag = 0;
+            return;
         };
+        let window = self.windows[index];
+        let Some(slot) = find_control(&window, control_id) else {
+            return;
+        };
+        let control = window.controls[slot];
+        let client_x = mx - (window.x + BORDER as i32);
+        let client_y = my - window.client_top();
+        if control.kind == control_kind::TEXT_FIELD {
+            let cols = (control.w.saturating_sub(8) / 8) as usize;
+            let caret = text_field_caret_at(&control, client_x, cols);
+            let field = &mut self.windows[index].controls[slot];
+            if field.caret != caret {
+                field.caret = caret;
+                self.dirty = true;
+            }
+        } else if control.kind == control_kind::TEXT_AREA {
+            let rows = text_area_rows(control.h);
+            let Some(pos) = self
+                .text_areas
+                .iter()
+                .position(|area| area.window == handle && area.control == control_id)
+            else {
+                return;
+            };
+            let caret = text_area_caret_at(&self.text_areas[pos], &control, client_x, client_y);
+            if self.text_areas[pos].caret != caret {
+                self.text_areas[pos].caret = caret;
+                adjust_text_area_scroll(&mut self.text_areas[pos], rows);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn text_area_copy(&mut self, index: usize, slot: usize) {
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let text = self
+            .text_areas
+            .iter()
+            .find(|area| area.window == handle && area.control == id)
+            .and_then(|area| {
+                let (start, end) = text_selection(&area.text, area.anchor, area.caret);
+                if end > start {
+                    Some(String::from_utf8_lossy(&area.text[start..end]).into_owned())
+                } else {
+                    None
+                }
+            });
+        if let Some(text) = text {
+            self.clipboard_set(&text);
+        }
+    }
+
+    fn text_area_cut(
+        &mut self,
+        index: usize,
+        slot: usize,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let text = self
+            .text_areas
+            .iter()
+            .find(|area| area.window == handle && area.control == id)
+            .and_then(|area| {
+                let (start, end) = text_selection(&area.text, area.anchor, area.caret);
+                if end > start {
+                    Some(String::from_utf8_lossy(&area.text[start..end]).into_owned())
+                } else {
+                    None
+                }
+            });
+        let Some(text) = text else { return };
+        if !self.clipboard_set(&text) {
+            return;
+        }
+        let pos = self.ensure_text_area(handle, id);
         let area = &mut self.text_areas[pos];
-        let character = event_character(event);
-        let code = event_code(event);
-        if character != 0 {
-            if character < 0x20 || character == 0x7f {
-                return false;
-            }
-            let mut bytes = [0u8; 4];
-            let count = encode_utf8(character, &mut bytes);
-            if !text_area_insert(area, &bytes[..count], rows) {
-                return true;
-            }
-            let len = area.text.len() as u32;
-            self.dirty = true;
-            push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
-            return true;
+        if !text_area_delete_selection(area, rows) {
+            return;
         }
-        match code {
-            key_code::ENTER => {
-                if !text_area_insert(area, b"\n", rows) {
-                    return true;
-                }
-                let len = area.text.len() as u32;
-                self.dirty = true;
-                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
-            }
-            key_code::BACKSPACE => {
-                let caret = area.caret.min(area.text.len());
-                if caret == 0 {
-                    return true;
-                }
-                let start = prev_char_boundary(&area.text, caret);
-                area.text.drain(start..caret);
-                area.caret = start;
-                adjust_text_area_scroll(area, rows);
-                let len = area.text.len() as u32;
-                self.dirty = true;
-                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
-            }
-            key_code::DELETE => {
-                let caret = area.caret.min(area.text.len());
-                if caret >= area.text.len() {
-                    return true;
-                }
-                let end = next_char_boundary(&area.text, caret);
-                area.text.drain(caret..end);
-                adjust_text_area_scroll(area, rows);
-                let len = area.text.len() as u32;
-                self.dirty = true;
-                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
-            }
-            key_code::LEFT => {
-                let caret = area.caret.min(area.text.len());
-                area.caret = prev_char_boundary(&area.text, caret);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::RIGHT => {
-                let caret = area.caret.min(area.text.len());
-                area.caret = next_char_boundary(&area.text, caret);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::HOME => {
-                let caret = area.caret.min(area.text.len());
-                area.caret = text_area_line_start(&area.text, caret);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::END => {
-                let caret = area.caret.min(area.text.len());
-                area.caret = text_area_line_end(&area.text, caret);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::UP => {
-                text_area_move_vertical(area, false);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::DOWN => {
-                text_area_move_vertical(area, true);
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::PAGE_UP => {
-                for _ in 0..rows {
-                    text_area_move_vertical(area, false);
-                }
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            key_code::PAGE_DOWN => {
-                for _ in 0..rows {
-                    text_area_move_vertical(area, true);
-                }
-                adjust_text_area_scroll(area, rows);
-                self.dirty = true;
-            }
-            _ => return false,
+        let len = area.text.len() as u32;
+        self.dirty = true;
+        push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+    }
+
+    fn text_area_paste(
+        &mut self,
+        index: usize,
+        slot: usize,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        let Some(raw) = self.clipboard_get().ok() else {
+            return;
+        };
+        let bytes = clean_multi_line_paste(&raw);
+        if bytes.is_empty() {
+            return;
         }
-        true
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let pos = self.ensure_text_area(handle, id);
+        let area = &mut self.text_areas[pos];
+        if !text_area_replace_with(area, &bytes, rows) {
+            return;
+        }
+        let len = area.text.len() as u32;
+        self.dirty = true;
+        push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
     }
 
     /// Apply one keyboard event to the focused list. Returns true when the
@@ -2576,8 +3091,13 @@ impl UiService {
                                 let handle = window.handle;
                                 window.focus_control = control.id;
                                 if control.kind == control_kind::TEXT_FIELD {
+                                    let cols = (control.w.saturating_sub(8) / 8) as usize;
+                                    let caret = text_field_caret_at(&control, client_x, cols);
                                     let field = &mut window.controls[slot];
-                                    field.caret = field.value_len;
+                                    field.caret = caret;
+                                    field.anchor = caret;
+                                    self.text_drag = handle;
+                                    self.text_drag_control = control.id;
                                 }
                                 self.dirty = true;
                                 push_event(
@@ -2639,12 +3159,19 @@ impl UiService {
                                 }
                                 if !on_scrollbar {
                                     let rows = text_area_rows(self.windows[index].controls[slot].h);
-                                    if let Some(area) = self.text_areas.iter_mut().find(|area| {
-                                        area.window == handle && area.control == control.id
-                                    }) {
-                                        area.caret = area.text.len();
-                                        adjust_text_area_scroll(area, rows);
-                                    }
+                                    let pos = self.ensure_text_area(handle, control.id);
+                                    let caret = text_area_caret_at(
+                                        &self.text_areas[pos],
+                                        &control,
+                                        client_x,
+                                        client_y,
+                                    );
+                                    let area = &mut self.text_areas[pos];
+                                    area.caret = caret;
+                                    area.anchor = caret;
+                                    adjust_text_area_scroll(area, rows);
+                                    self.text_drag = handle;
+                                    self.text_drag_control = control.id;
                                     self.dirty = true;
                                     push_event(
                                         bus,
@@ -2936,6 +3463,12 @@ impl UiService {
             }
         } else if !left && self.scroll_drag != 0 {
             self.scroll_drag = 0;
+        }
+
+        if left && self.text_drag != 0 {
+            self.update_text_drag(mx, my);
+        } else if !left {
+            self.text_drag = 0;
         }
 
         let new_press = buttons & !self.prev_buttons != 0;
@@ -3820,6 +4353,127 @@ fn text_area_insert(area: &mut TextAreaState, bytes: &[u8], rows: usize) -> bool
     true
 }
 
+/// Start and end byte index of the selection in `text`. Both ends are
+/// clamped to the text length. An empty range means there is no selection.
+fn text_selection(text: &[u8], anchor: usize, caret: usize) -> (usize, usize) {
+    let a = anchor.min(text.len());
+    let b = caret.min(text.len());
+    (a.min(b), a.max(b))
+}
+
+/// Replace the selected text area text with `bytes` and move the caret after
+/// them. Returns false when the text area has no room.
+fn text_area_replace_with(area: &mut TextAreaState, bytes: &[u8], rows: usize) -> bool {
+    let (start, end) = text_selection(&area.text, area.anchor, area.caret);
+    if area.text.len() - (end - start) + bytes.len() > TEXT_AREA_TEXT_MAX {
+        return false;
+    }
+    if end > start {
+        area.text.drain(start..end);
+        area.caret = start;
+    }
+    area.anchor = area.caret;
+    let inserted = text_area_insert(area, bytes, rows);
+    if inserted {
+        area.anchor = area.caret;
+    }
+    inserted
+}
+
+/// Delete the selected text area text. Returns false when nothing is selected.
+fn text_area_delete_selection(area: &mut TextAreaState, rows: usize) -> bool {
+    let (start, end) = text_selection(&area.text, area.anchor, area.caret);
+    if end <= start {
+        return false;
+    }
+    area.text.drain(start..end);
+    area.caret = start;
+    area.anchor = start;
+    adjust_text_area_scroll(area, rows);
+    true
+}
+
+/// Clipboard text for a single-line text field: line breaks and tabs become
+/// spaces, and other control characters are dropped.
+fn clean_single_line_paste(text: &str) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = Vec::new();
+    for ch in normalized.chars() {
+        match ch {
+            '\n' | '\t' => out.push(b' '),
+            c if c.is_control() => {}
+            c => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Clipboard text for a multi-line text area: line breaks become `\n`, tabs
+/// become four spaces, and other control characters are dropped.
+fn clean_multi_line_paste(text: &str) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = Vec::new();
+    for ch in normalized.chars() {
+        match ch {
+            '\n' => out.push(b'\n'),
+            '\t' => out.extend_from_slice(b"    "),
+            c if c.is_control() => {}
+            c => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Caret byte index for a click at `client_x` in a text field.
+fn text_field_caret_at(control: &Control, client_x: i32, cols: usize) -> usize {
+    let padding = 4i32;
+    let value = &control.value[..control.value_len];
+    let caret = control.caret.min(value.len());
+    let caret_chars = count_utf8_chars(&value[..caret]);
+    let scroll = if cols == 0 || caret_chars < cols {
+        0
+    } else {
+        caret_chars + 1 - cols
+    };
+    let clicked = ((client_x - (control.x + padding)) / 8).max(0) as usize;
+    let col = (scroll + clicked).min(count_utf8_chars(value));
+    skip_utf8_chars(value, col)
+}
+
+/// Caret byte index for a click at `client_x`, `client_y` in a text area.
+fn text_area_caret_at(area: &TextAreaState, control: &Control, client_x: i32, client_y: i32) -> usize {
+    let rel_y = client_y - (control.y + 1);
+    let row = if rel_y < 0 {
+        0
+    } else {
+        (rel_y / TEXT_AREA_ROW_H as i32) as usize
+    };
+    let target_line = area.top_line + row;
+    let text = &area.text;
+    let mut start = 0usize;
+    let mut current = 0usize;
+    while current < target_line {
+        match text[start..].iter().position(|&byte| byte == b'\n') {
+            Some(offset) => {
+                start += offset + 1;
+                current += 1;
+            }
+            None => break,
+        }
+    }
+    let end = text_area_line_end(text, start);
+    let line_len = count_utf8_chars(&text[start..end]);
+    let clicked = ((client_x - (control.x + 1 + TEXT_AREA_PAD as i32)) / 8).max(0) as usize;
+    let col = clicked.min(line_len);
+    start + skip_utf8_chars(&text[start..end], col)
+}
+
 /// Move the caret one line up or down and keep its column if the target
 /// line is long enough.
 fn text_area_move_vertical(area: &mut TextAreaState, down: bool) {
@@ -4238,6 +4892,27 @@ fn draw_control(
             };
             let start = skip_utf8_chars(display, scroll);
             let visible = truncate_utf8_chars(&display[start..], cols);
+            if focused {
+                let anchor = control.anchor.min(control.value_len);
+                let (sel_start, sel_end) = text_selection(value, anchor, caret);
+                if sel_end > sel_start {
+                    let start_col = count_utf8_chars(&value[..sel_start])
+                        .saturating_sub(scroll)
+                        .min(cols);
+                    let end_col = count_utf8_chars(&value[..sel_end])
+                        .saturating_sub(scroll)
+                        .min(cols);
+                    if end_col > start_col {
+                        list.fill(
+                            x + padding as i32 + (start_col as i32) * 8,
+                            text_y,
+                            ((end_col - start_col) as u32) * 8,
+                            16,
+                            draw::gray(11),
+                        );
+                    }
+                }
+            }
             if !visible.is_empty() {
                 list.text(x + padding as i32, text_y, color, visible);
             }
@@ -4288,13 +4963,32 @@ fn draw_control(
                     };
                     let line = &text[line_start..line_end];
                     let visible = truncate_utf8_chars(line, cols);
+                    let line_y = inner_y + (row as i32) * TEXT_AREA_ROW_H as i32;
+                    if focused {
+                        if let Some(area) = area {
+                            let (sel_start, sel_end) =
+                                text_selection(&area.text, area.anchor, area.caret);
+                            let seg_start = sel_start.max(line_start);
+                            let seg_end = sel_end.min(line_end);
+                            if seg_end > seg_start {
+                                let start_col =
+                                    count_utf8_chars(&text[line_start..seg_start]).min(cols);
+                                let end_col =
+                                    count_utf8_chars(&text[line_start..seg_end]).min(cols);
+                                if end_col > start_col {
+                                    list.fill(
+                                        inner_x + (start_col as i32) * 8,
+                                        line_y,
+                                        ((end_col - start_col) as u32) * 8,
+                                        16,
+                                        draw::gray(11),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if !visible.is_empty() {
-                        list.text(
-                            inner_x,
-                            inner_y + (row as i32) * TEXT_AREA_ROW_H as i32,
-                            draw::gray(0),
-                            visible,
-                        );
+                        list.text(inner_x, line_y, draw::gray(0), visible);
                     }
                     if line_end >= text.len() {
                         break;
@@ -7572,8 +8266,8 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 5);
         assert_eq!(ui.scroll_drag, 0);
-        // A click on the text (not the bar) focuses the area and presses it,
-        // and the caret moves to the end; the view scrolls to the caret.
+        // A click on the text (not the bar) focuses the area and presses it;
+        // the caret moves to the clicked column and the view follows it.
         machine
             .bus
             .push_mouse_sample(70, area_y + 20, mouse_button::LEFT);
@@ -7581,7 +8275,7 @@ mod tests {
         machine.bus.set_mouse(70, area_y + 20, 0);
         let _ = ui.service(&mut machine.bus, 0);
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
-        assert_eq!((area.caret, area.top_line), (23, 5));
+        assert_eq!((area.caret, area.top_line), (20, 5));
         assert_eq!(
             last_event_of(&machine, event_addr, WINDOW_EVENT_PRESS),
             [handle, WINDOW_EVENT_PRESS, 6, 1, 0]
@@ -7599,7 +8293,7 @@ mod tests {
         );
         let _ = ui.service(&mut machine.bus, 0);
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
-        assert_eq!((area.caret, area.top_line), (20, 5));
+        assert_eq!((area.caret, area.top_line), (17, 5));
     }
 
     #[test]
@@ -8035,6 +8729,292 @@ mod tests {
             2,
         );
         assert_eq!(length, ERR_TOO_SMALL);
+    }
+
+    struct FakeClipboard(std::rc::Rc<std::cell::RefCell<String>>);
+
+    impl HostClipboard for FakeClipboard {
+        fn get_text(&mut self) -> Result<String, ()> {
+            Ok(self.0.borrow().clone())
+        }
+
+        fn set_text(&mut self, text: &str) -> Result<(), ()> {
+            *self.0.borrow_mut() = text.to_string();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn clipboard_requests_read_and_write_the_host_clipboard() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set = [0u32; REQUEST_WORDS];
+        set[0] = request::CLIP_SET;
+        set[3] = 5;
+        set[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 0, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        assert_eq!(*clip.borrow(), "hello");
+
+        let mut get = [0u32; REQUEST_WORDS];
+        get[0] = request::CLIP_GET;
+        get[3] = 8;
+        get[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &get);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 5);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 5)[..], b"hello");
+
+        // A short buffer is refused and the stage keeps its old bytes.
+        write_stage_text(&mut machine, stage_addr, b"xxxx");
+        get[3] = 3;
+        write_request(&mut machine, request_addr, 2, &get);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_TOO_SMALL);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 4)[..], b"xxxx");
+
+        // Text with a NUL byte is not sent to the host clipboard.
+        write_stage_text(&mut machine, stage_addr, b"a\0b");
+        set[3] = 3;
+        write_request(&mut machine, request_addr, 3, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 0);
+        assert_eq!(*clip.borrow(), "hello");
+
+        // An empty clipboard gives zero bytes.
+        *clip.borrow_mut() = String::new();
+        get[3] = 8;
+        write_request(&mut machine, request_addr, 4, &get);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 0);
+    }
+
+    #[test]
+    fn text_field_selection_cut_copy_and_paste_use_clipboard() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event, key_flag};
+        use sver_vm::syscall::WINDOW_EVENT_CHANGE;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        write_stage_text(&mut machine, stage_addr, b"Name");
+        let mut set_field = [0u32; REQUEST_WORDS];
+        set_field[0] = request::CONTROL_SET;
+        set_field[1] = 1;
+        set_field[2] = handle;
+        set_field[3] = (4 << 16) | control_kind::TEXT_FIELD;
+        set_field[4] = 3;
+        set_field[5] = (8 << 16) | 8;
+        set_field[6] = (18 << 16) | 120;
+        set_field[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_field);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 3;
+        set_text[4] = 5;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Focus the field with a click.
+        let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
+        let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
+        machine.bus.push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(click_x, click_y, 0);
+        machine.bus.set_mouse(click_x, click_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Ctrl+A selects all, Ctrl+C copies the selection to the host.
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
+        {
+            let field = &ui.windows[0].controls[0];
+            assert_eq!((field.anchor, field.caret), (0, 5));
+        }
+        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        assert_eq!(*clip.borrow(), "hello");
+
+        // Right collapses the selection to its end; Ctrl+V pastes there.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::RIGHT, 0));
+        {
+            let field = &ui.windows[0].controls[0];
+            assert_eq!((field.anchor, field.caret), (5, 5));
+        }
+        *clip.borrow_mut() = " world".to_string();
+        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        {
+            let field = &ui.windows[0].controls[0];
+            assert_eq!(&field.value[..field.value_len], b"hello world");
+        }
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_CHANGE);
+        assert_eq!(event[3], 11);
+
+        // Ctrl+X copies the selection and removes it.
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
+        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, key_flag::CTRL));
+        assert_eq!(*clip.borrow(), "hello world");
+        assert_eq!(ui.windows[0].controls[0].value_len, 0);
+
+        // Multi-line clipboard text goes in as spaces.
+        *clip.borrow_mut() = "one\r\ntwo".to_string();
+        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        {
+            let field = &ui.windows[0].controls[0];
+            assert_eq!(&field.value[..field.value_len], b"one two");
+        }
+
+        // A mouse drag from column 1 to column 4 selects "ne ".
+        let wx = ui.windows[0].x + BORDER as i32;
+        let wy = ui.windows[0].client_top();
+        let press_x = (wx + 8 + 4 + 8 + 4) as u32;
+        let drag_x = (wx + 8 + 4 + 32 + 4) as u32;
+        let y = (wy + 8 + 9) as u32;
+        machine.bus.push_mouse_sample(press_x, y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(drag_x, y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(drag_x, y, 0);
+        machine.bus.set_mouse(drag_x, y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        {
+            let field = &ui.windows[0].controls[0];
+            assert_eq!((field.anchor, field.caret), (1, 4));
+        }
+        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        assert_eq!(*clip.borrow(), "ne ");
+    }
+
+    #[test]
+    fn text_area_selection_cut_copy_and_paste_use_clipboard() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event, key_flag};
+        use sver_vm::syscall::WINDOW_EVENT_CHANGE;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (120u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        write_stage_text(&mut machine, stage_addr, b"Write");
+        let mut set_area = [0u32; REQUEST_WORDS];
+        set_area[0] = request::CONTROL_SET;
+        set_area[1] = 1;
+        set_area[2] = handle;
+        set_area[3] = (5 << 16) | control_kind::TEXT_AREA;
+        set_area[4] = 6;
+        set_area[5] = (8 << 16) | 8;
+        set_area[6] = (50 << 16) | 120;
+        set_area[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_area);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        let text = b"one\ntwo\nthree";
+        write_stage_text(&mut machine, stage_addr, text);
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 6;
+        set_text[4] = text.len() as u32;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Focus the text area with a click.
+        let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
+        let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
+        machine.bus.push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(click_x, click_y, 0);
+        machine.bus.set_mouse(click_x, click_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
+        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        assert_eq!(*clip.borrow(), "one\ntwo\nthree");
+
+        // Pasting replaces the selection; CRLF becomes LF.
+        *clip.borrow_mut() = "X\r\nY".to_string();
+        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        {
+            let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+            assert_eq!(&area.text[..], b"X\nY");
+            assert_eq!((area.anchor, area.caret), (3, 3));
+        }
+        let event = last_event(&machine, event_addr);
+        assert_eq!(event[1], WINDOW_EVENT_CHANGE);
+        assert_eq!(event[3], 3);
+
+        // Shift+Home selects "Y"; Ctrl+X copies it and deletes it.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::HOME, key_flag::SHIFT));
+        {
+            let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+            assert_eq!((area.anchor, area.caret), (3, 2));
+        }
+        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, key_flag::CTRL));
+        assert_eq!(*clip.borrow(), "Y");
+        {
+            let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+            assert_eq!(&area.text[..], b"X\n");
+            assert_eq!((area.anchor, area.caret), (2, 2));
+        }
+        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        {
+            let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+            assert_eq!(&area.text[..], b"X\nY");
+        }
     }
 
     fn info_query(

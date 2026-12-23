@@ -543,7 +543,9 @@ case`/`Upper case` radio pairs are two separate groups: click one to select
 it; a radio in one group does not clear a radio in the other group. A focused
 check box or radio uses Enter or Space. There is no Tab focus between window
 controls yet. Click the text field and type; use Backspace, Delete, arrows, Home
-and End to edit it. Click a list row, or focus the list and use Up/Down,
+and End to edit it. Shift with arrows, Home or End selects text, and a mouse
+drag selects text too; Ctrl+A selects all and Ctrl+C, Ctrl+X and Ctrl+V copy,
+cut and paste with the host clipboard. Click a list row, or focus the list and use Up/Down,
 Home/End or PageUp/PageDown; Enter activates the selected row. The scroll area
 shows twenty rows of app-drawn content. Each scrollbar has an up button and a
 down button at its ends; drag the thumb or click the track to scroll a page,
@@ -585,7 +587,9 @@ it, click an item to run it, or press Escape to close it. Editor uses system
 controls: a path label, a multi-line text area, a status label and a `Save`
 button. Click the text area and type ASCII text, use Enter for a new line,
 Backspace/Delete, arrow keys, Home/End, PageUp/PageDown, and Ctrl+S, `Save`
-or `File` > `Save` to save. `File` > `Close` closes the editor. The text area
+or `File` > `Save` to save. Shift with those keys or a mouse drag selects
+text; Ctrl+A selects all, and Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste
+with the host clipboard. `File` > `Close` closes the editor. The text area
 shows a scrollbar when the text is longer than the view: use its arrow
 buttons, drag the thumb or click the track to scroll. It opens its launch
 argument or `notes.txt`. Files uses system controls: a path label, a

@@ -268,6 +268,17 @@ pub mod request {
     /// text `info::NO_INFO` for an unknown name. Names are at most
     /// `info::NAME_MAX` bytes and text at most `info::TEXT_MAX`.
     pub const INFO_TEXT: u32 = 18;
+    /// Write text to the host clipboard. `arg0` is the byte length, and data
+    /// word `REQUEST_HEADER_WORDS` is the guest physical address of the text
+    /// in kernel RAM. The host replies 1 when it stored the text and 0 when
+    /// it failed.
+    pub const CLIP_SET: u32 = 19;
+    /// Read text from the host clipboard into the guest staging buffer.
+    /// `arg0` is the buffer capacity, and data word `REQUEST_HEADER_WORDS` is
+    /// the guest physical address of the buffer in kernel RAM. The host
+    /// writes the text there and replies with its byte count, `ERR_TOO_SMALL`
+    /// when the text does not fit, or `ERR_IO` on failure.
+    pub const CLIP_GET: u32 = 20;
 }
 
 /// Byte offset of the slots after the ring header.
@@ -301,6 +312,8 @@ mod tests {
     #[test]
     fn info_text_request_opcode_is_stable() {
         assert_eq!(request::INFO_TEXT, 18);
+        assert_eq!(request::CLIP_SET, 19);
+        assert_eq!(request::CLIP_GET, 20);
     }
 
     #[test]

@@ -150,6 +150,19 @@ pub const CLOCK_MILLIS: u32 = 40;
 /// writes nothing; bad user memory returns `ERR_BAD_BUFFER`. Names are at
 /// most `info::NAME_MAX` bytes and text at most `info::TEXT_MAX` bytes.
 pub const INFO_TEXT: u32 = 41;
+/// Write text to the host clipboard. `a0` is the text address and `a1` the
+/// byte length. The text must be UTF-8 with no NUL byte and at most
+/// `clip::TEXT_MAX` bytes. Returns 0, `ERR_BAD_COMMAND` for bad text,
+/// `ERR_BAD_BUFFER` for bad user memory, or `ERR_IO` when the host clipboard
+/// cannot be written.
+pub const CLIP_SET: u32 = 42;
+/// Read text from the host clipboard into the user buffer at `a0`, length
+/// `a1`. Returns the byte count written. A buffer too small returns
+/// `ERR_TOO_SMALL` and writes nothing; bad user memory returns
+/// `ERR_BAD_BUFFER`. An empty clipboard returns 0. Text is UTF-8 with no NUL
+/// byte and at most `clip::TEXT_MAX` bytes; a larger host clipboard text
+/// returns `ERR_TOO_SMALL`, and a host clipboard failure returns `ERR_IO`.
+pub const CLIP_GET: u32 = 43;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -619,6 +632,20 @@ pub fn info_text(name: &[u8], out: &mut [u8]) -> u32 {
         out.as_mut_ptr() as u32,
         out.len() as u32,
     )
+}
+
+/// Write text to the host clipboard. The text must be UTF-8 with no NUL byte
+/// and at most `clip::TEXT_MAX` bytes. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn clip_set(text: &[u8]) -> u32 {
+    call(CLIP_SET, text.as_ptr() as u32, text.len() as u32, 0, 0)
+}
+
+/// Read text from the host clipboard into `out`. Returns the byte count,
+/// `ERR_TOO_SMALL` when the text does not fit, or another error.
+#[cfg(target_arch = "riscv32")]
+pub fn clip_get(out: &mut [u8]) -> u32 {
+    call(CLIP_GET, out.as_mut_ptr() as u32, out.len() as u32, 0, 0)
 }
 
 /// Read the monotonic host millisecond count.

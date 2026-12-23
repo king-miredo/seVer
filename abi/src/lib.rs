@@ -135,6 +135,7 @@ pub fn halt(code: u8) -> ! {
 }
 
 pub mod app;
+pub mod clip;
 pub mod draw;
 pub mod file;
 pub mod info;

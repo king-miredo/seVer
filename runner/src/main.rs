@@ -736,6 +736,22 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
     Ok(machine)
 }
 
+/// Host clipboard backed by SDL video.
+struct SdlClipboard {
+    clipboard: sdl3::clipboard::ClipboardUtil,
+    _sdl: sdl3::Sdl,
+}
+
+impl ui::HostClipboard for SdlClipboard {
+    fn get_text(&mut self) -> Result<String, ()> {
+        self.clipboard.clipboard_text().map_err(|_| ())
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), ()> {
+        self.clipboard.set_clipboard_text(text).map_err(|_| ())
+    }
+}
+
 fn run(config: Config) -> Result<u8, String> {
     let mut machine = prepare_machine(&config)?;
     machine
@@ -743,6 +759,16 @@ fn run(config: Config) -> Result<u8, String> {
         .set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     ui.set_start_apps(config.run_apps.clone());
+    // Clipboard calls need the host video subsystem. When no display is
+    // available, the clipboard stays off and the calls return ERR_IO.
+    if let Ok(sdl) = sdl3::init() {
+        if let Ok(video) = sdl.video() {
+            ui.set_clipboard(Box::new(SdlClipboard {
+                clipboard: video.clipboard(),
+                _sdl: sdl,
+            }));
+        }
+    }
 
     let mut window: Option<HostWindow> = None;
     let mut pixels: Vec<u32> = Vec::new();
