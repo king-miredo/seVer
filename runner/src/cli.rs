@@ -4,14 +4,16 @@ use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, M
 
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
+pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub path: String,
     pub ram_size: usize,
     pub max_steps: u64,
+    pub clockspeed: Option<u64>,
     pub width: usize,
     pub height: usize,
     pub scale: u32,
@@ -32,6 +34,8 @@ pub enum CliError {
     BadRam(String),
     RamOutOfRange(String),
     BadSteps(String),
+    BadClockspeed(String),
+    ClockspeedOutOfRange(String),
     BadSize(String),
     SizeOutOfRange(String),
     BadScale(String),
@@ -52,6 +56,10 @@ impl fmt::Display for CliError {
                 write!(f, "RAM size out of range (max 2G): {value}")
             }
             CliError::BadSteps(value) => write!(f, "bad step count: {value}"),
+            CliError::BadClockspeed(value) => write!(f, "bad clockspeed: {value}"),
+            CliError::ClockspeedOutOfRange(value) => {
+                write!(f, "clockspeed out of range (1..={MAX_CLOCKSPEED}): {value}")
+            }
             CliError::BadSize(value) => {
                 write!(f, "bad size: {value} (want WxH, for example 640x360)")
             }
@@ -78,6 +86,7 @@ where
 {
     let mut ram_size = DEFAULT_RAM_SIZE;
     let mut max_steps = u64::MAX;
+    let mut clockspeed: Option<u64> = None;
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
@@ -99,6 +108,10 @@ where
                 max_steps = value
                     .parse()
                     .map_err(|_| CliError::BadSteps(value.clone()))?;
+            }
+            "--clockspeed" => {
+                let value = args.next().ok_or(CliError::MissingValue("--clockspeed"))?;
+                clockspeed = Some(parse_clockspeed(&value)?);
             }
             "--size" => {
                 let value = args.next().ok_or(CliError::MissingValue("--size"))?;
@@ -149,6 +162,7 @@ where
         path,
         ram_size,
         max_steps,
+        clockspeed,
         width,
         height,
         scale,
@@ -176,6 +190,30 @@ fn parse_byte_size(text: &str) -> Result<usize, CliError> {
         return Err(CliError::RamOutOfRange(text.to_string()));
     }
     Ok(size)
+}
+
+/// Parse a clock rate in instructions per second with an optional decimal K,
+/// M or G suffix (for example `500k` or `1M`). Zero is rejected.
+fn parse_clockspeed(text: &str) -> Result<u64, CliError> {
+    let (digits, mult) = match text.as_bytes().last() {
+        Some(b'k') | Some(b'K') => (&text[..text.len() - 1], 1_000),
+        Some(b'm') | Some(b'M') => (&text[..text.len() - 1], 1_000_000),
+        Some(b'g') | Some(b'G') => (&text[..text.len() - 1], 1_000_000_000),
+        _ => (text, 1),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| CliError::BadClockspeed(text.to_string()))?;
+    if n == 0 {
+        return Err(CliError::ClockspeedOutOfRange(text.to_string()));
+    }
+    let rate = n
+        .checked_mul(mult)
+        .ok_or_else(|| CliError::ClockspeedOutOfRange(text.to_string()))?;
+    if rate > MAX_CLOCKSPEED {
+        return Err(CliError::ClockspeedOutOfRange(text.to_string()));
+    }
+    Ok(rate)
 }
 
 /// Parse a framebuffer size such as `640x360`.
@@ -216,6 +254,7 @@ mod tests {
         assert_eq!(config.path, "prog.bin");
         assert_eq!(config.ram_size, DEFAULT_RAM_SIZE);
         assert_eq!(config.max_steps, u64::MAX);
+        assert_eq!(config.clockspeed, None);
         assert_eq!(
             (config.width, config.height),
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
@@ -292,6 +331,38 @@ mod tests {
     }
 
     #[test]
+    fn clockspeed_takes_decimal_suffixes_and_is_checked() {
+        assert_eq!(parse_clockspeed("1").unwrap(), 1);
+        assert_eq!(parse_clockspeed("500k").unwrap(), 500_000);
+        assert_eq!(parse_clockspeed("2K").unwrap(), 2_000);
+        assert_eq!(parse_clockspeed("1m").unwrap(), 1_000_000);
+        assert_eq!(parse_clockspeed("10M").unwrap(), 10_000_000);
+        assert_eq!(parse_clockspeed("1G").unwrap(), MAX_CLOCKSPEED);
+        assert_eq!(
+            parse_clockspeed("0"),
+            Err(CliError::ClockspeedOutOfRange("0".to_string()))
+        );
+        assert_eq!(
+            parse_clockspeed("2G"),
+            Err(CliError::ClockspeedOutOfRange("2G".to_string()))
+        );
+        assert_eq!(
+            parse_clockspeed("fast"),
+            Err(CliError::BadClockspeed("fast".to_string()))
+        );
+        let config = run_config(&["--clockspeed", "1M", "prog.bin"]);
+        assert_eq!(config.clockspeed, Some(1_000_000));
+        assert_eq!(
+            parse(args(&["--clockspeed"])),
+            Err(CliError::MissingValue("--clockspeed"))
+        );
+        assert_eq!(
+            parse(args(&["--clockspeed", "fast", "a.bin"])),
+            Err(CliError::BadClockspeed("fast".to_string()))
+        );
+    }
+
+    #[test]
     fn help_stops_parsing() {
         assert_eq!(parse(args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(args(&["-h", "x.bin"])), Ok(Command::Help));
@@ -318,6 +389,7 @@ mod tests {
                 path: "a.bin".to_string(),
                 ram_size: 1024 * 1024 * 1024,
                 max_steps: u64::MAX,
+                clockspeed: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
@@ -332,6 +404,7 @@ mod tests {
                 path: "a.bin".to_string(),
                 ram_size: DEFAULT_RAM_SIZE,
                 max_steps: u64::MAX,
+                clockspeed: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,

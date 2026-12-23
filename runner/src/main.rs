@@ -39,6 +39,25 @@ const RUN_CHUNK: u64 = 200_000;
 /// Minimum time between presented frames (about 60 frames per second).
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// Largest VM chunk in fixed clockspeed mode, so the host checks input and
+/// redraws about 60 times per second.
+fn clock_chunk(clockspeed: u64) -> u64 {
+    (clockspeed / 60).max(1)
+}
+
+/// Time the guest still waits before its next chunk when it is ahead of the
+/// set clock rate. `steps_done` counts steps since `start` (reset on idle).
+fn clock_wait(clockspeed: u64, steps_done: u64, elapsed: Duration) -> Option<Duration> {
+    let target_nanos = u128::from(steps_done) * 1_000_000_000 / u128::from(clockspeed);
+    let elapsed_nanos = u128::from(elapsed.as_nanos());
+    if target_nanos > elapsed_nanos {
+        let wait = (target_nanos - elapsed_nanos).min(u128::from(u64::MAX)) as u64;
+        Some(Duration::from_nanos(wait))
+    } else {
+        None
+    }
+}
+
 /// Time until the next local minute starts, plus a small margin.
 fn time_until_next_minute() -> Duration {
     let (seconds, _) = clock::now();
@@ -467,12 +486,23 @@ fn run(config: Config) -> Result<u8, String> {
     let mut window: Option<HostWindow> = None;
     let mut pixels: Vec<u32> = Vec::new();
     let mut total_steps: u64 = 0;
+    let max_chunk = match config.clockspeed {
+        Some(rate) => RUN_CHUNK.min(clock_chunk(rate)),
+        None => RUN_CHUNK,
+    };
+    let mut pace_start = Instant::now();
+    let mut pace_steps: u64 = 0;
 
     loop {
         if total_steps >= config.max_steps {
             return Err(format!("step limit reached after {total_steps} steps"));
         }
-        let budget = (config.max_steps - total_steps).min(RUN_CHUNK);
+        if let Some(rate) = config.clockspeed {
+            if let Some(wait) = clock_wait(rate, pace_steps, pace_start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        let budget = (config.max_steps - total_steps).min(max_chunk);
         let (seconds, offset_minutes) = clock::now();
         let minute = ui::local_minute(seconds, offset_minutes);
         machine.bus.set_wall_time(seconds, offset_minutes);
@@ -484,6 +514,7 @@ fn run(config: Config) -> Result<u8, String> {
             RunResult::Halted { code, .. } => return Ok(code),
             RunResult::Presented { steps } => {
                 total_steps += steps;
+                pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
                 show_frame(&mut window, &mut pixels, machine.bus.display(), config.scale)?;
                 let win = window.as_mut().expect("show_frame opens the window");
@@ -498,6 +529,7 @@ fn run(config: Config) -> Result<u8, String> {
             }
             RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 total_steps += steps;
+                pace_steps += steps;
                 let changed = ui.service(&mut machine.bus, minute);
                 if changed {
                     show_frame(
@@ -520,6 +552,9 @@ fn run(config: Config) -> Result<u8, String> {
             }
             RunResult::Idle { steps } => {
                 total_steps += steps;
+                // Guest time stops in `wfi`, so pacing restarts on wake.
+                pace_start = Instant::now();
+                pace_steps = 0;
                 // The guest stopped in `wfi`. Service the host UI and wait for
                 // host work. Run the guest again when it has events to handle.
                 loop {
@@ -589,6 +624,21 @@ fn show_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_pacing_caps_chunks_and_waits_for_the_set_rate() {
+        assert_eq!(clock_chunk(1_000_000), 16_666);
+        assert_eq!(clock_chunk(30), 1);
+        // 1 MHz: 1000 steps take 1 ms.
+        assert_eq!(
+            clock_wait(1_000_000, 1000, Duration::from_micros(250)),
+            Some(Duration::from_micros(750))
+        );
+        // On schedule or behind, the guest does not wait.
+        assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(1)), None);
+        assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(5)), None);
+        assert_eq!(clock_wait(1_000_000, 0, Duration::from_millis(1)), None);
+    }
 
     #[test]
     fn logical_size_accounts_for_pixel_scale() {

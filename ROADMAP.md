@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-22)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, and starts named apps after boot with repeatable `--run <app>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
@@ -18,7 +18,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 1. Runner window, VM core, RAM, timer - done
 
-- [x] Workspace, `sver-runner` binary `sver`, console output, SDL3 window, CLI options (`--ram`, `--max-steps`, `--size`).
+- [x] Workspace, `sver-runner` binary `sver`, console output, SDL3 window, CLI options (`--ram`, `--max-steps`, `--size`, `--scale`, `--clockspeed`).
 - [x] VM: RV32IM CPU, strict bus, RAM, console, halt device, framebuffer display, timer.
 - [x] S/U modes, Sv32 paging, CSRs, traps, interrupts (supervisor software and timer).
 - [x] `sver-abi` and `sver-rt`; `programs/hello` prints a line.
@@ -95,7 +95,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 10. Later
 
-- [ ] Fixed clockspeed mode: run the VM at a set clock rate so guest time and host time stay in step and speed compares across hosts.
+- [x] Fixed clockspeed mode: run the VM at a set clock rate so guest time and host time stay in step and speed compares across hosts.
 - [ ] Networking through the host: socket API, RSS/Atom feed reader as first app.
 - [ ] PCM/sampler audio.
 - [ ] Drag and drop from the host, "open with seVer".
@@ -104,4 +104,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Next: the Tab focus order policy, Settings resolution and scale fields when those features exist, the Pi Zero performance measurement tooling, and fixed clockspeed mode.
+Next: the Tab focus order policy, Settings resolution and scale fields when those features exist, and the Pi Zero performance measurement tooling.

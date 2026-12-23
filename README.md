@@ -181,7 +181,7 @@ of host pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
@@ -189,6 +189,13 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 
 - `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
 - `--max-steps` stops the VM after the given number of instructions.
+- `--clockspeed` runs the VM at a set clock rate in instructions per second,
+  for example `--clockspeed 1M`. A `k`, `M` or `G` suffix is decimal (1,000,
+  1,000,000, 1,000,000,000). The range is 1 to 1,000,000,000. One instruction
+  counts as one cycle, as `mtime` does. Without this option the VM runs as fast
+  as the host allows. The guest runs slower when the host cannot keep up.
+  Guest time stops while the guest waits in `wfi`. The debugger does not use
+  this option.
 - `--size` sets the framebuffer and window size in pixels (default `640x360`,
   each side from 1 to 8192).
 - `--scale` sets an integer pixel scale from 1 to 8 (default 1). `--scale 2`
@@ -244,7 +251,7 @@ sver app install --image /tmp/disk.img [app-dir]
 ## Debugger
 
 `sver debug` starts the machine paused and reads text commands from stdin.
-It uses the same options as a normal run.
+It uses the same options as a normal run except `--clockspeed`.
 
 ```sh
 sver debug --folder /tmp/volume kernel/target/riscv32i-unknown-none-elf/release/kernel

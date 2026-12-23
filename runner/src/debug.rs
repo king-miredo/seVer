@@ -826,6 +826,9 @@ fn format_snapshot(windows: &[SnapshotWindow]) -> String {
 
 /// Run an interactive debug session for `config`. Returns the process exit code.
 pub fn run(config: Config) -> Result<u8, String> {
+    if config.clockspeed.is_some() {
+        return Err("--clockspeed is for normal runs only".to_string());
+    }
     let machine = crate::prepare_machine(&config)?;
     let mut monitor = Monitor::new(machine, &config);
     monitor.print_position();
