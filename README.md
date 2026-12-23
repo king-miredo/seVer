@@ -189,9 +189,10 @@ list record helpers. `sver_abi::syscall` has the user wrappers.
 
 The runner prints console bytes to stdout. It opens a window on the first
 present, so programs that never draw never open a window. Closing the window
-stops the runner with exit code 0. The window is limited to 60 frames per second
-for now (about 16.7 ms between presents). A later change will use `--max-fps`
-if set, else the display refresh rate from SDL, else 60.
+stops the runner with exit code 0. The screen updates at most once per frame interval. The interval comes from
+`--max-fps` if set, else the display refresh rate from SDL, else 60 frames
+per second. A frame combines all window changes that arrived since the last
+shown frame, and a guest `present` call returns at once.
 The runner uses SDL3 and needs the SDL3 development files to build (on Fedora,
 install `SDL3-devel`). The guest screen size and host pixel scale come from the
 volume `settings` file (default 640x360 at scale 1). The runner fits them to
@@ -204,7 +205,7 @@ pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
@@ -219,6 +220,10 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   as the host allows. The guest runs slower when the host cannot keep up.
   Guest time stops while the guest waits in `wfi`. The debugger does not use
   this option.
+- `--max-fps` sets the host screen update limit in frames per second (1 to
+  1000). Without it the runner uses the display refresh rate from SDL, or 60
+  when SDL does not report one. The limit applies to screen updates, not to
+  each window: several windows can update in the same shown frame.
 - `--size` sets the framebuffer size for one run and overrides the width and
   height in the volume `settings` file (default `640x360`, each side from 1 to
   8192). The runner fits it to the host screen.
@@ -484,7 +489,9 @@ mkdir -p /tmp/sver-balls
 The balls bounce inside a 400x240 window. Colors show in color mode; in gray
 mode the balls use gray levels. Click the `x` close box to exit. Each frame
 waits with `window_wait_event` timeout for the next 16 ms frame or an earlier
-event, so the balls keep the same speed on any host.
+event, so the balls keep the same speed on any host. Repeat `--run balls` or
+pick the app again in the `Apps` menu to run several copies; their frames
+share the same screen update slots.
 
 To try the controls demo instead, build and install `apps/controls` into a
 volume:

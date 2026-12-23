@@ -36,8 +36,84 @@ impl Console for StdoutConsole {
 /// Number of VM steps between window event checks when no new frame arrives.
 const RUN_CHUNK: u64 = 200_000;
 
-/// Minimum time between presented frames (about 60 frames per second).
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// Frame rate used when neither `--max-fps` nor SDL gives one.
+const DEFAULT_FPS: u32 = 60;
+
+/// Frame interval for a rate limit: `--max-fps` if set, else the display
+/// refresh rate when SDL reports a valid one, else 60 frames per second.
+fn frame_interval(max_fps: Option<u32>, refresh_rate: Option<f32>) -> Duration {
+    let fps = match max_fps {
+        Some(fps) => fps,
+        None => refresh_rate
+            .filter(|rate| rate.is_finite() && *rate >= 1.0)
+            .map(|rate| rate.round().clamp(1.0, cli::MAX_FPS as f32) as u32)
+            .unwrap_or(DEFAULT_FPS),
+    };
+    Duration::from_nanos(1_000_000_000 / u64::from(fps))
+}
+
+/// Pick the frame interval for this run from `--max-fps` or the primary
+/// display refresh rate.
+fn host_frame_interval(max_fps: Option<u32>) -> Duration {
+    let refresh_rate = sdl3::init()
+        .ok()
+        .and_then(|sdl| sdl.video().ok())
+        .and_then(|video| video.get_primary_display().ok())
+        .and_then(|display| display.get_mode().ok())
+        .map(|mode| mode.refresh_rate);
+    frame_interval(max_fps, refresh_rate)
+}
+
+/// Screen update pacing. The runner shows at most one frame per interval and
+/// combines all pending window changes into that frame.
+struct FramePace {
+    interval: Duration,
+    next: Option<Instant>,
+    due: bool,
+}
+
+impl FramePace {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next: None,
+            due: false,
+        }
+    }
+
+    /// Mark that the screen changed and a frame should be shown.
+    fn request(&mut self) {
+        self.due = true;
+    }
+
+    /// Time until a due frame should be shown, or `None` when no frame is due.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        if !self.due {
+            return None;
+        }
+        Some(
+            self.next
+                .map_or(Duration::ZERO, |next| next.saturating_duration_since(now)),
+        )
+    }
+
+    /// True when the due frame should be shown now. Schedules the next slot
+    /// without a catch-up burst when the runner fell behind.
+    fn due_now(&mut self, now: Instant) -> bool {
+        if !self.due {
+            return false;
+        }
+        if let Some(next) = self.next {
+            if now < next {
+                return false;
+            }
+        }
+        self.due = false;
+        let slot = self.next.map_or(now, |next| next + self.interval);
+        self.next = Some(if slot <= now { now + self.interval } else { slot });
+        true
+    }
+}
 
 /// Largest VM chunk in fixed clockspeed mode, so the host checks input and
 /// redraws about 60 times per second.
@@ -66,14 +142,18 @@ fn time_until_next_minute() -> Duration {
 }
 
 /// How long the runner sleeps in its idle loop: the shorter of the next local
-/// minute and the guest's earliest wake deadline. `wake` is the monotonic
-/// millisecond deadline from the kernel, or 0 when no process waits with a
-/// timeout.
-fn idle_wait(now: u64, wake: u64, minute: Duration) -> Duration {
-    if wake == 0 {
-        return minute;
+/// minute, the guest's earliest wake deadline and a due frame slot. `wake` is
+/// the monotonic millisecond deadline from the kernel, or 0 when no process
+/// waits with a timeout.
+fn idle_wait(now: u64, wake: u64, minute: Duration, frame: Option<Duration>) -> Duration {
+    let mut wait = minute;
+    if wake != 0 {
+        wait = wait.min(Duration::from_millis(wake.saturating_sub(now)));
     }
-    Duration::from_millis(wake.saturating_sub(now)).min(minute)
+    if let Some(frame) = frame {
+        wait = wait.min(frame);
+    }
+    wait
 }
 
 /// The host window. The guest framebuffer is shown with an integer host pixel
@@ -88,7 +168,6 @@ struct HostWindow {
     closed: bool,
     framebuffer_width: u32,
     framebuffer_height: u32,
-    last_frame: Option<Instant>,
     /// The window still needs a frame after its display scale changed.
     needs_present: bool,
     /// An SDL event taken by `wait_event`, for the next `poll`.
@@ -166,7 +245,6 @@ impl HostWindow {
             closed: false,
             framebuffer_width,
             framebuffer_height,
-            last_frame: None,
             needs_present: false,
             pending_event: None,
             _sdl: sdl,
@@ -312,13 +390,6 @@ impl HostWindow {
     /// Turn the framebuffer into 0RGB pixels, enlarge it by `pixel_scale` and
     /// draw it in the window.
     fn present(&mut self, pixels: &mut Vec<u32>, display: &Display) -> Result<(), String> {
-        if let Some(last) = self.last_frame {
-            let elapsed = last.elapsed();
-            if elapsed < FRAME_INTERVAL {
-                std::thread::sleep(FRAME_INTERVAL - elapsed);
-            }
-        }
-
         let width = display.width() as usize;
         let height = display.height() as usize;
         let stride = display.stride();
@@ -400,7 +471,6 @@ impl HostWindow {
             .update_window()
             .map_err(|e| format!("cannot draw frame: {e}"))?;
         drop(target);
-        self.last_frame = Some(Instant::now());
         Ok(())
     }
 }
@@ -563,6 +633,7 @@ fn run(config: Config) -> Result<u8, String> {
     };
     let mut pace_start = Instant::now();
     let mut pace_steps: u64 = 0;
+    let mut frames = FramePace::new(host_frame_interval(config.max_fps));
     machine.bus.set_monotonic_millis(clock::monotonic_millis());
 
     loop {
@@ -589,33 +660,21 @@ fn run(config: Config) -> Result<u8, String> {
                 total_steps += steps;
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
-                show_frame(&mut window, &mut pixels, machine.bus.display())?;
-                let win = window.as_mut().expect("show_frame opens the window");
-                let redraw = win.poll();
-                if !win.is_open() {
+                frames.request();
+                show_due_frame(&mut window, &mut pixels, machine.bus.display(), &mut frames)?;
+                if !poll_window(&mut window, &mut machine, &mut frames) {
                     return Ok(0);
                 }
-                if redraw {
-                    win.present(&mut pixels, machine.bus.display())?;
-                }
-                win.feed(&mut machine);
             }
             RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 total_steps += steps;
                 pace_steps += steps;
-                let changed = ui.service(&mut machine.bus, minute);
-                if changed {
-                    show_frame(&mut window, &mut pixels, machine.bus.display())?;
+                if ui.service(&mut machine.bus, minute) {
+                    frames.request();
                 }
-                if let Some(win) = window.as_mut() {
-                    let redraw = win.poll();
-                    if !win.is_open() {
-                        return Ok(0);
-                    }
-                    if redraw {
-                        win.present(&mut pixels, machine.bus.display())?;
-                    }
-                    win.feed(&mut machine);
+                show_due_frame(&mut window, &mut pixels, machine.bus.display(), &mut frames)?;
+                if !poll_window(&mut window, &mut machine, &mut frames) {
+                    return Ok(0);
                 }
             }
             RunResult::Idle { steps } => {
@@ -626,27 +685,22 @@ fn run(config: Config) -> Result<u8, String> {
                 // The guest stopped in `wfi`. Service the host UI and wait for
                 // host work. Run the guest again when it has events to handle.
                 loop {
-                    let redraw = if let Some(win) = window.as_mut() {
-                        let redraw = win.poll();
-                        if !win.is_open() {
-                            return Ok(0);
-                        }
-                        win.feed(&mut machine);
-                        redraw
-                    } else {
-                        false
-                    };
+                    if !poll_window(&mut window, &mut machine, &mut frames) {
+                        return Ok(0);
+                    }
                     let (seconds, offset_minutes) = clock::now();
                     let minute = ui::local_minute(seconds, offset_minutes);
                     machine.bus.set_wall_time(seconds, offset_minutes);
                     machine.bus.set_monotonic_millis(clock::monotonic_millis());
-                    let changed = ui.service(&mut machine.bus, minute);
-                    if changed {
-                        show_frame(&mut window, &mut pixels, machine.bus.display())?;
-                    } else if redraw && window.is_some() {
-                        let win = window.as_mut().expect("window is open");
-                        win.present(&mut pixels, machine.bus.display())?;
+                    if ui.service(&mut machine.bus, minute) {
+                        frames.request();
                     }
+                    show_due_frame(
+                        &mut window,
+                        &mut pixels,
+                        machine.bus.display(),
+                        &mut frames,
+                    )?;
                     // Refresh the guest clock before it runs again, then wake
                     // it for host events or a passed wait deadline.
                     let now = clock::monotonic_millis();
@@ -658,7 +712,8 @@ fn run(config: Config) -> Result<u8, String> {
                         machine.bus.raise_timer_interrupt();
                         break;
                     }
-                    let timeout = idle_wait(now, wake, time_until_next_minute());
+                    let frame_wait = frames.wait(Instant::now());
+                    let timeout = idle_wait(now, wake, time_until_next_minute(), frame_wait);
                     match window.as_mut() {
                         Some(win) => {
                             win.wait_event(timeout);
@@ -675,6 +730,39 @@ fn run(config: Config) -> Result<u8, String> {
             }
         }
     }
+}
+
+/// Show the screen when a frame is due and its slot has come.
+fn show_due_frame(
+    window: &mut Option<HostWindow>,
+    pixels: &mut Vec<u32>,
+    display: &Display,
+    frames: &mut FramePace,
+) -> Result<(), String> {
+    if frames.due_now(Instant::now()) {
+        show_frame(window, pixels, display)?;
+    }
+    Ok(())
+}
+
+/// Poll SDL events and feed input to the guest. Returns false when the window
+/// was closed. A window redraw (size or scale change) requests a frame.
+fn poll_window(
+    window: &mut Option<HostWindow>,
+    machine: &mut Machine,
+    frames: &mut FramePace,
+) -> bool {
+    if let Some(win) = window.as_mut() {
+        let redraw = win.poll();
+        if !win.is_open() {
+            return false;
+        }
+        if redraw {
+            frames.request();
+        }
+        win.feed(machine);
+    }
+    true
 }
 
 /// Open the window on the first frame, then draw `display` into it. The
@@ -715,22 +803,88 @@ mod tests {
     }
 
     #[test]
-    fn idle_wait_picks_the_earlier_of_minute_and_guest_deadline() {
+    fn idle_wait_picks_the_earlier_of_minute_guest_deadline_and_frame() {
         let minute = Duration::from_secs(30);
-        // No guest deadline: wait for the minute.
-        assert_eq!(idle_wait(1000, 0, minute), minute);
+        // No guest deadline or frame: wait for the minute.
+        assert_eq!(idle_wait(1000, 0, minute, None), minute);
         // Guest deadline sooner than the minute.
         assert_eq!(
-            idle_wait(1000, 1016, minute),
+            idle_wait(1000, 1016, minute, None),
             Duration::from_millis(16)
         );
         // Minute sooner than the guest deadline.
         assert_eq!(
-            idle_wait(1000, 1000 + 60_000, minute),
+            idle_wait(1000, 1000 + 60_000, minute, None),
             minute
         );
         // Deadline already passed: no wait (the caller wakes the guest first).
-        assert_eq!(idle_wait(1016, 1000, minute), Duration::ZERO);
+        assert_eq!(idle_wait(1016, 1000, minute, None), Duration::ZERO);
+        // A due frame slot sooner than both.
+        assert_eq!(
+            idle_wait(1000, 0, minute, Some(Duration::from_millis(5))),
+            Duration::from_millis(5)
+        );
+        assert_eq!(
+            idle_wait(1000, 1016, minute, Some(Duration::from_millis(5))),
+            Duration::from_millis(5)
+        );
+    }
+
+    #[test]
+    fn frame_interval_uses_max_fps_then_refresh_then_60() {
+        assert_eq!(
+            frame_interval(Some(75), Some(144.0)),
+            Duration::from_nanos(1_000_000_000 / 75)
+        );
+        assert_eq!(
+            frame_interval(None, Some(120.0)),
+            Duration::from_nanos(1_000_000_000 / 120)
+        );
+        assert_eq!(
+            frame_interval(None, Some(59.94)),
+            Duration::from_nanos(1_000_000_000 / 60)
+        );
+        // Missing, zero or bad refresh rates fall back to 60.
+        assert_eq!(frame_interval(None, None), Duration::from_nanos(1_000_000_000 / 60));
+        assert_eq!(frame_interval(None, Some(0.0)), Duration::from_nanos(1_000_000_000 / 60));
+        assert_eq!(frame_interval(None, Some(f32::NAN)), Duration::from_nanos(1_000_000_000 / 60));
+        // A very high reported rate is clamped to the maximum.
+        assert_eq!(
+            frame_interval(None, Some(5000.0)),
+            Duration::from_nanos(1_000_000_000 / u64::from(cli::MAX_FPS))
+        );
+    }
+
+    #[test]
+    fn frame_pace_shows_once_per_slot_and_skips_missed_slots() {
+        let interval = Duration::from_millis(10);
+        let start = Instant::now();
+        let mut pace = FramePace::new(interval);
+        assert_eq!(pace.wait(start), None);
+        assert!(!pace.due_now(start));
+        pace.request();
+        assert_eq!(pace.wait(start), Some(Duration::ZERO));
+        assert!(pace.due_now(start));
+        assert!(!pace.due_now(start));
+        pace.request();
+        assert_eq!(
+            pace.wait(start + Duration::from_millis(4)),
+            Some(Duration::from_millis(6))
+        );
+        assert!(!pace.due_now(start + Duration::from_millis(4)));
+        // A second request before the slot merges into the same show.
+        pace.request();
+        assert!(pace.due_now(start + Duration::from_millis(10)));
+        assert!(!pace.due_now(start + Duration::from_millis(10)));
+        // A late show starts a new slot from now, with no catch-up burst.
+        pace.request();
+        assert!(pace.due_now(start + Duration::from_millis(45)));
+        pace.request();
+        assert!(!pace.due_now(start + Duration::from_millis(46)));
+        assert_eq!(
+            pace.wait(start + Duration::from_millis(46)),
+            Some(Duration::from_millis(9))
+        );
     }
 
     #[test]

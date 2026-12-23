@@ -77,8 +77,8 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [ ] Text info API: one query call, name in and text out; `NO INFO` for unknown names; the kernel answers guest data and forwards host data to the runner; existing binary syscalls stay.
 - [ ] Window placement: cascade for internal windows; the runner recreates the host window on a live size or scale change to fix the startup jump and center the window (check on Wayland).
 - [ ] Host fullscreen: F11 toggle and `--fullscreen` runner option; not saved in the `settings` file.
-- [x] Animation demo app (`apps/balls`, manifest name `Bouncing Balls`): 8 colored balls bounce in a 400x240 window, drawn with fill ops. A frame loop reads `clock_millis` for the real elapsed time, moves the balls in fixed-point arithmetic, and waits with `window_wait_event` timeout for the next 16 ms frame or an earlier event. The host frame cap stays at about 60 fps for now. Verified under Xvfb: the app runs, frames advance and the close event exits it.
-- [ ] Host frame rate cap (`--max-fps`): for now the runner limits frames to about 60 per second (`FRAME_INTERVAL`, and fixed clockspeed chunks). Later, in order: use `--max-fps` if set; else ask SDL for the display refresh rate; else use 60. SDL can fail to report a refresh rate on some displays or virtual hosts, so the 60 fallback stays. A 120 Hz screen needs this change to get more than about 60 frames per second.
+- [x] Animation demo app (`apps/balls`, manifest name `Bouncing Balls`): 8 colored balls bounce in a 400x240 window, drawn with fill ops. A frame loop reads `clock_millis` for the real elapsed time, moves the balls in fixed-point arithmetic, and waits with `window_wait_event` timeout for the next 16 ms frame or an earlier event. Verified under Xvfb: the app runs, frames advance and the close event exits it.
+- [x] Host frame rate cap and screen updates: the runner shows at most one screen frame per interval and combines all pending window changes into it. The interval uses `--max-fps` (1 to 1000) if set, else the SDL display refresh rate, else 60. A guest present returns at once; no sleep inside present. Fixed clockspeed chunks stay at about 1/60 second. Verified under Xvfb with two copies of the balls app.
 - [ ] Sample game: Breakout with fill, line and text ops for the score, driven by the millisecond clock; no full-screen bitmap.
 - [ ] Resource monitor app: first user of the text info API and the millisecond clock.
 
@@ -121,4 +121,4 @@ Needs the host millisecond clock first.
 
 ## Next step
 
-Next: the text info API, window placement and host fullscreen, then the Breakout sample and the resource monitor. After that: the host frame rate cap change (`--max-fps`, then SDL display refresh, then 60), the Tab focus order policy and the Pi Zero performance measurement tooling.
+Next: the text info API, window placement and host fullscreen, then the Breakout sample and the resource monitor. After that: the Tab focus order policy and the Pi Zero performance measurement tooling.

@@ -5,8 +5,9 @@ use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, M
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
 pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
+pub const MAX_FPS: u32 = 1000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -14,6 +15,7 @@ pub struct Config {
     pub ram_size: usize,
     pub max_steps: u64,
     pub clockspeed: Option<u64>,
+    pub max_fps: Option<u32>,
     pub width: usize,
     pub height: usize,
     pub scale: u32,
@@ -40,6 +42,8 @@ pub enum CliError {
     BadSteps(String),
     BadClockspeed(String),
     ClockspeedOutOfRange(String),
+    BadFps(String),
+    FpsOutOfRange(String),
     BadSize(String),
     SizeOutOfRange(String),
     BadScale(String),
@@ -63,6 +67,10 @@ impl fmt::Display for CliError {
             CliError::BadClockspeed(value) => write!(f, "bad clockspeed: {value}"),
             CliError::ClockspeedOutOfRange(value) => {
                 write!(f, "clockspeed out of range (1..={MAX_CLOCKSPEED}): {value}")
+            }
+            CliError::BadFps(value) => write!(f, "bad frame rate: {value}"),
+            CliError::FpsOutOfRange(value) => {
+                write!(f, "frame rate out of range (1..={MAX_FPS}): {value}")
             }
             CliError::BadSize(value) => {
                 write!(f, "bad size: {value} (want WxH, for example 640x360)")
@@ -91,6 +99,7 @@ where
     let mut ram_size = DEFAULT_RAM_SIZE;
     let mut max_steps = u64::MAX;
     let mut clockspeed: Option<u64> = None;
+    let mut max_fps: Option<u32> = None;
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
@@ -118,6 +127,14 @@ where
             "--clockspeed" => {
                 let value = args.next().ok_or(CliError::MissingValue("--clockspeed"))?;
                 clockspeed = Some(parse_clockspeed(&value)?);
+            }
+            "--max-fps" => {
+                let value = args.next().ok_or(CliError::MissingValue("--max-fps"))?;
+                let fps: u32 = value.parse().map_err(|_| CliError::BadFps(value.clone()))?;
+                if !(1..=MAX_FPS).contains(&fps) {
+                    return Err(CliError::FpsOutOfRange(value));
+                }
+                max_fps = Some(fps);
             }
             "--size" => {
                 let value = args.next().ok_or(CliError::MissingValue("--size"))?;
@@ -171,6 +188,7 @@ where
         ram_size,
         max_steps,
         clockspeed,
+        max_fps,
         width,
         height,
         scale,
@@ -265,6 +283,7 @@ mod tests {
         assert_eq!(config.ram_size, DEFAULT_RAM_SIZE);
         assert_eq!(config.max_steps, u64::MAX);
         assert_eq!(config.clockspeed, None);
+        assert_eq!(config.max_fps, None);
         assert_eq!(
             (config.width, config.height),
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
@@ -377,6 +396,29 @@ mod tests {
     }
 
     #[test]
+    fn max_fps_is_checked() {
+        let config = run_config(&["--max-fps", "120", "prog.bin"]);
+        assert_eq!(config.max_fps, Some(120));
+        assert_eq!(
+            parse(args(&["--max-fps"])),
+            Err(CliError::MissingValue("--max-fps"))
+        );
+        assert_eq!(
+            parse(args(&["--max-fps", "fast", "a.bin"])),
+            Err(CliError::BadFps("fast".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--max-fps", "0", "a.bin"])),
+            Err(CliError::FpsOutOfRange("0".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--max-fps", "2000", "a.bin"])),
+            Err(CliError::FpsOutOfRange("2000".to_string()))
+        );
+        assert_eq!(run_config(&["--max-fps", "1000", "a.bin"]).max_fps, Some(1000));
+    }
+
+    #[test]
     fn help_stops_parsing() {
         assert_eq!(parse(args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(args(&["-h", "x.bin"])), Ok(Command::Help));
@@ -404,6 +446,7 @@ mod tests {
                 ram_size: 1024 * 1024 * 1024,
                 max_steps: u64::MAX,
                 clockspeed: None,
+                max_fps: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
@@ -421,6 +464,7 @@ mod tests {
                 ram_size: DEFAULT_RAM_SIZE,
                 max_steps: u64::MAX,
                 clockspeed: None,
+                max_fps: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
