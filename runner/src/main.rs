@@ -398,6 +398,14 @@ fn valid_scale(scale: f32) -> Option<f32> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+/// Scale usable display bounds in screen coordinates into host physical pixels.
+fn scale_host_area(width: u32, height: u32, display_scale: f32) -> (u32, u32) {
+    (
+        (width as f32 * display_scale).round() as u32,
+        (height as f32 * display_scale).round() as u32,
+    )
+}
+
 /// Usable host screen area in host physical pixels for the fit rule. Returns
 /// `None` when SDL cannot report a display (for example, no display server).
 fn host_display_area() -> Option<(u32, u32)> {
@@ -405,10 +413,21 @@ fn host_display_area() -> Option<(u32, u32)> {
     let video = sdl.video().ok()?;
     let display = video.get_primary_display().ok()?;
     let usable = display.get_usable_bounds().ok()?;
-    let content_scale =
-        valid_scale(display.get_content_scale().ok().unwrap_or(1.0)).unwrap_or(1.0);
-    let width = (usable.width() as f32 * content_scale).round() as u32;
-    let height = (usable.height() as f32 * content_scale).round() as u32;
+    // On Wayland, SDL reports the display content scale as 1.0 for a scaled
+    // desktop and reports usable bounds in scaled points. A high-pixel-density
+    // window gives the real window display scale, which turns points into host
+    // physical pixels.
+    let display_scale = valid_scale(display.get_content_scale().ok().unwrap_or(1.0))
+        .unwrap_or(1.0);
+    let scale = video
+        .window("seVer", 1, 1)
+        .hidden()
+        .high_pixel_density()
+        .build()
+        .ok()
+        .and_then(|window| valid_scale(window.display_scale()))
+        .unwrap_or(display_scale);
+    let (width, height) = scale_host_area(usable.width(), usable.height(), scale);
     (width > 0 && height > 0).then_some((width, height))
 }
 
@@ -672,6 +691,14 @@ mod tests {
         assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(1)), None);
         assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(5)), None);
         assert_eq!(clock_wait(1_000_000, 0, Duration::from_millis(1)), None);
+    }
+
+    #[test]
+    fn host_area_turns_display_points_into_physical_pixels() {
+        // Wayland at 125%: usable bounds are 1536x960 points on a 1920x1200 screen.
+        assert_eq!(scale_host_area(1536, 960, 1.25), (1920, 1200));
+        // Unscaled display: points are pixels.
+        assert_eq!(scale_host_area(1024, 768, 1.0), (1024, 768));
     }
 
     #[test]
