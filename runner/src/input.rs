@@ -40,6 +40,7 @@ impl Input {
         pixel_scale: u32,
         width: u32,
         height: u32,
+        origin: (f32, f32),
     ) {
         let bit = match button {
             MouseButton::Left => mouse_button::LEFT,
@@ -52,7 +53,7 @@ impl Input {
         } else {
             self.buttons &= !bit;
         }
-        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height);
+        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height, origin);
         self.mouse_samples.push((mx, my, self.buttons));
     }
 
@@ -66,7 +67,8 @@ impl Input {
     }
 
     /// Store the mouse position in framebuffer pixels. SDL reports the mouse
-    /// in window points; `density` converts points to host pixels, and
+    /// in window points; `density` converts points to host pixels, `origin`
+    /// removes the fullscreen black bar offset in host pixels, and
     /// `pixel_scale` converts host pixels to framebuffer pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn update_mouse(
@@ -77,9 +79,10 @@ impl Input {
         pixel_scale: u32,
         width: u32,
         height: u32,
+        origin: (f32, f32),
         buttons: u32,
     ) {
-        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height);
+        let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height, origin);
         self.x = mx;
         self.y = my;
         self.buttons = buttons;
@@ -98,8 +101,9 @@ impl Input {
     }
 }
 
-/// Convert window points to framebuffer pixels, including the runner pixel
-/// scale, and clamp to the framebuffer.
+/// Convert window points to framebuffer pixels, including the fullscreen
+/// picture offset and the runner pixel scale, and clamp to the framebuffer.
+/// A point on a black bar clamps to the nearest framebuffer edge.
 fn framebuffer_position(
     x: f32,
     y: f32,
@@ -107,6 +111,7 @@ fn framebuffer_position(
     pixel_scale: u32,
     width: u32,
     height: u32,
+    origin: (f32, f32),
 ) -> (u32, u32) {
     let density = if density.is_finite() && density > 0.0 {
         density
@@ -114,17 +119,17 @@ fn framebuffer_position(
         1.0
     };
     let pixel_scale = pixel_scale.max(1) as f32;
-    let framebuffer_density = density / pixel_scale;
-    let clamp = |value: f32, limit: u32| -> u32 {
+    let clamp = |value: f32, offset: f32, limit: u32| -> u32 {
         if !value.is_finite() {
             return 0;
         }
         let limit = limit.saturating_sub(1) as f32;
-        (value.max(0.0) * framebuffer_density)
+        ((value * density - offset) / pixel_scale)
+            .max(0.0)
             .round()
             .min(limit) as u32
     };
-    (clamp(x, width), clamp(y, height))
+    (clamp(x, origin.0, width), clamp(y, origin.1, height))
 }
 
 /// Map SDL mouse buttons to the VM mouse button bits.
@@ -346,18 +351,29 @@ mod tests {
     #[test]
     fn mouse_scales_back_to_framebuffer_pixels() {
         let mut input = Input::new();
-        input.update_mouse(160.0, 80.0, 1.25, 2, 640, 360, 1);
+        input.update_mouse(160.0, 80.0, 1.25, 2, 640, 360, (0.0, 0.0), 1);
         assert_eq!(input.x, 100);
         assert_eq!(input.y, 50);
         assert_eq!(input.buttons, 1);
     }
 
     #[test]
+    fn mouse_maps_through_fullscreen_bars() {
+        let mut input = Input::new();
+        // 640x360 at scale 2 is 1280x720 inside a 1920x1080 window: 320x180 bars.
+        input.update_mouse(520.0, 280.0, 1.0, 2, 640, 360, (320.0, 180.0), 0);
+        assert_eq!((input.x, input.y), (100, 50));
+        // A click on a black bar clamps to the screen edge.
+        input.update_mouse(10.0, 1070.0, 1.0, 2, 640, 360, (320.0, 180.0), 0);
+        assert_eq!((input.x, input.y), (0, 359));
+    }
+
+    #[test]
     fn mouse_button_changes_are_queued_in_order() {
         let mut input = Input::new();
-        input.update_mouse(0.0, 0.0, 1.0, 1, 640, 360, 0);
-        input.push_mouse_button(160.0, 80.0, MouseButton::Left, true, 1.25, 2, 640, 360);
-        input.push_mouse_button(160.0, 80.0, MouseButton::Left, false, 1.25, 2, 640, 360);
+        input.update_mouse(0.0, 0.0, 1.0, 1, 640, 360, (0.0, 0.0), 0);
+        input.push_mouse_button(160.0, 80.0, MouseButton::Left, true, 1.25, 2, 640, 360, (0.0, 0.0));
+        input.push_mouse_button(160.0, 80.0, MouseButton::Left, false, 1.25, 2, 640, 360, (0.0, 0.0));
         assert_eq!(input.mouse_samples, vec![(100, 50, 1), (100, 50, 0)]);
         assert_eq!(input.buttons, 0);
     }

@@ -55,6 +55,7 @@ struct Monitor {
     pending: HashMap<u32, PendingSyscall>,
     window: Option<crate::HostWindow>,
     pixels: Vec<u32>,
+    fullscreen: bool,
     max_steps: u64,
     total_steps: u64,
     ui: UiService,
@@ -203,6 +204,7 @@ impl Monitor {
             pending: HashMap::new(),
             window: None,
             pixels: Vec::new(),
+            fullscreen: config.fullscreen,
             max_steps: config.max_steps,
             total_steps: 0,
             ui,
@@ -409,9 +411,10 @@ impl Monitor {
             &mut self.window,
             &mut self.pixels,
             self.machine.bus.display(),
+            self.fullscreen,
         )?;
         let win = self.window.as_mut().expect("show_frame opens the window");
-        let redraw = win.poll();
+        let redraw = crate::poll_host_window(win, &mut self.machine);
         if !win.is_open() {
             return Ok(false);
         }
@@ -420,6 +423,7 @@ impl Monitor {
                 &mut self.window,
                 &mut self.pixels,
                 self.machine.bus.display(),
+                self.fullscreen,
             )?;
         }
         self.window
@@ -492,7 +496,7 @@ impl Monitor {
                 RunResult::Idle { steps } => {
                     self.total_steps += steps;
                     let redraw = if let Some(win) = self.window.as_mut() {
-                        let redraw = win.poll();
+                        let redraw = crate::poll_host_window(win, &mut self.machine);
                         if !win.is_open() {
                             return Ok(Stop::WindowClosed);
                         }

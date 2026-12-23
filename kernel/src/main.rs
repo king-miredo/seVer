@@ -551,6 +551,7 @@ fn handle_timer(frame: *mut TrapFrame) {
         settings::check_preview(state);
         from_idle
     };
+    settings::check_host_area();
     window::poll_events();
     wake_waiting(unsafe { &mut *STATE.0.get() });
     while let Some(index) = window::next_launch() {

@@ -26,6 +26,25 @@ unsafe impl Sync for Buf {}
 
 static SETTINGS_BUF: Buf = Buf(UnsafeCell::new([0; SETTINGS_MAX]));
 
+/// The geometry the fit was asked for, and the host display area seen last.
+struct Geometry {
+    requested: Option<(u32, u32, u32)>,
+    host_width: u32,
+    host_height: u32,
+}
+
+struct GeometryCell(UnsafeCell<Geometry>);
+
+// SAFETY: the kernel has one core. Boot runs before interrupts are enabled;
+// syscalls and the timer interrupt do not nest.
+unsafe impl Sync for GeometryCell {}
+
+static GEOMETRY: GeometryCell = GeometryCell(UnsafeCell::new(Geometry {
+    requested: None,
+    host_width: 0,
+    host_height: 0,
+}));
+
 /// An active ramp preview waiting to be reverted.
 #[derive(Clone, Copy)]
 pub(crate) struct Preview {
@@ -103,16 +122,28 @@ fn read_settings() -> Option<abi_settings::Settings> {
     abi_settings::parse(&buf[..total])
 }
 
-/// Fit a requested size and scale to the host screen from the host registers.
-fn fit_request(width: u32, height: u32, scale: u32) -> Option<(u32, u32, u32)> {
-    let host_width = read32(HOST_DISPLAY_WIDTH);
-    let host_height = read32(HOST_DISPLAY_HEIGHT);
-    abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+fn host_area() -> (u32, u32) {
+    (read32(HOST_DISPLAY_WIDTH), read32(HOST_DISPLAY_HEIGHT))
+}
+
+/// Resize the screen and set the scale. Asks the runner to present when
+/// anything changed.
+fn apply_geometry(width: u32, height: u32, scale: u32) {
+    let old_scale = read32(DISPLAY_SCALE);
+    let resized = width != read32(DISPLAY_WIDTH) || height != read32(DISPLAY_HEIGHT);
+    if resized {
+        write32(DISPLAY_SIZE_SET, (height << 16) | width);
+    }
+    if resized || scale != old_scale {
+        write32(DISPLAY_SCALE, scale);
+        write32(DISPLAY_PRESENT, 1);
+    }
 }
 
 /// Apply the boot screen size and scale. `--size` and `--scale` overrides
 /// from the runner win over the settings file. A size that does not fit the
-/// host screen falls back to 640x360 at scale 1 for this run.
+/// host screen falls back to 640x360 at scale 1 for this run. The kernel
+/// remembers the requested geometry for refits when the host area changes.
 pub(crate) fn apply_boot_geometry(settings: &abi_settings::Settings) {
     let boot_width = read32(HOST_BOOT_WIDTH);
     let boot_height = read32(HOST_BOOT_HEIGHT);
@@ -120,15 +151,46 @@ pub(crate) fn apply_boot_geometry(settings: &abi_settings::Settings) {
     let width = if boot_width != 0 { boot_width } else { settings.width };
     let height = if boot_height != 0 { boot_height } else { settings.height };
     let scale = if boot_scale != 0 { boot_scale } else { settings.scale };
-    let (width, height, scale) = fit_request(width, height, scale).unwrap_or((
+    let (host_width, host_height) = host_area();
+    let fallback = (
         abi_settings::DEFAULT_WIDTH,
         abi_settings::DEFAULT_HEIGHT,
         abi_settings::DEFAULT_SCALE,
-    ));
-    if width != read32(DISPLAY_WIDTH) || height != read32(DISPLAY_HEIGHT) {
-        write32(DISPLAY_SIZE_SET, (height << 16) | width);
+    );
+    let ((fit_width, fit_height, fit_scale), requested) =
+        match abi_settings::fit_geometry(width, height, scale, host_width, host_height) {
+            Some(fit) => (fit, (width, height, scale)),
+            None => (fallback, fallback),
+        };
+    let state = unsafe { &mut *GEOMETRY.0.get() };
+    state.requested = Some(requested);
+    state.host_width = host_width;
+    state.host_height = host_height;
+    if fit_width != read32(DISPLAY_WIDTH) || fit_height != read32(DISPLAY_HEIGHT) {
+        write32(DISPLAY_SIZE_SET, (fit_height << 16) | fit_width);
     }
-    write32(DISPLAY_SCALE, scale);
+    write32(DISPLAY_SCALE, fit_scale);
+}
+
+/// Refit the remembered request when the host display area changes (for
+/// example on fullscreen). Called on the timer interrupt. If the request no
+/// longer fits at scale 1, the screen keeps its current geometry.
+pub(crate) fn check_host_area() {
+    let (host_width, host_height) = host_area();
+    let state = unsafe { &mut *GEOMETRY.0.get() };
+    if state.host_width == host_width && state.host_height == host_height {
+        return;
+    }
+    state.host_width = host_width;
+    state.host_height = host_height;
+    let Some((width, height, scale)) = state.requested else {
+        return;
+    };
+    if let Some((fit_width, fit_height, fit_scale)) =
+        abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+    {
+        apply_geometry(fit_width, fit_height, fit_scale);
+    }
 }
 
 /// Read `settings` from the volume and apply it. A missing or bad file leaves
@@ -179,7 +241,8 @@ pub(crate) fn get_scale() -> u32 {
 
 /// `display_set_geometry` syscall. Lowers the scale to fit the host screen.
 /// Returns `ERR_NO_FIT` and changes nothing when the size does not fit the
-/// host screen at scale 1.
+/// host screen at scale 1. On success the requested geometry is remembered
+/// for refits when the host display area changes.
 pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     if width == 0
         || height == 0
@@ -190,19 +253,17 @@ pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     {
         return ERR_BAD_COMMAND;
     }
-    let (width, height, scale) = match fit_request(width, height, scale) {
-        Some(fit) => fit,
-        None => return ERR_NO_FIT,
+    let (host_width, host_height) = host_area();
+    let Some((fit_width, fit_height, fit_scale)) =
+        abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+    else {
+        return ERR_NO_FIT;
     };
-    let old_scale = read32(DISPLAY_SCALE);
-    let resized = width != read32(DISPLAY_WIDTH) || height != read32(DISPLAY_HEIGHT);
-    if resized {
-        write32(DISPLAY_SIZE_SET, (height << 16) | width);
-    }
-    if resized || scale != old_scale {
-        write32(DISPLAY_SCALE, scale);
-        write32(DISPLAY_PRESENT, 1);
-    }
+    let state = unsafe { &mut *GEOMETRY.0.get() };
+    state.requested = Some((width, height, scale));
+    state.host_width = host_width;
+    state.host_height = host_height;
+    apply_geometry(fit_width, fit_height, fit_scale);
     0
 }
 

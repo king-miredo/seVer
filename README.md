@@ -206,9 +206,18 @@ physical pixel. Scale N shows each framebuffer pixel as an N×N block of host
 pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
+`--fullscreen` starts the host window in fullscreen, and F11 toggles fullscreen
+while running. Fullscreen is not saved in the `settings` file. In fullscreen
+the window uses the whole host display. The runner fills it black and centers
+the guest screen at the pixel scale in use, with black bars on the spare
+sides. F11 is a host key and does not reach the guest. While fullscreen, the
+fit rule uses the whole host display, so a larger scale can fit; when the
+window is windowed again, the fit uses the usable host area. The kernel refits
+the current screen when the area changes.
+
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
-sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
@@ -232,8 +241,13 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 - `--scale` sets an integer pixel scale from 1 to 8 for one run and overrides
   the scale in the volume `settings` file. `--scale 2` doubles the window size
   and each framebuffer pixel; mouse input maps back to framebuffer pixels. The
-  runner lowers the scale to fit the host screen. The scaled window must be at
-  most 8192 pixels per side.
+  runner lowers the scale to fit the host screen (the whole display in
+  fullscreen). The scaled window must be at most 8192 pixels per side.
+- `--fullscreen` starts the host window in fullscreen. F11 toggles fullscreen
+  while running. The option is not saved in the `settings` file and also works
+  in `sver debug`. A window that is larger than the windowed fit area when it
+  leaves fullscreen stays at its size, cut off at the display edge, until the
+  screen size is set again.
 - `--folder` sets the host folder used as the guest file volume. Paths are
   relative to it and cannot escape it.
 - `--image` sets a host file used as the guest disk image. If the file does

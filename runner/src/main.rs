@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use sdl3::event::{Event, WindowEvent};
+use sdl3::keyboard::Keycode;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::rect::Rect;
 use sdl3::surface::Surface;
@@ -165,6 +166,17 @@ struct HostWindow {
     input: Input,
     display_scale: f32,
     pixel_scale: u32,
+    fullscreen: bool,
+    /// The window was opened with `--fullscreen`. The fullscreen request waits
+    /// for the first Shown, Exposed or FocusGained event, because X11 needs a
+    /// mapped window before the window manager honors the request.
+    pending_fullscreen: bool,
+    /// F11 changed the window state since the last check; the run loop must
+    /// tell the guest the new host display area.
+    fullscreen_changed: bool,
+    /// Top-left corner of the picture in window physical pixels. Non-zero
+    /// only in fullscreen, where the picture is centered with black bars.
+    picture_origin: (f32, f32),
     closed: bool,
     framebuffer_width: u32,
     framebuffer_height: u32,
@@ -181,6 +193,7 @@ impl HostWindow {
         framebuffer_width: u32,
         framebuffer_height: u32,
         pixel_scale: u32,
+        fullscreen: bool,
     ) -> Result<Self, String> {
         let pixel_scale = pixel_scale.max(1);
         let max_side = cli::MAX_DISPLAY_SIDE as u32;
@@ -242,6 +255,10 @@ impl HostWindow {
             input: Input::new(),
             display_scale,
             pixel_scale,
+            fullscreen,
+            pending_fullscreen: fullscreen,
+            fullscreen_changed: false,
+            picture_origin: (0.0, 0.0),
             closed: false,
             framebuffer_width,
             framebuffer_height,
@@ -272,19 +289,45 @@ impl HostWindow {
                     win_event: WindowEvent::CloseRequested,
                     ..
                 } => self.closed = true,
+                Event::Window { win_event, .. }
+                    if self.pending_fullscreen
+                        && matches!(
+                            win_event,
+                            WindowEvent::Shown | WindowEvent::Exposed | WindowEvent::FocusGained
+                        ) =>
+                {
+                    // The window is mapped now, so the window manager takes
+                    // the fullscreen request.
+                    self.pending_fullscreen = false;
+                    if self.window.set_fullscreen(self.fullscreen).is_ok() {
+                        let _ = self.window.sync();
+                        self.fullscreen_changed = true;
+                        self.needs_present = true;
+                    }
+                }
                 Event::KeyDown {
                     keycode,
                     keymod,
                     repeat,
                     ..
                 } => {
-                    if !repeat {
+                    if keycode == Some(Keycode::F11) {
+                        if !repeat {
+                            self.toggle_fullscreen();
+                        }
+                    } else if !repeat {
                         self.input.push_key(keycode, keymod, false);
                     }
                 }
                 Event::KeyUp {
                     keycode, keymod, ..
-                } => self.input.push_key(keycode, keymod, true),
+                } => {
+                    // F11 belongs to the host; the guest must not see a
+                    // release without a press.
+                    if keycode != Some(Keycode::F11) {
+                        self.input.push_key(keycode, keymod, true);
+                    }
+                }
                 Event::MouseButtonDown {
                     mouse_btn, x, y, ..
                 } => self.input.push_mouse_button(
@@ -296,6 +339,7 @@ impl HostWindow {
                     self.pixel_scale,
                     self.framebuffer_width,
                     self.framebuffer_height,
+                    self.picture_origin,
                 ),
                 Event::MouseButtonUp {
                     mouse_btn, x, y, ..
@@ -308,6 +352,7 @@ impl HostWindow {
                     self.pixel_scale,
                     self.framebuffer_width,
                     self.framebuffer_height,
+                    self.picture_origin,
                 ),
                 _ => {}
             }
@@ -324,12 +369,23 @@ impl HostWindow {
         if self.needs_present {
             let output_width = self.framebuffer_width.saturating_mul(self.pixel_scale);
             let output_height = self.framebuffer_height.saturating_mul(self.pixel_scale);
-            if self.window.size_in_pixels() == (output_width, output_height) {
+            // In fullscreen the window is the display, not the picture, so the
+            // size check does not apply.
+            if self.fullscreen || self.window.size_in_pixels() == (output_width, output_height) {
                 self.needs_present = false;
             }
             redraw = true;
         }
 
+        let (window_width, window_height) = self.window.size_in_pixels();
+        self.picture_origin = if self.fullscreen {
+            let output_width = self.framebuffer_width.saturating_mul(self.pixel_scale);
+            let output_height = self.framebuffer_height.saturating_mul(self.pixel_scale);
+            let (x, y) = picture_origin(window_width, window_height, output_width, output_height);
+            (x as f32, y as f32)
+        } else {
+            (0.0, 0.0)
+        };
         let mouse = self.pump.mouse_state();
         self.input.update_mouse(
             mouse.x(),
@@ -338,6 +394,7 @@ impl HostWindow {
             self.pixel_scale,
             self.framebuffer_width,
             self.framebuffer_height,
+            self.picture_origin,
             input::mouse_buttons(&mouse),
         );
         redraw
@@ -352,7 +409,36 @@ impl HostWindow {
         self.pending_event.is_some()
     }
 
+    /// F11 toggles fullscreen. The window uses the whole host display in
+    /// fullscreen and returns to framebuffer size times pixel scale after.
+    fn toggle_fullscreen(&mut self) {
+        let want = !self.fullscreen;
+        if self.window.set_fullscreen(want).is_err() {
+            return;
+        }
+        let _ = self.window.sync();
+        self.fullscreen = want;
+        if !want {
+            self.fit_logical_size();
+        }
+        self.fullscreen_changed = true;
+        self.needs_present = true;
+    }
+
+    fn fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// True once after the fullscreen state changed.
+    fn take_fullscreen_change(&mut self) -> bool {
+        std::mem::take(&mut self.fullscreen_changed)
+    }
+
     fn fit_logical_size(&mut self) {
+        // The fullscreen window keeps the display size; do not resize it.
+        if self.fullscreen {
+            return;
+        }
         let (width, height) = logical_size(
             self.framebuffer_width,
             self.framebuffer_height,
@@ -464,8 +550,24 @@ impl HostWindow {
         target
             .fill_rect(area, Color::RGB(0, 0, 0))
             .map_err(|e| format!("cannot clear frame: {e}"))?;
+        let destination = if self.fullscreen {
+            let (x, y) = picture_origin(
+                area.width(),
+                area.height(),
+                output_width as u32,
+                output_height as u32,
+            );
+            Rect::new(
+                x as i32,
+                y as i32,
+                output_width as u32,
+                output_height as u32,
+            )
+        } else {
+            area
+        };
         source
-            .blit(None::<Rect>, &mut *target, None::<Rect>)
+            .blit(None::<Rect>, &mut *target, Some(destination))
             .map_err(|e| format!("cannot draw frame: {e}"))?;
         target
             .update_window()
@@ -487,13 +589,28 @@ fn scale_host_area(width: u32, height: u32, display_scale: f32) -> (u32, u32) {
     )
 }
 
-/// Usable host screen area in host physical pixels for the fit rule. Returns
-/// `None` when SDL cannot report a display (for example, no display server).
-fn host_display_area() -> Option<(u32, u32)> {
+/// Top-left corner of a centered picture in window physical pixels. A
+/// window smaller than the picture puts it at the top-left and cuts it off.
+fn picture_origin(window_width: u32, window_height: u32, output_width: u32, output_height: u32) -> (u32, u32) {
+    (
+        window_width.saturating_sub(output_width) / 2,
+        window_height.saturating_sub(output_height) / 2,
+    )
+}
+
+/// Host screen area in host physical pixels for the fit rule. Windowed, this
+/// is the usable area (the screen minus host panels); fullscreen, it is the
+/// whole host display. Returns `None` when SDL cannot report a display (for
+/// example, no display server).
+fn host_display_area(fullscreen: bool) -> Option<(u32, u32)> {
     let sdl = sdl3::init().ok()?;
     let video = sdl.video().ok()?;
     let display = video.get_primary_display().ok()?;
-    let usable = display.get_usable_bounds().ok()?;
+    let bounds = if fullscreen {
+        display.get_bounds().ok()?
+    } else {
+        display.get_usable_bounds().ok()?
+    };
     // On Wayland, SDL reports the display content scale as 1.0 for a scaled
     // desktop and reports usable bounds in scaled points. A high-pixel-density
     // window gives the real window display scale, which turns points into host
@@ -508,7 +625,7 @@ fn host_display_area() -> Option<(u32, u32)> {
         .ok()
         .and_then(|window| valid_scale(window.display_scale()))
         .unwrap_or(display_scale);
-    let (width, height) = scale_host_area(usable.width(), usable.height(), scale);
+    let (width, height) = scale_host_area(bounds.width(), bounds.height(), scale);
     (width > 0 && height > 0).then_some((width, height))
 }
 
@@ -607,7 +724,7 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
         (None, None) => {}
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
-    if let Some((width, height)) = host_display_area() {
+    if let Some((width, height)) = host_display_area(config.fullscreen) {
         machine.bus.set_host_display(width, height);
     }
     let boot_width = if config.size_given { config.width as u32 } else { 0 };
@@ -664,7 +781,13 @@ fn run(config: Config) -> Result<u8, String> {
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
                 frames.request();
-                show_due_frame(&mut window, &mut pixels, machine.bus.display(), &mut frames)?;
+                show_due_frame(
+                    &mut window,
+                    &mut pixels,
+                    machine.bus.display(),
+                    &mut frames,
+                    config.fullscreen,
+                )?;
                 if !poll_window(&mut window, &mut machine, &mut frames) {
                     return Ok(0);
                 }
@@ -675,7 +798,13 @@ fn run(config: Config) -> Result<u8, String> {
                 if ui.service(&mut machine.bus, minute) {
                     frames.request();
                 }
-                show_due_frame(&mut window, &mut pixels, machine.bus.display(), &mut frames)?;
+                show_due_frame(
+                    &mut window,
+                    &mut pixels,
+                    machine.bus.display(),
+                    &mut frames,
+                    config.fullscreen,
+                )?;
                 if !poll_window(&mut window, &mut machine, &mut frames) {
                     return Ok(0);
                 }
@@ -703,6 +832,7 @@ fn run(config: Config) -> Result<u8, String> {
                         &mut pixels,
                         machine.bus.display(),
                         &mut frames,
+                        config.fullscreen,
                     )?;
                     // Refresh the guest clock before it runs again, then wake
                     // it for host events or a passed wait deadline.
@@ -741,11 +871,25 @@ fn show_due_frame(
     pixels: &mut Vec<u32>,
     display: &Display,
     frames: &mut FramePace,
+    fullscreen: bool,
 ) -> Result<(), String> {
     if frames.due_now(Instant::now()) {
-        show_frame(window, pixels, display)?;
+        show_frame(window, pixels, display, fullscreen)?;
     }
     Ok(())
+}
+
+/// Poll the host window. When F11 changed the fullscreen state, give the
+/// guest the new host display area so its fit rule can refit on the next
+/// timer interrupt.
+fn poll_host_window(window: &mut HostWindow, machine: &mut Machine) -> bool {
+    let redraw = window.poll();
+    if window.take_fullscreen_change() {
+        if let Some((width, height)) = host_display_area(window.fullscreen()) {
+            machine.bus.set_host_display(width, height);
+        }
+    }
+    redraw
 }
 
 /// Poll SDL events and feed input to the guest. Returns false when the window
@@ -756,7 +900,7 @@ fn poll_window(
     frames: &mut FramePace,
 ) -> bool {
     if let Some(win) = window.as_mut() {
-        let redraw = win.poll();
+        let redraw = poll_host_window(win, machine);
         if !win.is_open() {
             return false;
         }
@@ -774,12 +918,13 @@ fn show_frame(
     window: &mut Option<HostWindow>,
     pixels: &mut Vec<u32>,
     display: &Display,
+    fullscreen: bool,
 ) -> Result<(), String> {
     let pixel_scale = display.scale();
     if let Some(win) = window.as_mut() {
         win.sync_display(display.width(), display.height(), pixel_scale);
     } else {
-        let win = HostWindow::open(display.width(), display.height(), pixel_scale)?;
+        let win = HostWindow::open(display.width(), display.height(), pixel_scale, fullscreen)?;
         *window = Some(win);
     }
     let win = window.as_mut().expect("window was just opened");
@@ -896,6 +1041,16 @@ mod tests {
         assert_eq!(scale_host_area(1536, 960, 1.25), (1920, 1200));
         // Unscaled display: points are pixels.
         assert_eq!(scale_host_area(1024, 768, 1.0), (1024, 768));
+    }
+
+    #[test]
+    fn fullscreen_picture_centers_with_integer_black_bars() {
+        // 640x360 at scale 2 on a 1920x1080 display: 320x180 bars.
+        assert_eq!(picture_origin(1920, 1080, 1280, 720), (320, 180));
+        // Spare height becomes top and bottom bars.
+        assert_eq!(picture_origin(1024, 768, 1024, 720), (0, 24));
+        // A picture larger than the window starts at the top-left edge.
+        assert_eq!(picture_origin(1024, 768, 1280, 920), (0, 0));
     }
 
     #[test]
