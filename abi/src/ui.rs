@@ -87,6 +87,23 @@ pub const MENUBAR_ITEMS_MAX: usize = 16;
 /// Largest menu bar definition block in bytes.
 pub const MENUBAR_BYTES_MAX: usize = 8192;
 
+/// Mode flags for `CONTROL_SET_TEXT` and `control_set_text`.
+pub mod text_mode {
+    /// Replace the whole text.
+    pub const REPLACE: u32 = 0;
+    /// Append the new text to the end of the existing text.
+    pub const APPEND: u32 = 1;
+    /// Keep the caret where it is. Without this flag, a replace puts the
+    /// caret at the start of a text area or the end of a text field, and an
+    /// append puts it at the end of the text.
+    pub const KEEP_CARET: u32 = 1 << 1;
+    /// Keep the scroll position. Without this flag, the text area scroll
+    /// follows the caret.
+    pub const KEEP_SCROLL: u32 = 1 << 2;
+    /// All valid mode bits.
+    pub const MASK: u32 = 0x7;
+}
+
 /// Control kinds for control requests.
 pub mod control_kind {
     /// Static text. The control text is drawn at the control rectangle.
@@ -110,7 +127,8 @@ pub mod control_kind {
     /// Multi-line text area. The system edits its text value with a caret
     /// and sends change events. The label is placeholder text shown while the
     /// value is empty. Up to `TEXT_AREA_TEXT_MAX` bytes. Setting the text
-    /// moves the caret to the start.
+    /// replaces it and moves the caret to the start unless the mode flags in
+    /// `text_mode` say otherwise.
     pub const TEXT_AREA: u32 = 6;
     /// Check box. The control is on or off and shows the label to its right.
     /// A click or the Enter/Space key toggles it and sends a change event with
@@ -180,8 +198,9 @@ pub mod request {
     /// `TEXT_AREA_TEXT_MAX` bytes; other kinds store up to `CONTROL_TEXT_MAX`.
     pub const CONTROL_GET_TEXT: u32 = 7;
     /// Set the text of control `arg0`. `arg1` is the byte length, `arg2` is
-    /// the guest physical address of the text in kernel RAM. The host replies
-    /// 1 when it stored the text and 0 when the control does not exist or the
+    /// the guest physical address of the text in kernel RAM, and `arg3` is
+    /// the mode from `text_mode`. The host replies 1 when it stored the text
+    /// and 0 when the control does not exist, the mode is invalid, or the
     /// text is too long for the control kind. Text areas accept up to
     /// `TEXT_AREA_TEXT_MAX` bytes; other kinds accept up to `CONTROL_TEXT_MAX`.
     pub const CONTROL_SET_TEXT: u32 = 8;

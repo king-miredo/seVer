@@ -19,7 +19,7 @@ use sver_abi::ui::{
     MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
-    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event,
+    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event, text_mode,
 };
 
 const MAX_WINDOWS: usize = 8;
@@ -672,16 +672,23 @@ pub fn control_get_text(
     length
 }
 
-/// Set the text of control `id` from the user bytes at `ptr`.
+/// Set the text of control `id` from the user bytes at `ptr`. `packed` holds
+/// the byte length in bits 0–15 and the mode in bits 16–31.
 pub fn control_set_text(
     owner: usize,
     root_pa: u32,
     handle: u32,
     id: u32,
     ptr: u32,
-    len: u32,
+    packed: u32,
 ) -> u32 {
-    if id == 0 || id > CONTROL_ID_MAX || len as usize > TEXT_AREA_TEXT_MAX {
+    let len = packed & 0xffff;
+    let mode = packed >> 16;
+    if id == 0
+        || id > CONTROL_ID_MAX
+        || len as usize > TEXT_AREA_TEXT_MAX
+        || mode & !text_mode::MASK != 0
+    {
         return ERR_BAD_COMMAND;
     }
     let table = unsafe { &*table() };
@@ -698,7 +705,7 @@ pub fn control_set_text(
         id,
         len,
         stage_addr(),
-        0,
+        mode,
     );
     if post_and_wait(&words) == 1 {
         0

@@ -63,8 +63,10 @@ pub const CONTROL_REMOVE: u32 = 19;
 /// Read the text of control `a1` in window `a0` into the user buffer at `a2`,
 /// length `a3`. Returns the byte count or an error.
 pub const CONTROL_GET_TEXT: u32 = 20;
-/// Set the text of control `a1` in window `a0` from the user address `a2`,
-/// length `a3`. Returns 0 or an error.
+/// Set the text of control `a1` in window `a0` from the user address `a2`.
+/// `a3` packs the text length in bits 0–15 and the mode in bits 16–31. Mode
+/// bits are the `ui::text_mode` flags `APPEND`, `KEEP_CARET` and
+/// `KEEP_SCROLL`. Returns 0 or an error.
 pub const CONTROL_SET_TEXT: u32 = 21;
 /// Remove all items from list control `a1` in window `a0`. Returns 0 or an
 /// error.
@@ -439,16 +441,24 @@ pub fn control_get_text(window: u32, id: u32, buf: &mut [u8]) -> u32 {
     )
 }
 
-/// Set the text of control `id` in `window`. Returns 0 or an error.
+/// Set the text of control `id` in `window` with mode flags from
+/// `crate::ui::text_mode`. Returns 0 or an error.
 #[cfg(target_arch = "riscv32")]
-pub fn control_set_text(window: u32, id: u32, text: &[u8]) -> u32 {
+pub fn control_set_text_mode(window: u32, id: u32, text: &[u8], mode: u32) -> u32 {
     call(
         CONTROL_SET_TEXT,
         window,
         id,
         text.as_ptr() as u32,
-        text.len() as u32,
+        (mode << 16) | ((text.len() as u32) & 0xffff),
     )
+}
+
+/// Set the text of control `id` in `window`, replacing the old text. Returns
+/// 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_text(window: u32, id: u32, text: &[u8]) -> u32 {
+    control_set_text_mode(window, id, text, crate::ui::text_mode::REPLACE)
 }
 
 /// Remove all items from list control `id` in `window`. Returns 0 or an

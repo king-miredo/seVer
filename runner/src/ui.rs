@@ -23,7 +23,7 @@ use sver_vm::ui::{
     REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN,
     RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING,
     UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset, request,
-    request_slot_offset, system_event,
+    request_slot_offset, system_event, text_mode,
 };
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
@@ -1370,8 +1370,12 @@ impl UiService {
                 let id = words[3];
                 let len = words[4] as usize;
                 let stage_pa = words[5];
+                let mode = words[6];
+                let append = mode & text_mode::APPEND != 0;
+                let keep_caret = mode & text_mode::KEEP_CARET != 0;
+                let keep_scroll = mode & text_mode::KEEP_SCROLL != 0;
                 let mut value = 0u32;
-                if len <= TEXT_AREA_TEXT_MAX {
+                if mode & !text_mode::MASK == 0 && len <= TEXT_AREA_TEXT_MAX {
                     if let Some(index) = self.find_window(handle) {
                         let window = &mut self.windows[index];
                         if let Some(slot) = find_control(window, id) {
@@ -1381,7 +1385,22 @@ impl UiService {
                             } else {
                                 CONTROL_TEXT_MAX
                             };
+                            let is_text_area = kind == control_kind::TEXT_AREA;
+                            let is_text_field = kind == control_kind::TEXT_FIELD;
+                            let old_len = if is_text_area {
+                                self.text_areas
+                                    .iter()
+                                    .find(|area| area.window == handle && area.control == id)
+                                    .map(|area| area.text.len())
+                                    .unwrap_or(0)
+                            } else if is_text_field {
+                                window.controls[slot].value_len
+                            } else {
+                                window.controls[slot].text_len
+                            };
+                            let new_len = if append { old_len + len } else { len };
                             if len <= limit
+                                && new_len <= limit
                                 && kind != control_kind::LIST
                                 && kind != control_kind::SCROLL_AREA
                             {
@@ -1389,7 +1408,7 @@ impl UiService {
                                 if len > 0 {
                                     ram_read_bytes(bus, stage_pa, &mut text[..len]);
                                 }
-                                if kind == control_kind::TEXT_AREA {
+                                if is_text_area {
                                     let rows = text_area_rows(window.controls[slot].h);
                                     let pos = match self.text_areas.iter().position(|area| {
                                         area.window == handle && area.control == id
@@ -1407,20 +1426,57 @@ impl UiService {
                                         }
                                     };
                                     let area = &mut self.text_areas[pos];
-                                    area.text = text;
-                                    // Setting the text starts at the top.
-                                    area.caret = 0;
-                                    area.top_line = 0;
-                                    adjust_text_area_scroll(area, rows);
-                                } else if kind == control_kind::TEXT_FIELD {
+                                    let old_caret = area.caret.min(area.text.len());
+                                    let old_top = area.top_line;
+                                    if append {
+                                        area.text.extend_from_slice(&text);
+                                    } else {
+                                        area.text = text;
+                                    }
+                                    area.caret = if keep_caret {
+                                        old_caret.min(area.text.len())
+                                    } else if append {
+                                        area.text.len()
+                                    } else {
+                                        0
+                                    };
+                                    if keep_scroll {
+                                        area.top_line = old_top;
+                                        let max_top = text_area_line_count(&area.text)
+                                            .saturating_sub(rows);
+                                        if area.top_line > max_top {
+                                            area.top_line = max_top;
+                                        }
+                                    } else {
+                                        adjust_text_area_scroll(area, rows);
+                                    }
+                                } else if is_text_field {
                                     let field = &mut window.controls[slot];
-                                    field.value[..len].copy_from_slice(&text[..len]);
-                                    field.value_len = len;
-                                    field.caret = len;
+                                    let old_caret = field.caret.min(field.value_len);
+                                    if append {
+                                        field.value[field.value_len..field.value_len + len]
+                                            .copy_from_slice(&text[..len]);
+                                        field.value_len += len;
+                                    } else {
+                                        field.value[..len].copy_from_slice(&text[..len]);
+                                        field.value_len = len;
+                                    }
+                                    field.caret = if keep_caret {
+                                        old_caret.min(field.value_len)
+                                    } else {
+                                        field.value_len
+                                    };
                                 } else {
                                     let control = &mut window.controls[slot];
-                                    control.text[..len].copy_from_slice(&text[..len]);
-                                    control.text_len = len;
+                                    if append {
+                                        let start = control.text_len;
+                                        control.text[start..start + len]
+                                            .copy_from_slice(&text[..len]);
+                                        control.text_len = start + len;
+                                    } else {
+                                        control.text[..len].copy_from_slice(&text[..len]);
+                                        control.text_len = len;
+                                    }
                                 }
                                 self.dirty = true;
                                 value = 1;
@@ -7655,5 +7711,156 @@ mod tests {
         assert!(ui.menu.is_none());
         assert_eq!(ui.windows[0].h, 117);
         assert_eq!(ui.snapshot()[0].controls[0].y, 60);
+    }
+
+    #[test]
+    fn control_set_text_mode_appends_and_keeps_caret_and_scroll() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8003_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (140u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+
+        // Text area 6 at client (8, 8), 120 x 50: 3 rows.
+        write_stage_text(&mut machine, stage_addr, b"Write");
+        let mut set_area = [0u32; REQUEST_WORDS];
+        set_area[0] = request::CONTROL_SET;
+        set_area[1] = 1;
+        set_area[2] = handle;
+        set_area[3] = (5 << 16) | control_kind::TEXT_AREA;
+        set_area[4] = 6;
+        set_area[5] = (8 << 16) | 8;
+        set_area[6] = (50 << 16) | 120;
+        set_area[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_area);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        // Text field 7 at client (8, 60), 120 x 18.
+        write_stage_text(&mut machine, stage_addr, b"Name");
+        let mut set_field = [0u32; REQUEST_WORDS];
+        set_field[0] = request::CONTROL_SET;
+        set_field[1] = 1;
+        set_field[2] = handle;
+        set_field[3] = (4 << 16) | control_kind::TEXT_FIELD;
+        set_field[4] = 7;
+        set_field[5] = (60 << 16) | 8;
+        set_field[6] = (18 << 16) | 120;
+        set_field[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &set_field);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 6;
+        set_text[5] = stage_addr;
+
+        // Replace with eight lines: caret and top line start at 0.
+        let base = b"L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7";
+        write_stage_text(&mut machine, stage_addr, base);
+        set_text[4] = base.len() as u32;
+        set_text[6] = text_mode::REPLACE;
+        write_request(&mut machine, request_addr, 3, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!((area.caret, area.top_line), (0, 0));
+
+        // Append with KEEP_CARET and KEEP_SCROLL: the view and caret stay.
+        {
+            let area = ui
+                .text_areas
+                .iter_mut()
+                .find(|area| area.window == handle && area.control == 6)
+                .unwrap();
+            area.top_line = 2;
+            area.caret = 5;
+        }
+        write_stage_text(&mut machine, stage_addr, b"\nL8\nL9");
+        set_text[4] = 6;
+        set_text[6] = text_mode::APPEND | text_mode::KEEP_CARET | text_mode::KEEP_SCROLL;
+        write_request(&mut machine, request_addr, 4, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!(&area.text[..], &b"L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9"[..]);
+        assert_eq!((area.caret, area.top_line), (5, 2));
+
+        // Append without keep flags moves the caret to the end and follows it.
+        write_stage_text(&mut machine, stage_addr, b"!");
+        set_text[4] = 1;
+        set_text[6] = text_mode::APPEND;
+        write_request(&mut machine, request_addr, 5, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
+        assert_eq!(area.caret, area.text.len());
+        assert_eq!(area.top_line, 7);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+
+        // A bad mode or an append over the limit is rejected.
+        set_text[6] = 0x80;
+        write_request(&mut machine, request_addr, 6, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 0);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().text.len(),
+            base.len() + 7
+        );
+
+        // Text field: replace, then append with the caret kept.
+        set_text[3] = 7;
+        write_stage_text(&mut machine, stage_addr, b"abc");
+        set_text[4] = 3;
+        set_text[6] = text_mode::REPLACE;
+        write_request(&mut machine, request_addr, 7, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        write_stage_text(&mut machine, stage_addr, b"de");
+        set_text[4] = 2;
+        set_text[6] = text_mode::APPEND;
+        write_request(&mut machine, request_addr, 8, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        {
+            let field = &ui.windows[0].controls[1];
+            assert_eq!(&field.value[..field.value_len], &b"abcde"[..]);
+            assert_eq!(field.caret, 5);
+        }
+        write_stage_text(&mut machine, stage_addr, b"f");
+        set_text[4] = 1;
+        set_text[6] = text_mode::APPEND | text_mode::KEEP_CARET;
+        write_request(&mut machine, request_addr, 9, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        {
+            let field = &ui.windows[0].controls[1];
+            assert_eq!(&field.value[..field.value_len], &b"abcdef"[..]);
+            assert_eq!(field.caret, 5);
+        }
+    }
+
+    fn reply_value(machine: &sver_vm::Machine, request_addr: u32) -> u32 {
+        machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap()
     }
 }

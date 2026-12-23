@@ -302,11 +302,18 @@ mod imp {
             }
         }
 
-        /// Set the text of control `id`. For a list control this fails with
-        /// `ERR_BAD_COMMAND`; use `control_list_clear` and `control_list_add`.
-        /// For a text area, setting the text moves the caret to the start.
+        /// Set the text of control `id`, replacing the old text. For a list
+        /// control this fails with `ERR_BAD_COMMAND`; use `control_list_clear`
+        /// and `control_list_add`. For a text area, setting the text moves
+        /// the caret to the start.
         pub fn control_set_text(&self, id: u32, text: &[u8]) -> Result<(), u32> {
-            let result = syscall::control_set_text(self.handle, id, text);
+            self.control_set_text_mode(id, text, abi::ui::text_mode::REPLACE)
+        }
+
+        /// Set the text of control `id` with mode flags from
+        /// `abi::ui::text_mode` (`APPEND`, `KEEP_CARET`, `KEEP_SCROLL`).
+        pub fn control_set_text_mode(&self, id: u32, text: &[u8], mode: u32) -> Result<(), u32> {
+            let result = syscall::control_set_text_mode(self.handle, id, text, mode);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
