@@ -1,0 +1,114 @@
+/* seVer syscall ABI for C desktop apps: ecall wrapper, call numbers, errors. */
+#ifndef SVER_SYSCALL_H
+#define SVER_SYSCALL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Byte string with an explicit length. The ABI has no NUL terminator. */
+typedef struct {
+    const char *ptr;
+    uint32_t len;
+} sver_str;
+
+/* Make a sver_str from a string literal. */
+#define SVER_STRLIT(text) { (text), (uint32_t)(sizeof(text) - 1u) }
+
+/* Make a sver_str from a NUL-terminated string (uses strlen). */
+sver_str sver_cstr(const char *text);
+
+/* Issue one system call. Number in a7, arguments in a0 to a3, result in a0. */
+static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
+                                    uint32_t a2, uint32_t a3) {
+    register uint32_t r_a0 __asm__("a0") = a0;
+    register uint32_t r_a1 __asm__("a1") = a1;
+    register uint32_t r_a2 __asm__("a2") = a2;
+    register uint32_t r_a3 __asm__("a3") = a3;
+    register uint32_t r_a7 __asm__("a7") = number;
+    __asm__ volatile("ecall"
+                     : "+r"(r_a0)
+                     : "r"(r_a1), "r"(r_a2), "r"(r_a3), "r"(r_a7)
+                     : "memory");
+    return r_a0;
+}
+
+/* System call numbers. */
+#define SVER_SYSCALL_YIELD              0u
+#define SVER_SYSCALL_EXIT               1u
+#define SVER_SYSCALL_CONSOLE_WRITE      2u
+#define SVER_SYSCALL_DRAW_SUBMIT        3u
+#define SVER_SYSCALL_WINDOW_CREATE      4u
+#define SVER_SYSCALL_WINDOW_SET_TITLE   5u
+#define SVER_SYSCALL_WINDOW_PRESENT     6u
+#define SVER_SYSCALL_WINDOW_GET_EVENT   7u
+#define SVER_SYSCALL_FILE_OPEN          8u
+#define SVER_SYSCALL_FILE_READ          9u
+#define SVER_SYSCALL_FILE_WRITE         10u
+#define SVER_SYSCALL_FILE_CLOSE         11u
+#define SVER_SYSCALL_FILE_STAT          12u
+#define SVER_SYSCALL_FILE_LIST          13u
+#define SVER_SYSCALL_FILE_CREATE        14u
+#define SVER_SYSCALL_FILE_DELETE        15u
+#define SVER_SYSCALL_APP_LAUNCH         16u
+#define SVER_SYSCALL_APP_ARG            17u
+#define SVER_SYSCALL_CONTROL_SET        18u
+#define SVER_SYSCALL_CONTROL_REMOVE     19u
+#define SVER_SYSCALL_CONTROL_GET_TEXT   20u
+#define SVER_SYSCALL_CONTROL_SET_TEXT   21u
+#define SVER_SYSCALL_CONTROL_LIST_CLEAR 22u
+#define SVER_SYSCALL_CONTROL_LIST_ADD   23u
+#define SVER_SYSCALL_CONTROL_SCROLL_SET 24u
+#define SVER_SYSCALL_CONTROL_SCROLL_GET 25u
+#define SVER_SYSCALL_DIALOG_REQUEST     26u
+#define SVER_SYSCALL_DISPLAY_GET_MODE   27u
+#define SVER_SYSCALL_DISPLAY_SET_MODE   28u
+#define SVER_SYSCALL_DISPLAY_SET_RAMP   29u
+#define SVER_SYSCALL_DISPLAY_PREVIEW_RAMP 30u
+#define SVER_SYSCALL_MENUBAR_SET        31u
+#define SVER_SYSCALL_WINDOW_WAIT_EVENT  32u
+#define SVER_SYSCALL_CONTROL_SET_CHECKED 33u
+#define SVER_SYSCALL_CONTROL_GET_CHECKED 34u
+#define SVER_SYSCALL_CONTROL_SET_GROUP  35u
+#define SVER_SYSCALL_APP_WAIT           36u
+
+/* Error results (negative as a signed 32-bit integer). */
+#define SVER_ERR_BAD_BUFFER  0xffffffffu
+#define SVER_ERR_BAD_NUMBER  0xfffffffeu
+#define SVER_ERR_BAD_WINDOW  0xfffffffdu
+#define SVER_ERR_BAD_COMMAND 0xfffffffcu
+#define SVER_ERR_BAD_FD      0xfffffffbu
+#define SVER_ERR_BAD_PATH    0xfffffffau
+#define SVER_ERR_NOT_FOUND   0xfffffff9u
+#define SVER_ERR_TOO_SMALL   0xfffffff8u
+#define SVER_ERR_IO          0xfffffff7u
+#define SVER_ERR_NO_SPACE    0xfffffff6u
+
+/* True for every system call error result. */
+static inline int sver_is_error(uint32_t value) {
+    return value >= SVER_ERR_NO_SPACE;
+}
+
+/* Window event types. Word 0 of an event record holds one of these. */
+#define SVER_EVENT_NONE   0u
+#define SVER_EVENT_CLOSE  1u
+#define SVER_EVENT_KEY    2u
+#define SVER_EVENT_MOUSE  3u
+#define SVER_EVENT_PRESS  4u
+#define SVER_EVENT_CHANGE 5u
+#define SVER_EVENT_SELECT 6u
+#define SVER_EVENT_SCROLL 7u
+#define SVER_EVENT_DIALOG 8u
+#define SVER_EVENT_MENU   9u
+
+/* Size of one window event record in bytes: 4 words. */
+#define SVER_EVENT_BYTES 16u
+
+/* Dialog kinds, button mask bits and answers. */
+#define SVER_DIALOG_ALERT      1u
+#define SVER_DIALOG_CONFIRM    2u
+#define SVER_DIALOG_BUTTON_OK  1u
+#define SVER_DIALOG_BUTTON_YES 2u
+#define SVER_DIALOG_BUTTON_NO  4u
+#define SVER_DIALOG_BUTTON_CANCEL 8u
+
+#endif

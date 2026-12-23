@@ -21,8 +21,9 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
   - `programs/demo/` - draw-engine and input demo. Shows text, Japanese glyphs, shapes, scaled sprites, key echo and the mouse position.
-  - `programs/c/` - C runtime (startup code, header, support functions) and a C
-    example in `programs/c/hello/`.
+  - `programs/c/` - C runtime (startup code, headers, support functions) for
+    bare-metal programs in `programs/c/hello/` and for desktop apps, with
+    `programs/c/app/` and the `programs/c/hello-app/` example.
 
 ## The VM
 
@@ -335,6 +336,37 @@ For another C program, copy `programs/c/hello/`, keep the paths to `../crt0.S`,
 `../support.c`, `../include` and `../../link.ld`, and add your source files.
 The compiler packages have no full C library. Use `<stdint.h>`, `<stddef.h>`
 and `<stdarg.h>`, or write the few helpers you need.
+
+A C **desktop app** runs under the kernel as a user process and uses system
+calls, like the Rust apps. `programs/c/app/` holds its runtime and headers:
+
+- `include/sver.h` includes `sver_syscall.h` (ecall wrapper, call numbers,
+errors and event numbers), `sver_app.h` (console, process, launch, display),
+`sver_window.h` (windows, controls, dialogs, menu bar), `sver_input.h` (key event
+decoding), `sver_draw.h` (draw list builder) and `sver_file.h` (file calls).
+- `include/sver_syscall.h` defines `sver_str`, a pointer and byte length.
+- `app_crt0.S` sets a 16 KiB stack in `.bss`, clears `.bss`, calls `main` and
+exits through system call 1 with the return value of `main`.
+- `app_support.c` has `sver_cstr`, `strlen`, `memset`, `memcpy`, `memmove` and
+`memcmp`.
+
+The headers use `apps/app.ld`, so the ELF loads at `0x40000000`. The app folder
+has a `manifest` and a `Makefile`; the target is a C app. Do not include
+`programs/c/include/sver.h` in a desktop app: that header is for bare-metal
+programs.
+
+The example `programs/c/hello-app/` shows a window with a label and two
+built-in buttons, `Count` and `Reset`. Build, install and run it:
+
+```sh
+make -C programs/c/hello-app
+mkdir -p /tmp/sver-c-apps
+./target/release/sver app install --folder /tmp/sver-c-apps programs/c/hello-app
+./target/release/sver --folder /tmp/sver-c-apps --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The Makefile uses RV32IM and does not link libgcc. The host libgcc is built
+for rv32imac and uses compressed instructions that the VM does not run yet.
 
 ## Build and test
 

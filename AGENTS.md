@@ -93,7 +93,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
 | `programs/demo/` | - | Draw-engine and input demo: text, Japanese glyphs, shapes, scaled sprites, key/mouse echo. |
-| `programs/c/` | - | Small C runtime and `programs/c/hello/` example. |
+| `programs/c/` | - | Small C runtime: bare-metal headers, startup and `programs/c/hello/` example; desktop app headers, startup and `programs/c/hello-app/` example in `programs/c/app/`. |
 | `scripts/` | - | Helper scripts for local checks and images. Temporary output goes in `tmp/`. |
 | `DESIGN.md` | - | Current decisions. |
 | `ROADMAP.md` | - | Milestones and current status. |
@@ -133,8 +133,11 @@ mkdir -p /tmp/sver-share
 ./scripts/build-all-image.sh                # build the kernel, all apps and tmp/sver-all.img
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
 ./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
-make -C programs/c/hello                     # C example -> hello.bin
+make -C programs/c/hello                     # C bare-metal example -> hello.bin
 ./target/release/sver programs/c/hello/hello.bin
+make -C programs/c/hello-app                 # C desktop app -> dist/apps/hello-app/
+./target/release/sver app install --folder /tmp/sver-share programs/c/hello-app
+./target/release/sver --folder /tmp/sver-share --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 Build a Rust program from its own folder, so `programs/.cargo/config.toml` applies:

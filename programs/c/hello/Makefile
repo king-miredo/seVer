@@ -14,7 +14,8 @@ CPPFLAGS := -I../include
 LDFLAGS := -nostdlib -static -no-pie -T ../../link.ld \
            -Wl,--gc-sections -Wl,--no-warn-rwx-segments
 
-LIBGCC := $(shell $(CC) $(CFLAGS) -print-libgcc-file-name)
+# Do not link libgcc: the host copy is built for rv32imac and uses compressed
+# instructions that the seVer VM does not run. The program must stay in RV32IM.
 SOURCES := ../crt0.S ../support.c main.c
 
 # The RISC-V linker cannot write a binary file directly, so link an ELF
@@ -22,8 +23,8 @@ SOURCES := ../crt0.S ../support.c main.c
 hello.bin: hello.elf
 	$(OBJCOPY) -O binary $< $@
 
-hello.elf: $(SOURCES) $(wildcard ../include/*.h) $(LIBGCC)
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SOURCES) $(LIBGCC)
+hello.elf: $(SOURCES) $(wildcard ../include/*.h)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SOURCES)
 
 .PHONY: clean
 clean:

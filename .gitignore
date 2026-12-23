@@ -3,6 +3,7 @@ kernel/target
 programs/*/target
 programs/c/*/*.bin
 programs/c/*/*.elf
+programs/c/*/dist
 apps/*/target
 apps/*/dist
 tmp/

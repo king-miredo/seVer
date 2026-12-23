@@ -8,6 +8,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 - Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
+- The C desktop app example (`programs/c/hello-app/`) builds, installs and runs under the kernel with built-in controls. Verified under Xvfb: the Count and Reset buttons update the label, and the close button exits the app.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
 - `programs/demo` draws text, Japanese glyphs, shapes, scaled sprites and responds to keys and the mouse. Verified under Xvfb.
@@ -66,6 +67,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Task bar `Apps` menu and `--run <app>` start option; the kernel keeps an idle desktop when no app runs. Apps sleep while they wait for events, and the host skips unchanged present frames.
 - [x] In-window menu bars (`menubar_set`, `WINDOW_EVENT_MENU`): host-drawn 16px bar below the title bar, popup menus, mouse and key selection, and Editor's `File` menu with `Save` and `Close`.
 - [x] Check boxes and radio buttons (`control_set_checked`, `control_get_checked`, `control_set_group`): click or Enter/Space toggles or selects and sends a change event; radios group by a group id in one window; Settings uses a Gray/Color radio pair. Tab focus between window controls is deferred until a tab order policy and mechanism exist.
+- [x] C desktop app runtime and headers (`programs/c/app/`) and the `programs/c/hello-app/` example with built-in controls. Verified under Xvfb.
 - [x] Boot apps from the volume file `boot` (one app id per line): an image starts Editor (or any listed app) at boot without `--run`.
 - [x] Boot to the shell when the shell exists: the volume file `boot` lists `shell` like any app; without a `boot` file the desktop stays empty.
 - [x] Shell app (`apps/shell`): output text area and command field; built-ins `help`, `ls [dir]`, `cd [dir]`, `cat <file>`, `edit <file>`, `files`, `run <app> [arg]`, `rm <file>`, `echo <text>`, `clear` and `exit`; paths resolve against a current folder; `edit`, `files` and `run` wait for the app to exit with the `app_wait` syscall (36) and print a nonzero exit code.

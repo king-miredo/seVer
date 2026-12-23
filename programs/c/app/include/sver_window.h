@@ -1,0 +1,163 @@
+/* seVer window, control, menu and dialog syscalls for C desktop apps. */
+#ifndef SVER_WINDOW_H
+#define SVER_WINDOW_H
+
+#include "sver_syscall.h"
+
+/* Control kinds for sver_control_set. */
+#define SVER_CONTROL_LABEL       1u
+#define SVER_CONTROL_BUTTON      2u
+#define SVER_CONTROL_TEXT_FIELD  3u
+#define SVER_CONTROL_LIST        4u
+#define SVER_CONTROL_SCROLL_AREA 5u
+#define SVER_CONTROL_TEXT_AREA   6u
+#define SVER_CONTROL_CHECKBOX    7u
+#define SVER_CONTROL_RADIO       8u
+
+/* Mode flags for sver_control_set_text_mode. */
+#define SVER_TEXT_REPLACE     0u
+#define SVER_TEXT_APPEND      1u
+#define SVER_TEXT_KEEP_CARET  (1u << 1)
+#define SVER_TEXT_KEEP_SCROLL (1u << 2)
+
+/* Limits from the UI service. */
+#define SVER_CONTROL_TEXT_MAX    255u
+#define SVER_TEXT_AREA_TEXT_MAX  8192u
+#define SVER_WINDOW_TITLE_MAX    31u
+
+/* Create a window. Returns the window handle or SVER_ERR_*. */
+static inline uint32_t sver_window_create(uint16_t width, uint16_t height, sver_str title) {
+    uint32_t packed = ((uint32_t)height << 16) | (uint32_t)width;
+    return sver_syscall(SVER_SYSCALL_WINDOW_CREATE, packed, (uint32_t)(uintptr_t)title.ptr,
+                        title.len, 0u);
+}
+
+/* Set the window title. Returns 0 or an error. */
+static inline uint32_t sver_window_set_title(uint32_t window, sver_str title) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_SET_TITLE, window,
+                        (uint32_t)(uintptr_t)title.ptr, title.len, 0u);
+}
+
+/* Show the window. Returns 0 or an error. */
+static inline uint32_t sver_window_present(uint32_t window) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_PRESENT, window, 0u, 0u, 0u);
+}
+
+/* Pop the next event into record[0..3]. Returns 1 when an event was written,
+   0 when none is ready, or an error. */
+static inline uint32_t sver_window_get_event(uint32_t window, uint32_t record[4]) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_GET_EVENT, window,
+                        (uint32_t)(uintptr_t)record, SVER_EVENT_BYTES, 0u);
+}
+
+/* Sleep until the window has an event. Returns 0 or an error. */
+static inline uint32_t sver_window_wait_event(uint32_t window) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_WAIT_EVENT, window, 0u, 0u, 0u);
+}
+
+/* Create or update a control. Returns 0 or an error. */
+static inline uint32_t sver_control_set(uint32_t window, uint32_t kind, uint32_t id,
+                                        uint16_t x, uint16_t y, uint16_t width,
+                                        uint16_t height, sver_str label) {
+    uint32_t desc[4];
+    desc[0] = kind;
+    desc[1] = id;
+    desc[2] = ((uint32_t)y << 16) | (uint32_t)x;
+    desc[3] = ((uint32_t)height << 16) | (uint32_t)width;
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET, window, (uint32_t)(uintptr_t)desc,
+                        (uint32_t)(uintptr_t)label.ptr, label.len);
+}
+
+/* Remove control id. Returns 0 or an error. */
+static inline uint32_t sver_control_remove(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_REMOVE, window, id, 0u, 0u);
+}
+
+/* Read control text into buf. Returns the byte count or an error. */
+static inline uint32_t sver_control_get_text(uint32_t window, uint32_t id, char *buf,
+                                             uint32_t len) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_GET_TEXT, window, id,
+                        (uint32_t)(uintptr_t)buf, len);
+}
+
+/* Set control text with mode flags (SVER_TEXT_*). Returns 0 or an error. */
+static inline uint32_t sver_control_set_text_mode(uint32_t window, uint32_t id,
+                                                  sver_str text, uint32_t mode) {
+    uint32_t packed = (mode << 16) | (text.len & 0xffffu);
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET_TEXT, window, id,
+                        (uint32_t)(uintptr_t)text.ptr, packed);
+}
+
+/* Set control text and replace the old text. Returns 0 or an error. */
+static inline uint32_t sver_control_set_text(uint32_t window, uint32_t id, sver_str text) {
+    return sver_control_set_text_mode(window, id, text, SVER_TEXT_REPLACE);
+}
+
+/* Remove all items from a list control. Returns 0 or an error. */
+static inline uint32_t sver_control_list_clear(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_LIST_CLEAR, window, id, 0u, 0u);
+}
+
+/* Append an item to a list control. Returns 0 or an error. */
+static inline uint32_t sver_control_list_add(uint32_t window, uint32_t id, sver_str item) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_LIST_ADD, window, id,
+                        (uint32_t)(uintptr_t)item.ptr, item.len);
+}
+
+/* Set the content height in pixels of a scroll area. Returns 0 or an error. */
+static inline uint32_t sver_control_scroll_set(uint32_t window, uint32_t id,
+                                               uint32_t content_height) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SCROLL_SET, window, id, content_height, 0u);
+}
+
+/* Read the scroll position in pixels of a scroll area. Returns the position or an error. */
+static inline uint32_t sver_control_scroll_get(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SCROLL_GET, window, id, 0u, 0u);
+}
+
+/* Set a check box or radio on (1) or off (0). Returns 0 or an error. */
+static inline uint32_t sver_control_set_checked(uint32_t window, uint32_t id, int on) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET_CHECKED, window, id, on ? 1u : 0u, 0u);
+}
+
+/* Read a check box or radio state. Returns 1 (on), 0 (off) or an error. */
+static inline uint32_t sver_control_get_checked(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_GET_CHECKED, window, id, 0u, 0u);
+}
+
+/* Set the radio group of a radio control. Returns 0 or an error. */
+static inline uint32_t sver_control_set_group(uint32_t window, uint32_t id, uint32_t group) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET_GROUP, window, id, group, 0u);
+}
+
+/* Show a dialog. The answer arrives later as a SVER_EVENT_DIALOG event.
+   kind is SVER_DIALOG_ALERT or SVER_DIALOG_CONFIRM. Returns 0 or an error. */
+static inline uint32_t sver_dialog_request(uint32_t window, uint32_t kind, uint32_t buttons,
+                                           sver_str title, sver_str message) {
+    uint32_t desc[4];
+    desc[0] = (uint32_t)(uintptr_t)title.ptr;
+    desc[1] = title.len;
+    desc[2] = (uint32_t)(uintptr_t)message.ptr;
+    desc[3] = message.len;
+    return sver_syscall(SVER_SYSCALL_DIALOG_REQUEST, window, kind, buttons,
+                        (uint32_t)(uintptr_t)desc);
+}
+
+/* Show an alert dialog with one OK button. Returns 0 or an error. */
+static inline uint32_t sver_alert(uint32_t window, sver_str title, sver_str message) {
+    return sver_dialog_request(window, SVER_DIALOG_ALERT, 0u, title, message);
+}
+
+/* Show a confirm dialog with the given button mask. Returns 0 or an error. */
+static inline uint32_t sver_confirm(uint32_t window, sver_str title, sver_str message,
+                                    uint32_t buttons) {
+    return sver_dialog_request(window, SVER_DIALOG_CONFIRM, buttons, title, message);
+}
+
+/* Set the window menu bar from a packed definition. An empty slice clears it. */
+static inline uint32_t sver_menubar_set(uint32_t window, const void *data, uint32_t len) {
+    return sver_syscall(SVER_SYSCALL_MENUBAR_SET, window, (uint32_t)(uintptr_t)data,
+                        len, 0u);
+}
+
+#endif
