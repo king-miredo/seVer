@@ -39,6 +39,7 @@ use sver_abi::{
 use sver_abi::ui::{UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
 mod apps;
+mod cpu;
 mod files;
 mod info;
 mod mem;
@@ -52,7 +53,7 @@ const BOOT_STACK_SIZE: usize = 16 * 1024;
 const TRAP_STACK_SIZE: usize = 16 * 1024;
 
 /// Number of process slots.
-const MAX_PROCS: usize = 8;
+pub(crate) const MAX_PROCS: usize = 8;
 
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
@@ -395,6 +396,7 @@ extern "C" fn enter_idle() -> ! {
 
 fn idle_loop() -> ! {
     loop {
+        cpu::enter_idle();
         publish_wake_deadline();
         unsafe {
             asm!("wfi", options(nomem, nostack));
@@ -434,6 +436,7 @@ extern "C" fn kernel_main() -> ! {
     window::init();
     mem::init();
     settings::load_at_boot();
+    cpu::init();
     apps::load_app_list();
     if apps::queue_boot_apps() > 0 {
         arm_timer_now();
@@ -562,7 +565,12 @@ fn handle_timer(frame: *mut TrapFrame) {
     let state = unsafe { &mut *STATE.0.get() };
     let current = state.current;
     match next_runnable(state, current) {
-        Some(next) => switch_to(state, frame, next),
+        Some(next) => {
+            if from_idle {
+                cpu::leave_idle();
+            }
+            switch_to(state, frame, next)
+        }
         None if !from_idle => enter_idle(),
         None => {}
     }

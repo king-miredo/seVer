@@ -51,6 +51,8 @@ pub(crate) fn info_text(
         name::RAM_TOTAL => format_u32(mem::ram_size() as u32, &mut text),
         name::RAM_FREE => format_u32(mem::free_bytes() as u32, &mut text),
         name::PROCESS_COUNT => format_u32(process_count, &mut text),
+        name::PROCESS_MAX => format_u32(crate::MAX_PROCS as u32, &mut text),
+        name::CPU_BUSY_MS => format_u64(crate::cpu::busy_ms(), &mut text),
         name::HOST_WIDTH | name::HOST_HEIGHT => {
             let mut host_text = [0u8; info::TEXT_MAX];
             let host_len = window::host_info_text(query, &mut host_text);

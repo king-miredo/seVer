@@ -29,6 +29,11 @@ pub mod name {
     pub const RAM_FREE: &[u8] = b"ram.free";
     /// Live processes, 0 to 8. Format: decimal.
     pub const PROCESS_COUNT: &[u8] = b"process.count";
+    /// Process slot count (the most live processes). Format: decimal.
+    pub const PROCESS_MAX: &[u8] = b"process.max";
+    /// Host milliseconds the guest CPU was not idle since boot. Format:
+    /// decimal.
+    pub const CPU_BUSY_MS: &[u8] = b"cpu.busy_ms";
     /// Usable host screen width in physical pixels, 0 when unknown. Answered
     /// by the runner. Format: decimal.
     pub const HOST_WIDTH: &[u8] = b"host.width";
@@ -43,7 +48,7 @@ mod tests {
 
     #[test]
     fn names_fit_the_limit_and_are_distinct() {
-        let names: [&[u8]; 10] = [
+        let names: [&[u8]; 12] = [
             name::SCREEN_WIDTH,
             name::SCREEN_HEIGHT,
             name::SCREEN_SCALE,
@@ -52,6 +57,8 @@ mod tests {
             name::RAM_TOTAL,
             name::RAM_FREE,
             name::PROCESS_COUNT,
+            name::PROCESS_MAX,
+            name::CPU_BUSY_MS,
             name::HOST_WIDTH,
             name::HOST_HEIGHT,
         ];

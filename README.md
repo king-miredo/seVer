@@ -16,6 +16,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
   - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
+  - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
   - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
   - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
@@ -491,6 +492,7 @@ Build an app from its folder with cargo alone if needed:
 (cd apps/controls && cargo build --release)
 (cd apps/settings && cargo build --release)
 (cd apps/shell && cargo build --release)
+(cd apps/monitor && cargo build --release)
 ```
 
 To try the bouncing balls demo, build and install `apps/balls` into a volume:
@@ -508,6 +510,20 @@ waits with `window_wait_event` timeout for the next 16 ms frame or an earlier
 event, so the balls keep the same speed on any host. Repeat `--run balls` or
 pick the app again in the `Apps` menu to run several copies; their frames
 share the same screen update slots.
+
+To try the resource monitor, build and install `apps/monitor`:
+
+```sh
+./target/release/sver app build apps/monitor
+mkdir -p /tmp/sver-monitor
+./target/release/sver app install --folder /tmp/sver-monitor apps/monitor
+./target/release/sver --folder /tmp/sver-monitor --run monitor kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The window shows six label rows: screen size, scale and mode, host area, free and
+total RAM, CPU use, live and maximum processes, and uptime. The labels update
+once a second. CPU use is the share of host time the guest CPU was not idle in
+the last second. Click the `x` close box to exit.
 
 To try the controls demo instead, build and install `apps/controls` into a
 volume:
