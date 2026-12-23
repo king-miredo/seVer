@@ -621,6 +621,9 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
 
 fn run(config: Config) -> Result<u8, String> {
     let mut machine = prepare_machine(&config)?;
+    machine
+        .bus
+        .set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     ui.set_start_apps(config.run_apps.clone());
 

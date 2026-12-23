@@ -1959,6 +1959,34 @@ fn input_registers_queue_keys_and_report_mouse() {
 }
 
 #[test]
+fn clock_source_refreshes_monotonic_millis_on_read() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        NOW.load(Ordering::Relaxed)
+    }
+
+    let mut machine = Machine::new(64 * 1024);
+    machine.bus.set_clock_source(Some(now));
+    NOW.store(0x0000_0001_0000_0002, Ordering::Relaxed);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 2);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 1);
+
+    // A new host time shows up on the next read, with no chunk boundary.
+    NOW.store(0x0000_0001_0000_0005, Ordering::Relaxed);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 5);
+    NOW.store(0x0000_0002_0000_0001, Ordering::Relaxed);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 2);
+
+    // Without a source, reads keep the last stored count.
+    machine.bus.set_clock_source(None);
+    NOW.store(99, Ordering::Relaxed);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 1);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 2);
+}
+
+#[test]
 fn wall_clock_registers_are_read_only_and_32_bit() {
     let mut machine = Machine::new(64 * 1024);
     assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0);

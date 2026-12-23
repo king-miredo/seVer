@@ -89,8 +89,10 @@ pending while `mtime >= mtimecmp`. When supervisor code runs `wfi` with no
 interrupt pending, the VM stops and the runner waits on SDL events. The runner
 runs the VM again when the guest has events to handle, and makes the timer
 interrupt pending for that wake. The RAM size register and the
-wall-clock registers are read-only and supervisor-only. The runner sets them from the host clock before each run
-chunk. Values start at 0. Other widths and writes fault. The millisecond
+wall-clock registers are read-only and supervisor-only. In normal runs the
+runner gives the VM a host clock source: a read of either millisecond register
+refreshes the stored count from the host clock first, and the runner also
+sets the wall clock before each run chunk. Values start at 0. Other widths and writes fault. The millisecond
 registers hold a 64-bit monotonic host millisecond count. It starts at 0 when
 the runner starts, does not follow the wall clock, and keeps counting while the
 guest waits in `wfi`. Apps read it with the `clock_millis` syscall (40): `a0`

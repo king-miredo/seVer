@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -414,7 +414,10 @@ pub struct Bus {
     timer: Timer,
     wall_clock: u64,
     utc_offset_minutes: i32,
-    monotonic_millis: u64,
+    monotonic_millis: Cell<u64>,
+    /// Optional host clock source in monotonic milliseconds. When set, a read
+    /// of the millisecond clock registers refreshes the count first.
+    clock_source: Option<fn() -> u64>,
     draw_list_addr: u32,
     draw_list_len: u32,
     draw_status: u32,
@@ -472,7 +475,8 @@ impl Bus {
             timer: Timer::new(),
             wall_clock: 0,
             utc_offset_minutes: 0,
-            monotonic_millis: 0,
+            monotonic_millis: Cell::new(0),
+            clock_source: None,
             draw_list_addr: 0,
             draw_list_len: 0,
             draw_status: draw_status::OK,
@@ -636,7 +640,15 @@ impl Bus {
     /// Set the monotonic host millisecond count. The count does not follow
     /// the wall clock.
     pub fn set_monotonic_millis(&mut self, millis: u64) {
-        self.monotonic_millis = millis;
+        self.monotonic_millis.set(millis);
+    }
+
+    /// Set the host clock source in monotonic milliseconds. When set, each
+    /// read of the millisecond clock registers refreshes the count from the
+    /// host clock. `None` keeps the stored value (used by tests and the
+    /// debugger).
+    pub fn set_clock_source(&mut self, source: Option<fn() -> u64>) {
+        self.clock_source = source;
     }
 
     /// Add one keyboard event word to the input queue. Event 0 and events
@@ -821,8 +833,17 @@ impl Bus {
             WALL_CLOCK_SECONDS_LO => Ok(self.wall_clock as u32),
             WALL_CLOCK_SECONDS_HI => Ok((self.wall_clock >> 32) as u32),
             WALL_CLOCK_OFFSET_MIN => Ok(self.utc_offset_minutes as u32),
-            WALL_CLOCK_MILLIS_LO => Ok(self.monotonic_millis as u32),
-            WALL_CLOCK_MILLIS_HI => Ok((self.monotonic_millis >> 32) as u32),
+            WALL_CLOCK_MILLIS_LO | WALL_CLOCK_MILLIS_HI => {
+                if let Some(source) = self.clock_source {
+                    self.monotonic_millis.set(source());
+                }
+                let millis = self.monotonic_millis.get();
+                Ok(if addr == WALL_CLOCK_MILLIS_LO {
+                    millis as u32
+                } else {
+                    (millis >> 32) as u32
+                })
+            }
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
             UI_REQUEST_RING => Ok(self.ui_request_ring),
             UI_EVENT_RING => Ok(self.ui_event_ring),
