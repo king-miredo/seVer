@@ -4,7 +4,7 @@ use std::rc::Rc;
 use sver_vm::{
     BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
-    DebugEvent, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RunResult, TIMER_MTIMECMP_HI,
+    DebugEvent, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RAM_SIZE_ADDR, RunResult, TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
     WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
 };
@@ -455,6 +455,18 @@ fn ram_is_sparse_and_supports_the_full_range() {
     assert_eq!(machine.bus.read8(RAM_BASE + 4095).unwrap(), 0xcc);
     assert_eq!(machine.bus.read8(RAM_BASE + 4096).unwrap(), 0xbb);
     assert_eq!(machine.bus.read8(RAM_BASE + 4097).unwrap(), 0xaa);
+    // The RAM size register reports the configured size and is read-only,
+    // 32-bit access only.
+    assert_eq!(machine.bus.read32(RAM_SIZE_ADDR).unwrap(), MAX_RAM_SIZE as u32);
+    assert!(machine.bus.write32(RAM_SIZE_ADDR, 0).is_err());
+    assert!(machine.bus.read8(RAM_SIZE_ADDR).is_err());
+    assert!(machine.bus.read16(RAM_SIZE_ADDR).is_err());
+}
+
+#[test]
+fn ram_size_register_follows_the_configured_size() {
+    let machine = Machine::new(16 * 1024 * 1024);
+    assert_eq!(machine.bus.read32(RAM_SIZE_ADDR).unwrap(), 16 * 1024 * 1024);
 }
 
 #[test]

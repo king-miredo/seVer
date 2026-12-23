@@ -23,7 +23,8 @@ use sver_abi::ui::{UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQ
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_WIDTH,
-    FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, TIMER_BASE, TIMER_MTIMECMP_HI,
+    FRAMEBUFFER_BASE, HALT_ADDR, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE,
+    TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_OFFSET_MIN,
     WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
@@ -659,7 +660,8 @@ impl Bus {
     }
 
     fn in_any_device_regs(addr: u32) -> bool {
-        Self::in_display_regs(addr)
+        addr == RAM_SIZE_ADDR
+            || Self::in_display_regs(addr)
             || Self::in_timer_regs(addr)
             || Self::in_draw_regs(addr)
             || Self::in_input_regs(addr)
@@ -714,6 +716,7 @@ impl Bus {
         match addr {
             CONSOLE_ADDR => Err(BusError::BadAccess { addr }),
             HALT_ADDR | DISPLAY_PRESENT | DRAW_GO | SURFACE_CMD => Ok(0),
+            RAM_SIZE_ADDR => Ok(self.ram.len() as u32),
             DISPLAY_WIDTH => Ok(self.display.width),
             DISPLAY_HEIGHT => Ok(self.display.height),
             DISPLAY_MODE => Ok(self.display.mode.as_register()),
@@ -803,6 +806,7 @@ impl Bus {
     pub fn write32(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
         match addr {
             CONSOLE_ADDR => Err(BusError::BadAccess { addr }),
+            RAM_SIZE_ADDR => Err(BusError::BadAccess { addr }),
             HALT_ADDR => {
                 self.halted = Some(value as u8);
                 Ok(())

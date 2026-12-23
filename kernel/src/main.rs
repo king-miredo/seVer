@@ -38,6 +38,7 @@ use sver_abi::{
 
 mod apps;
 mod files;
+mod mem;
 mod settings;
 mod window;
 
@@ -48,7 +49,7 @@ const BOOT_STACK_SIZE: usize = 16 * 1024;
 const TRAP_STACK_SIZE: usize = 16 * 1024;
 
 /// Number of process slots.
-const MAX_PROCS: usize = 4;
+const MAX_PROCS: usize = 8;
 
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
@@ -116,6 +117,8 @@ struct Process {
     exit_codes: [u32; MAX_PROCS],
     exit_head: u32,
     exit_count: u32,
+    /// Physical base addresses of the process user pages. 0 means none.
+    user_pages: [u32; USER_PAGES_PER_PROC],
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
@@ -136,6 +139,7 @@ impl Process {
             exit_codes: [0; MAX_PROCS],
             exit_head: 0,
             exit_count: 0,
+            user_pages: [0; USER_PAGES_PER_PROC],
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
@@ -210,28 +214,8 @@ impl PageTable {
     }
 }
 
-/// A 4 KiB physical page for user code or data.
-#[repr(C, align(4096))]
-struct UserPage(UnsafeCell<[u8; 4096]>);
-
-// SAFETY: user pages are set up before interrupts are enabled and then only
-// accessed by their process or read by the kernel.
-unsafe impl Sync for UserPage {}
-
-impl UserPage {
-    const fn new() -> Self {
-        Self(UnsafeCell::new([0; 4096]))
-    }
-
-    fn addr(&self) -> u32 {
-        self.0.get() as *const _ as u32
-    }
-}
-
 static ROOT_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
 static L0_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
-static USER_PAGES: [[UserPage; USER_PAGES_PER_PROC]; MAX_PROCS] =
-    [const { [const { UserPage::new() }; USER_PAGES_PER_PROC] }; MAX_PROCS];
 
 /// Set the boot stack, clear `.bss`, then enter the Rust kernel entry.
 #[unsafe(naked)]
@@ -411,6 +395,7 @@ extern "C" fn kernel_main() -> ! {
     }
 
     window::init();
+    mem::init();
     settings::load_at_boot();
     apps::load_app_list();
     if apps::queue_boot_apps() > 0 {
@@ -595,6 +580,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             state.processes[current].active = false;
             state.processes[current].waiting = false;
             state.processes[current].wait_child = false;
+            mem::free_user_pages(&mut state.processes[current].user_pages);
             files::close_owned_by(current);
             window::close_owned_by(current);
             settings::cancel_preview(state);

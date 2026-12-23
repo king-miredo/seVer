@@ -44,6 +44,8 @@ pub const MAX_RAM_SIZE: usize = 2 * 1024 * 1024 * 1024;
 pub const CONSOLE_ADDR: u32 = 0x1000_0000;
 /// 32-bit store: stop the machine. The low byte is the exit code.
 pub const HALT_ADDR: u32 = 0x1000_0004;
+/// Read-only: configured RAM size in bytes. 32-bit load, supervisor only.
+pub const RAM_SIZE_ADDR: u32 = 0x1000_0008;
 /// Display registers start here. Each register is one 32-bit word.
 pub const DISPLAY_BASE: u32 = 0x1000_0100;
 /// Read-only: framebuffer width in pixels.
@@ -307,6 +309,8 @@ mod tests {
         assert_eq!(WALL_CLOCK_SECONDS_HI, WALL_CLOCK_BASE + 4);
         assert_eq!(WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_BASE + 8);
         assert_eq!(WALL_CLOCK_REGS_END, WALL_CLOCK_BASE + 12);
+        assert_eq!(RAM_SIZE_ADDR, 0x1000_0008);
+        assert!(RAM_SIZE_ADDR < DISPLAY_BASE);
     }
 
     #[test]

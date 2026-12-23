@@ -21,13 +21,13 @@ use sver_abi::ui::{
     APP_ENTRY_BYTES, APP_ENTRY_ID_MAX, APP_ENTRY_NAME_MAX, APP_TABLE_MAX, UI_APP_TABLE,
 };
 use sver_abi::{
-    DEFAULT_RAM_SIZE, DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE,
-    USER_ROOT_ENTRIES, USER_SPACE_BASE,
+    DEVICE_ROOT_ENTRIES, KERNEL_BASE, KERNEL_ROOT_ENTRIES, SUPERPAGE_SIZE, USER_ROOT_ENTRIES,
+    USER_SPACE_BASE,
 };
 
 use crate::{
     L0_TABLES, PTE_A, PTE_D, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, Process, ROOT_TABLES, STATE,
-    TrapFrame, USER_AREA_SIZE, USER_PAGES, USER_PAGES_PER_PROC, USER_PAGE_SIZE,
+    TrapFrame, USER_AREA_SIZE, USER_PAGES_PER_PROC, USER_PAGE_SIZE,
 };
 
 /// Largest ELF file accepted for an app.
@@ -340,12 +340,6 @@ fn clear_slot(slot: usize) {
             l0.write(index, 0);
         }
     }
-    for page in 0..USER_PAGES_PER_PROC {
-        let addr = USER_PAGES[slot][page].addr();
-        for offset in (0..USER_PAGE_SIZE).step_by(4) {
-            crate::write32(addr + offset as u32, 0);
-        }
-    }
 }
 
 fn setup_root(slot: usize) {
@@ -360,7 +354,7 @@ fn setup_root(slot: usize) {
             );
         }
     }
-    let kernel_pages = DEFAULT_RAM_SIZE / SUPERPAGE_SIZE as usize;
+    let kernel_pages = crate::mem::ram_size().div_ceil(SUPERPAGE_SIZE as usize);
     for page in 0..kernel_pages {
         let entry = KERNEL_ROOT_ENTRIES.start + page;
         let pa = KERNEL_BASE + (page as u32) * SUPERPAGE_SIZE;
@@ -391,7 +385,12 @@ fn read_full(handle: u32, buf: &mut [u8]) -> Result<usize, AppError> {
     Ok(total)
 }
 
-fn copy_file_chunk(slot: usize, segments: &[Segment], chunk_offset: u32, chunk: &[u8]) {
+fn copy_file_chunk(
+    pages: &[u32; USER_PAGES_PER_PROC],
+    segments: &[Segment],
+    chunk_offset: u32,
+    chunk: &[u8],
+) {
     let chunk_end = chunk_offset + chunk.len() as u32;
     for segment in segments {
         if segment.filesz == 0 {
@@ -408,23 +407,33 @@ fn copy_file_chunk(slot: usize, segments: &[Segment], chunk_offset: u32, chunk: 
             let source = (file_offset - chunk_offset) as usize;
             let va = segment.vaddr + (file_offset - segment.offset);
             let page = ((va - USER_SPACE_BASE) as usize) / USER_PAGE_SIZE;
-            let pa = USER_PAGES[slot][page].addr() + (va & 0xfff);
+            let pa = pages[page] + (va & 0xfff);
             crate::write8(pa, chunk[source]);
         }
     }
 }
 
-fn load_elf(slot: usize, path: &[u8], file_size: u32) -> Result<u32, AppError> {
+fn load_elf(
+    slot: usize,
+    pages: &[u32; USER_PAGES_PER_PROC],
+    path: &[u8],
+    file_size: u32,
+) -> Result<u32, AppError> {
     let handle = crate::files::kernel_open(path);
     if is_error(handle) {
         return Err(map_error(handle));
     }
-    let result = load_elf_stream(slot, handle, file_size);
+    let result = load_elf_stream(slot, pages, handle, file_size);
     let _ = crate::files::kernel_close(handle);
     result
 }
 
-fn load_elf_stream(slot: usize, handle: u32, file_size: u32) -> Result<u32, AppError> {
+fn load_elf_stream(
+    slot: usize,
+    pages: &[u32; USER_PAGES_PER_PROC],
+    handle: u32,
+    file_size: u32,
+) -> Result<u32, AppError> {
     if file_size < 52 || file_size as usize > MAX_ELF_FILE {
         return Err(AppError::BadCommand);
     }
@@ -533,7 +542,7 @@ fn load_elf_stream(slot: usize, handle: u32, file_size: u32) -> Result<u32, AppE
             return Err(AppError::BadCommand);
         }
         if flags != 0 {
-            let pa = USER_PAGES[slot][page].addr();
+            let pa = pages[page];
             unsafe {
                 L0_TABLES[slot].write(
                     page,
@@ -543,7 +552,7 @@ fn load_elf_stream(slot: usize, handle: u32, file_size: u32) -> Result<u32, AppE
         }
     }
 
-    copy_file_chunk(slot, &segments[..segment_count], 0, &chunk[..first_len]);
+    copy_file_chunk(pages, &segments[..segment_count], 0, &chunk[..first_len]);
     let mut file_pos = first_len as u32;
     while (file_pos as usize) < file_size as usize {
         let remaining = file_size as usize - file_pos as usize;
@@ -552,7 +561,7 @@ fn load_elf_stream(slot: usize, handle: u32, file_size: u32) -> Result<u32, AppE
         if count == 0 {
             return Err(AppError::BadCommand);
         }
-        copy_file_chunk(slot, &segments[..segment_count], file_pos, &chunk[..count]);
+        copy_file_chunk(pages, &segments[..segment_count], file_pos, &chunk[..count]);
         file_pos += count as u32;
     }
     Ok(entry)
@@ -580,7 +589,17 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), Ap
 
     clear_slot(slot);
     setup_root(slot);
-    let entry = load_elf(slot, &path[..len], size)?;
+    let mut user_pages = [0u32; USER_PAGES_PER_PROC];
+    if !crate::mem::alloc_user_pages(&mut user_pages) {
+        return Err(AppError::NoSpace);
+    }
+    let entry = match load_elf(slot, &user_pages, &path[..len], size) {
+        Ok(entry) => entry,
+        Err(error) => {
+            crate::mem::free_user_pages(&mut user_pages);
+            return Err(error);
+        }
+    };
     let satp = (1 << 31) | (ROOT_TABLES[slot].addr() >> 12);
     let mut frame = TrapFrame::new();
     frame.regs[2] = USER_SPACE_BASE + USER_AREA_SIZE as u32;
@@ -591,6 +610,7 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), Ap
     process.active = true;
     process.arg[..arg.len()].copy_from_slice(arg);
     process.arg_len = arg.len() as u32;
+    process.user_pages = user_pages;
     let state = unsafe { &mut *STATE.0.get() };
     let id = state.next_id;
     state.next_id = if state.next_id == u32::MAX {

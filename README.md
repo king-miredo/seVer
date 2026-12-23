@@ -10,7 +10,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window, feeds keyboard/mouse input, and has the app CLI (`src/app.rs`), debug monitor (`src/debug.rs`), image backend/tools (`src/image.rs`), host UI service (`src/ui.rs`: windows, task bar, input, UI channel) and folder backend (`src/folder.rs`).
-- `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to four user-mode processes with their own page tables, switches them on the timer interrupt, handles draw, window, file and app syscalls, and forwards window requests to the host UI service through rings in kernel RAM. It builds to a flat binary at `0x8000_0000`.
+- `kernel/` - seVer kernel in `no_std` Rust. It boots in supervisor mode, reads app manifests and ELF files from `<volume>/apps`, runs up to eight user-mode processes with their own page tables and user pages from a RAM page allocator, switches them on the timer interrupt, handles draw, window, file and app syscalls, and forwards window requests to the host UI service through rings in kernel RAM. It builds to a flat binary at `0x8000_0000`.
 - `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
@@ -60,6 +60,7 @@ Device map:
 | `0x8000_0000` | RAM (16 MB by default; design max 2 GB) | 8, 16 or 32-bit load/store, any alignment |
 | `0x1000_0000` | Console | 8-bit: store writes the byte to stdout, load returns 0 |
 | `0x1000_0004` | Halt | 32-bit: store stops the machine, low byte is the exit code; load returns 0 |
+| `0x1000_0008` | RAM size | 32-bit load: configured RAM size in bytes |
 | `0x1000_0100` | Display width in pixels | 32-bit load |
 | `0x1000_0104` | Display height in pixels | 32-bit load |
 | `0x1000_0108` | Present | 32-bit store asks the runner to show a frame; load returns 0 |
@@ -83,8 +84,8 @@ The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
 pending while `mtime >= mtimecmp`. When supervisor code runs `wfi` with no
 interrupt pending, the VM stops and the runner waits on SDL events. The runner
 runs the VM again when the guest has events to handle, and makes the timer
-interrupt pending for that wake. The wall-clock registers are read-only and
-supervisor-only. The runner sets them from the host clock before each run
+interrupt pending for that wake. The RAM size register and the
+wall-clock registers are read-only and supervisor-only. The runner sets them from the host clock before each run
 chunk. Values start at 0. Other widths and writes fault.
 
 The UI channel at `0x1000_0700` links the kernel and the host UI service.
