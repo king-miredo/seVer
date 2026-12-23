@@ -392,7 +392,11 @@ extern "C" fn kernel_main() -> ! {
     window::init();
     settings::load_at_boot();
     apps::load_app_list();
-    arm_timer();
+    if apps::queue_boot_apps() > 0 {
+        arm_timer_now();
+    } else {
+        arm_timer();
+    }
     write_csr_sie(read_csr_sie() | (1 << 5));
     enter_idle();
 }
@@ -414,6 +418,13 @@ fn copy_frame(dst: *mut TrapFrame, src: *const TrapFrame) {
 /// Build a Sv32 leaf or pointer PTE from a physical address and flags.
 fn pte(pa: u32, flags: u32) -> u32 {
     ((pa >> 12) << 10) | flags
+}
+
+/// Make the timer interrupt pending now, so the first idle trap starts queued
+/// boot apps.
+fn arm_timer_now() {
+    write32(TIMER_MTIMECMP_HI, 0);
+    write32(TIMER_MTIMECMP_LO, 0);
 }
 
 /// Set `mtimecmp` to the current `mtime` plus `TIMER_INTERVAL`.

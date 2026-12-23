@@ -9,7 +9,8 @@
 use core::cell::UnsafeCell;
 
 use sver_abi::app::{
-    APP_ARG_MAX, APP_FOLDER, APP_ID_MAX, APP_NAME_MAX, MANIFEST_MAX, MANIFEST_NAME,
+    APP_ARG_MAX, APP_FOLDER, APP_ID_MAX, APP_NAME_MAX, BOOT_FILE, BOOT_MAX, MANIFEST_MAX,
+    MANIFEST_NAME,
 };
 use sver_abi::file::{self, FILE_IO_MAX, FILE_LIST_HEADER_BYTES, FILE_PATH_MAX, list_entry_bytes};
 use sver_abi::syscall::{
@@ -48,6 +49,7 @@ unsafe impl<const N: usize> Sync for Buf<N> {}
 
 static LIST_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
 static MANIFEST_BUF: Buf<MANIFEST_MAX> = Buf(UnsafeCell::new([0; MANIFEST_MAX]));
+static BOOT_BUF: Buf<BOOT_MAX> = Buf(UnsafeCell::new([0; BOOT_MAX]));
 static CHUNK_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
 
 #[repr(C)]
@@ -96,6 +98,10 @@ fn list_buf() -> &'static mut [u8] {
 
 fn manifest_buf() -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(MANIFEST_BUF.0.get().cast::<u8>(), MANIFEST_MAX) }
+}
+
+fn boot_buf() -> &'static mut [u8] {
+    unsafe { core::slice::from_raw_parts_mut(BOOT_BUF.0.get().cast::<u8>(), BOOT_MAX) }
 }
 
 fn chunk_buf() -> &'static mut [u8] {
@@ -658,6 +664,73 @@ pub fn load_app_list() {
         }
     }
     crate::write32(UI_APP_TABLE, APP_TABLE.0.get() as u32);
+}
+
+fn write_boot_error(prefix: &str, id: &[u8]) {
+    crate::console::write_str(prefix);
+    for &byte in id {
+        crate::console::put_byte(byte);
+    }
+    crate::console::put_byte(b'\n');
+}
+
+/// Read the volume file `boot` and queue the listed app ids for launch on the
+/// first timer tick. Lines hold app ids (folder names under `apps/`); blank
+/// lines and `#` comment lines are ignored. Unknown ids print a message and
+/// are skipped. Returns the number of queued apps.
+pub fn queue_boot_apps() -> usize {
+    if !crate::files::available() {
+        return 0;
+    }
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    if crate::files::kernel_stat(BOOT_FILE, &mut kind, &mut size) != 0 {
+        return 0;
+    }
+    if kind != file::kind::FILE || size as usize > BOOT_MAX {
+        crate::console::write_str("kernel: bad boot file\n");
+        return 0;
+    }
+    if size == 0 {
+        return 0;
+    }
+    let handle = crate::files::kernel_open(BOOT_FILE);
+    if is_error(handle) {
+        crate::console::write_str("kernel: bad boot file\n");
+        return 0;
+    }
+    let buf = boot_buf();
+    let mut total = 0usize;
+    while total < size as usize {
+        let count = crate::files::kernel_read(handle, &mut buf[total..size as usize]);
+        if is_error(count) || count == 0 {
+            let _ = crate::files::kernel_close(handle);
+            crate::console::write_str("kernel: bad boot file\n");
+            return 0;
+        }
+        total += count as usize;
+    }
+    let _ = crate::files::kernel_close(handle);
+    let mut queued = 0usize;
+    for raw_line in buf[..total].split(|&byte| byte == b'\n') {
+        let id = trim(raw_line);
+        if id.is_empty() || id[0] == b'#' {
+            continue;
+        }
+        let table = unsafe { &*APP_TABLE.0.get() };
+        let index = (0..table.count as usize).find(|&i| {
+            let entry = &table.entries[i];
+            entry.id_len as usize == id.len() && &entry.id[..id.len()] == id
+        });
+        match index {
+            Some(index) if valid_id(id) => {
+                crate::window::queue_launch(index as u32);
+                queued += 1;
+            }
+            _ => write_boot_error("kernel: boot app not found: ", id),
+        }
+    }
+    queued
 }
 
 /// Start app `index` from the app table with an empty argument.

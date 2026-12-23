@@ -200,7 +200,13 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 - `--run <app>` starts an app after boot. Repeat it for more apps. The value
   matches the app folder id or the manifest `name` without case, for example
   `--run editor`. Unknown names print `sver: app not found: <name>`. The kernel
-  starts no apps at boot without `--run`.
+  starts no apps at boot without `--run` or a `boot` file.
+- Boot apps come from the volume file `boot` at the root. It is plain text
+  up to 512 bytes with one app id (the folder name under `apps/`) per line,
+  for example `editor`. Blank lines and lines that start with `#` are ignored.
+  The kernel starts each listed app with an empty argument, in file order.
+  Unknown ids print `kernel: boot app not found: <id>` and are skipped. A
+  missing file starts no apps. Boot apps start before `--run` apps.
 
 ## App projects and SDK
 
@@ -425,11 +431,13 @@ to move focus and Enter or Space to press it; Escape chooses Cancel. The app
 prints each read-back count, name text, check box state, radio state, selected
 list item, scroll position and dialog answer to the console.
 
-The kernel starts no apps at boot. The desktop shows an empty background and
-the task bar. Click `Apps` at the left of the task bar to open a menu of the
-apps in `/apps`, then click an app to start it. Click an app again to start
-another copy. Use `--run <app>` (repeatable) to start apps at boot for debug
-and tests. At boot the kernel reads the volume file `settings` (plain
+At boot the kernel starts the apps listed in the volume file `boot` (one app
+id per line, for example `editor`). Without that file it starts no apps and
+the desktop shows an empty background and the task bar. Click `Apps` at the
+left of the task bar to open a menu of the apps in `/apps`, then click an app
+to start it. Click an app again to start another copy. Use `--run <app>`
+(repeatable) to start apps at boot for debug and tests; boot apps start
+first. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
 the screen mode and palette before apps start; a missing or bad file means
 gray mode and a black-to-white palette. Settings shows a screen mode label,
@@ -494,3 +502,7 @@ Make an image volume with the test apps and run the kernel on it:
 ./target/release/sver image import /tmp/disk.img /tmp/sver-share
 ./target/release/sver --image /tmp/disk.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
+
+To boot the image straight to Editor, put a file named `boot` in the folder
+with the line `editor`, then import the folder into the image. The kernel
+starts the listed apps at boot.

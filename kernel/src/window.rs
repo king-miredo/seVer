@@ -497,6 +497,12 @@ pub fn poll_events() {
     }
 }
 
+/// Queue an app table index for launch on the next timer tick.
+pub fn queue_launch(index: u32) {
+    let table = unsafe { &mut *table() };
+    table.push_launch(index);
+}
+
 /// Pop the next app launch request from the host UI service.
 pub fn next_launch() -> Option<u32> {
     let table = unsafe { &mut *table() };
