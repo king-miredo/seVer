@@ -9,6 +9,7 @@
 use core::cell::UnsafeCell;
 
 use sver_abi::draw::{self, HEADER_WORDS};
+use sver_abi::info;
 use sver_abi::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, DIALOG_CONFIRM,
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
@@ -631,6 +632,44 @@ pub fn control_remove(owner: usize, handle: u32, id: u32) -> u32 {
     } else {
         ERR_BAD_COMMAND
     }
+}
+
+/// Ask the host for a text info value. The name goes into the shared
+/// staging buffer; the host writes the text there and returns its length.
+/// Returns the text length, or an error. `out` receives the text.
+pub(crate) fn host_info_text(name: &[u8], out: &mut [u8]) -> u32 {
+    if name.len() > info::NAME_MAX || out.len() > info::TEXT_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let stage = stage_ptr();
+    unsafe {
+        for (index, &byte) in name.iter().enumerate() {
+            core::ptr::write_volatile(stage.add(index), byte);
+        }
+    }
+    let words = request_header(
+        request::INFO_TEXT,
+        0,
+        0,
+        name.len() as u32,
+        out.len() as u32,
+        stage_addr(),
+        0,
+    );
+    let length = post_and_wait(&words);
+    if is_error(length) {
+        return length;
+    }
+    let length = length as usize;
+    if length > out.len() {
+        return ERR_TOO_SMALL;
+    }
+    unsafe {
+        for (index, byte) in out.iter_mut().take(length).enumerate() {
+            *byte = core::ptr::read_volatile(stage.add(index));
+        }
+    }
+    length as u32
 }
 
 /// Copy the text of control `id` to the user buffer at `ptr`.

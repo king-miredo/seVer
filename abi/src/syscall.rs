@@ -142,6 +142,14 @@ pub const DISPLAY_SET_GEOMETRY: u32 = 39;
 /// buffer; the kernel writes the 64-bit little-endian count there and returns
 /// 0, or `ERR_BAD_BUFFER` when the buffer is not writable.
 pub const CLOCK_MILLIS: u32 = 40;
+/// Ask for one fact as text. `a0` is the name address, `a1` the name length,
+/// `a2` the output buffer address and `a3` the output buffer length. The
+/// kernel answers guest facts and forwards host facts to the runner. Returns
+/// the byte count written. An unknown name gives the text `info::NO_INFO`
+/// (`NO INFO`). A buffer too small for the text returns `ERR_TOO_SMALL` and
+/// writes nothing; bad user memory returns `ERR_BAD_BUFFER`. Names are at
+/// most `info::NAME_MAX` bytes and text at most `info::TEXT_MAX` bytes.
+pub const INFO_TEXT: u32 = 41;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -596,6 +604,21 @@ pub fn display_get_scale() -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn display_set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     call(DISPLAY_SET_GEOMETRY, width, height, scale, 0)
+}
+
+/// Ask for one fact as text. `name` is a query name from `crate::info::name`
+/// and `out` receives the UTF-8 text. Returns the byte count written, the
+/// text `info::NO_INFO` for an unknown name, `ERR_TOO_SMALL` when `out` is
+/// too small for the text, or `ERR_BAD_BUFFER` for bad user memory.
+#[cfg(target_arch = "riscv32")]
+pub fn info_text(name: &[u8], out: &mut [u8]) -> u32 {
+    call(
+        INFO_TEXT,
+        name.as_ptr() as u32,
+        name.len() as u32,
+        out.as_mut_ptr() as u32,
+        out.len() as u32,
+    )
 }
 
 /// Read the monotonic host millisecond count.

@@ -260,6 +260,14 @@ pub mod request {
     /// one window with the same group number form one group. The host replies
     /// 1 when it stored the group and 0 when the control is not a radio.
     pub const CONTROL_SET_GROUP: u32 = 17;
+    /// Ask the host for a text info value. `arg0` is the name byte length,
+    /// `arg1` is the output capacity, and `arg2` is the guest physical
+    /// address of the staging buffer in kernel RAM. The name bytes start
+    /// there. The host writes the text to the same buffer and replies with
+    /// its byte count, `ERR_TOO_SMALL` when the capacity is too small, or the
+    /// text `info::NO_INFO` for an unknown name. Names are at most
+    /// `info::NAME_MAX` bytes and text at most `info::TEXT_MAX`.
+    pub const INFO_TEXT: u32 = 18;
 }
 
 /// Byte offset of the slots after the ring header.
@@ -288,6 +296,11 @@ mod tests {
         assert_eq!(UI_WAKE_MILLIS_LO, UI_BASE + 16);
         assert_eq!(UI_WAKE_MILLIS_HI, UI_BASE + 20);
         assert_eq!(UI_REGS_END, UI_BASE + 24);
+    }
+
+    #[test]
+    fn info_text_request_opcode_is_stable() {
+        assert_eq!(request::INFO_TEXT, 18);
     }
 
     #[test]

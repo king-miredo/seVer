@@ -11,7 +11,8 @@ use sver_vm::draw::{
 };
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
+    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_NO_SPACE, ERR_TOO_SMALL, WINDOW_EVENT_CHANGE,
+    WINDOW_EVENT_CLOSE,
     WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
     WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
@@ -28,7 +29,8 @@ use sver_vm::ui::{
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
 };
-use sver_vm::Bus;
+use sver_vm::info;
+use sver_vm::{Bus, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
 const MAX_WINDOWS: usize = 8;
 const TITLE_MAX: usize = 31;
@@ -1700,6 +1702,43 @@ impl UiService {
                         }
                     }
                 }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::INFO_TEXT => {
+                let name_len = words[3] as usize;
+                let capacity = words[4] as usize;
+                let stage_pa = words[5];
+                let mut answer = [0u8; info::TEXT_MAX];
+                let text: &[u8] = if name_len <= info::NAME_MAX {
+                    let mut query = [0u8; info::NAME_MAX];
+                    if name_len > 0 {
+                        ram_read_bytes(bus, stage_pa, &mut query[..name_len]);
+                    }
+                    match &query[..name_len] {
+                        info::name::HOST_WIDTH => {
+                            let width = bus.read32(HOST_DISPLAY_WIDTH).unwrap_or(0);
+                            let len = format_decimal(u64::from(width), &mut answer);
+                            &answer[..len]
+                        }
+                        info::name::HOST_HEIGHT => {
+                            let height = bus.read32(HOST_DISPLAY_HEIGHT).unwrap_or(0);
+                            let len = format_decimal(u64::from(height), &mut answer);
+                            &answer[..len]
+                        }
+                        _ => info::NO_INFO,
+                    }
+                } else {
+                    info::NO_INFO
+                };
+                let value = if text.len() > capacity {
+                    ERR_TOO_SMALL
+                } else {
+                    ram_write_bytes(bus, stage_pa, text);
+                    text.len() as u32
+                };
                 Reply {
                     token: 0,
                     value,
@@ -3914,6 +3953,24 @@ pub fn guest_events_pending(bus: &Bus) -> bool {
 pub fn local_minute(seconds: u64, offset_minutes: i32) -> u32 {
     let day_minutes = (seconds / 60) % 1440;
     (day_minutes as i64 + offset_minutes as i64).rem_euclid(1440) as u32
+}
+
+/// Write a decimal number to `out` and return the byte count.
+fn format_decimal(mut value: u64, out: &mut [u8]) -> usize {
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for (index, byte) in out.iter_mut().take(count).enumerate() {
+        *byte = digits[count - 1 - index];
+    }
+    count
 }
 
 pub fn format_clock(minute_of_day: u32) -> [u8; 5] {
@@ -7920,6 +7977,84 @@ mod tests {
             assert_eq!(&field.value[..field.value_len], &b"abcdef"[..]);
             assert_eq!(field.caret, 5);
         }
+    }
+
+    #[test]
+    fn service_answers_host_info_queries() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        machine.bus.set_host_display(1920, 1000);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            0,
+            b"host.width",
+            255,
+        );
+        assert_eq!(length, 4);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 4)[..], b"1920");
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            1,
+            b"host.height",
+            255,
+        );
+        assert_eq!(length, 4);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 4)[..], b"1000");
+        // Unknown names give NO INFO, and a short buffer is refused.
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            2,
+            b"nope",
+            255,
+        );
+        assert_eq!(length, 7);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 7)[..], b"NO INFO");
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            3,
+            b"host.width",
+            2,
+        );
+        assert_eq!(length, ERR_TOO_SMALL);
+    }
+
+    fn info_query(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        request_addr: u32,
+        stage_addr: u32,
+        index: u32,
+        name: &[u8],
+        capacity: u32,
+    ) -> u32 {
+        write_stage_text(machine, stage_addr, name);
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::INFO_TEXT;
+        words[3] = name.len() as u32;
+        words[4] = capacity;
+        words[5] = stage_addr;
+        write_request(machine, request_addr, index, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        reply_value(machine, request_addr)
     }
 
     fn reply_value(machine: &sver_vm::Machine, request_addr: u32) -> u32 {

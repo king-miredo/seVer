@@ -29,7 +29,7 @@ use sver_abi::syscall::{
     CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_PREVIEW_RAMP,
     DISPLAY_SET_GEOMETRY, DISPLAY_SET_MODE, DISPLAY_SET_RAMP, DRAW_SUBMIT, ERR_BAD_BUFFER,
-    ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE,
+    ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, INFO_TEXT,
     FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET, WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
@@ -40,6 +40,7 @@ use sver_abi::ui::{UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
 mod apps;
 mod files;
+mod info;
 mod mem;
 mod settings;
 mod window;
@@ -746,6 +747,18 @@ fn handle_syscall(frame: *mut TrapFrame) {
         DISPLAY_GET_SCALE => settings::get_scale(),
         DISPLAY_SET_GEOMETRY => settings::set_geometry(arg0, arg1, arg2),
         CLOCK_MILLIS => settings::clock_millis(root_pa(state, current), arg0),
+        INFO_TEXT => info::info_text(
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+            state
+                .processes
+                .iter()
+                .filter(|process| process.active)
+                .count() as u32,
+        ),
         _ => ERR_BAD_NUMBER,
     };
 

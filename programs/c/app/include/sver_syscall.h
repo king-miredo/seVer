@@ -73,6 +73,8 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_DISPLAY_GET_SIZE   37u
 #define SVER_SYSCALL_DISPLAY_GET_SCALE  38u
 #define SVER_SYSCALL_DISPLAY_SET_GEOMETRY 39u
+#define SVER_SYSCALL_CLOCK_MILLIS       40u
+#define SVER_SYSCALL_INFO_TEXT          41u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu

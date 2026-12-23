@@ -117,6 +117,21 @@ fn free_page(pa: u32) {
     }
 }
 
+/// Free user-page bytes in the allocator.
+pub(crate) fn free_bytes() -> usize {
+    let allocator = allocator();
+    if !allocator.ready || allocator.ram_pages <= allocator.first_page {
+        return 0;
+    }
+    let mut free = 0usize;
+    for page in allocator.first_page..allocator.ram_pages {
+        if !is_used(allocator, page) {
+            free += 1;
+        }
+    }
+    free * USER_PAGE_SIZE
+}
+
 /// Allocate and zero a fresh set of user pages for one process.
 pub(crate) fn alloc_user_pages(pages: &mut [u32; USER_PAGES_PER_PROC]) -> bool {
     let mut count = 0usize;
