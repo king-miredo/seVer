@@ -105,6 +105,16 @@ pub const MENUBAR_SET: u32 = 31;
 /// ready to read with `WINDOW_GET_EVENT`, or an error. While the queue is
 /// empty the calling process sleeps and the kernel returns to its idle loop.
 pub const WINDOW_WAIT_EVENT: u32 = 32;
+/// Set check box or radio `a1` in window `a0` on (`a2` = 1) or off (`a2` = 0).
+/// Turning a radio on turns off the other radios in its group. No event is
+/// sent. Returns 0 or an error.
+pub const CONTROL_SET_CHECKED: u32 = 33;
+/// Read the state of check box or radio `a1` in window `a0`. Returns 1 when
+/// on, 0 when off, or an error when the control is not a check box or radio.
+pub const CONTROL_GET_CHECKED: u32 = 34;
+/// Set the radio group of radio `a1` in window `a0` to `a2`. Radios in one
+/// window with the same group number form one group. Returns 0 or an error.
+pub const CONTROL_SET_GROUP: u32 = 35;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -156,8 +166,10 @@ pub const WINDOW_EVENT_MOUSE: u32 = 3;
 /// A control was pressed. Word 1 is the control id, word 2 is data (1 for a
 /// left click or the Enter/Space key), and word 3 is 0.
 pub const WINDOW_EVENT_PRESS: u32 = 4;
-/// A control text changed. Word 1 is the control id, word 2 is data and word
-/// 3 is 0.
+/// A control value changed. Word 1 is the control id, word 2 is data and
+/// word 3 is 0. For a text field or text area, data is the new text byte
+/// length. For a check box or radio, data is 1 when it is on and 0 when it is
+/// off.
 pub const WINDOW_EVENT_CHANGE: u32 = 5;
 /// A list item was selected. Word 1 is the control id, word 2 is the item
 /// index and word 3 is 0.
@@ -465,6 +477,25 @@ pub fn control_scroll_set(window: u32, id: u32, content_h: u32) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_scroll_get(window: u32, id: u32) -> u32 {
     call(CONTROL_SCROLL_GET, window, id, 0, 0)
+}
+
+/// Set check box or radio `id` in `window` on or off. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_checked(window: u32, id: u32, on: bool) -> u32 {
+    call(CONTROL_SET_CHECKED, window, id, on as u32, 0)
+}
+
+/// Read the state of check box or radio `id` in `window`. Returns 1 when on,
+/// 0 when off, or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_get_checked(window: u32, id: u32) -> u32 {
+    call(CONTROL_GET_CHECKED, window, id, 0, 0)
+}
+
+/// Set the radio group of radio `id` in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_group(window: u32, id: u32, group: u32) -> u32 {
+    call(CONTROL_SET_GROUP, window, id, group, 0)
 }
 
 /// Read the screen mode. Returns `DISPLAY_MODE_GRAY`, `DISPLAY_MODE_COLOR` or

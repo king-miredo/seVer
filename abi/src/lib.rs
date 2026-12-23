@@ -352,6 +352,9 @@ mod tests {
         assert_eq!(WINDOW_GET_EVENT, 7);
         assert_eq!(MENUBAR_SET, 31);
         assert_eq!(WINDOW_WAIT_EVENT, 32);
+        assert_eq!(CONTROL_SET_CHECKED, 33);
+        assert_eq!(CONTROL_GET_CHECKED, 34);
+        assert_eq!(CONTROL_SET_GROUP, 35);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);

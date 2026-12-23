@@ -75,6 +75,11 @@ struct Control {
     value_len: usize,
     /// Byte index of the caret in a text field value.
     caret: usize,
+    /// On/off state of a check box or radio.
+    checked: bool,
+    /// Radio group of a radio. Radios in one window with the same group
+    /// number form one group.
+    group: u32,
 }
 
 /// Items, selection and scroll position of one list control.
@@ -133,6 +138,8 @@ impl Control {
             value: [0; CONTROL_TEXT_MAX],
             value_len: 0,
             caret: 0,
+            checked: false,
+            group: 0,
         }
     }
 }
@@ -528,6 +535,8 @@ impl UiService {
                     control_kind::LIST => "list",
                     control_kind::SCROLL_AREA => "scroll_area",
                     control_kind::TEXT_AREA => "text_area",
+                    control_kind::CHECKBOX => "checkbox",
+                    control_kind::RADIO => "radio",
                     _ => "unknown",
                 };
                 let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
@@ -574,6 +583,13 @@ impl UiService {
                             None => (0, 0),
                         };
                         scroll = Some((content_h, top));
+                    }
+                    control_kind::CHECKBOX | control_kind::RADIO => {
+                        value = if control.checked {
+                            "1".to_string()
+                        } else {
+                            "0".to_string()
+                        };
                     }
                     _ => {}
                 }
@@ -673,10 +689,15 @@ impl UiService {
                     | control_kind::TEXT_FIELD
                     | control_kind::LIST
                     | control_kind::TEXT_AREA => {}
+                    control_kind::CHECKBOX | control_kind::RADIO => {}
                     _ => return Err("control cannot be pressed".to_string()),
                 }
                 self.focus_control_slot(index, slot);
-                push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+                if kind == control_kind::CHECKBOX || kind == control_kind::RADIO {
+                    self.press_check_control(index, slot, bus, event_addr);
+                } else {
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_PRESS, id, 1, 0]);
+                }
                 Ok(())
             }
             UiAction::SetText {
@@ -810,6 +831,44 @@ impl UiService {
         let slot = find_control(&self.windows[index], control)
             .ok_or_else(|| format!("no control with id {control}"))?;
         Ok((index, slot))
+    }
+
+    /// Toggle a check box or select a radio button. Turning a radio on turns
+    /// off the other radios in the same group. Sends a change event with the
+    /// new state (1 on, 0 off) when the state changes. Returns true when the
+    /// state changed.
+    fn press_check_control(
+        &mut self,
+        index: usize,
+        slot: usize,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let window = &mut self.windows[index];
+        let handle = window.handle;
+        let id = window.controls[slot].id;
+        let kind = window.controls[slot].kind;
+        let group = window.controls[slot].group;
+        let changed = if kind == control_kind::CHECKBOX {
+            window.controls[slot].checked = !window.controls[slot].checked;
+            true
+        } else if kind == control_kind::RADIO {
+            if window.controls[slot].checked {
+                false
+            } else {
+                clear_radio_group(window, group, id);
+                window.controls[slot].checked = true;
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            let state = if window.controls[slot].checked { 1 } else { 0 };
+            self.dirty = true;
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, state, 0]);
+        }
+        changed
     }
 
     /// Focus a window and one of its controls. A text field caret moves to the
@@ -1130,7 +1189,9 @@ impl UiService {
                         || kind == control_kind::TEXT_FIELD
                         || kind == control_kind::LIST
                         || kind == control_kind::SCROLL_AREA
-                        || kind == control_kind::TEXT_AREA;
+                        || kind == control_kind::TEXT_AREA
+                        || kind == control_kind::CHECKBOX
+                        || kind == control_kind::RADIO;
                     let fits = w > 0
                         && h > 0
                         && x as u32 + w <= window.client_w
@@ -1158,6 +1219,13 @@ impl UiService {
                             let keep_text_area = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::TEXT_AREA;
+                            let keep_checked = existing.is_some()
+                                && control.kind == kind
+                                && (kind == control_kind::CHECKBOX
+                                    || kind == control_kind::RADIO);
+                            let keep_group = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::RADIO;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -1167,6 +1235,12 @@ impl UiService {
                             control.h = h;
                             control.text = text;
                             control.text_len = text_len;
+                            if !keep_checked {
+                                control.checked = false;
+                            }
+                            if !keep_group {
+                                control.group = 0;
+                            }
                             if !keep_value {
                                 control.value = [0; CONTROL_TEXT_MAX];
                                 control.value_len = 0;
@@ -1191,7 +1265,9 @@ impl UiService {
                                 || kind == control_kind::TEXT_FIELD
                                 || kind == control_kind::LIST
                                 || kind == control_kind::SCROLL_AREA
-                                || kind == control_kind::TEXT_AREA;
+                                || kind == control_kind::TEXT_AREA
+                                || kind == control_kind::CHECKBOX
+                                || kind == control_kind::RADIO;
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -1486,6 +1562,72 @@ impl UiService {
                                 .find(|state| state.window == handle && state.control == id)
                                 .map(|state| state.top)
                                 .unwrap_or(0);
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_SET_CHECKED => {
+                let id = words[3];
+                let on = words[4];
+                let mut value = 0u32;
+                if on <= 1 {
+                    if let Some(index) = self.find_window(handle) {
+                        let window = &mut self.windows[index];
+                        if let Some(slot) = find_control(window, id) {
+                            let kind = window.controls[slot].kind;
+                            if kind == control_kind::CHECKBOX || kind == control_kind::RADIO {
+                                if on == 1 && kind == control_kind::RADIO {
+                                    let group = window.controls[slot].group;
+                                    clear_radio_group(window, group, id);
+                                }
+                                window.controls[slot].checked = on == 1;
+                                self.dirty = true;
+                                value = 1;
+                            }
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_GET_CHECKED => {
+                let id = words[3];
+                let mut value = ERR_BAD_COMMAND;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        let control = &window.controls[slot];
+                        if control.kind == control_kind::CHECKBOX
+                            || control.kind == control_kind::RADIO
+                        {
+                            value = if control.checked { 1 } else { 0 };
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
+            }
+            request::CONTROL_SET_GROUP => {
+                let id = words[3];
+                let group = words[4];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &mut self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        if window.controls[slot].kind == control_kind::RADIO {
+                            if window.controls[slot].checked {
+                                clear_radio_group(window, group, id);
+                            }
+                            window.controls[slot].group = group;
+                            value = 1;
                         }
                     }
                 }
@@ -2165,6 +2307,15 @@ impl UiService {
                                 );
                                 consumed = true;
                             }
+                        } else if kind == control_kind::CHECKBOX
+                            || kind == control_kind::RADIO
+                        {
+                            let code = event_code(event);
+                            let character = event_character(event);
+                            if code == key_code::ENTER || character == b' ' as u32 {
+                                self.press_check_control(index, slot, bus, event_addr);
+                                consumed = true;
+                            }
                         }
                     }
                 }
@@ -2313,6 +2464,10 @@ impl UiService {
                                     handle,
                                     [WINDOW_EVENT_PRESS, control.id, 1, 0],
                                 );
+                            }
+                            control_kind::CHECKBOX | control_kind::RADIO => {
+                                self.focus_control_slot(index, slot);
+                                self.press_check_control(index, slot, bus, event_addr);
                             }
                             control_kind::TEXT_AREA => {
                                 let window = &mut self.windows[index];
@@ -3592,6 +3747,19 @@ fn free_control(window: &Window) -> Option<usize> {
     (0..CONTROL_MAX).find(|&slot| !window.controls[slot].used)
 }
 
+/// Turn off the radios in `group`, except radio `except`.
+fn clear_radio_group(window: &mut Window, group: u32, except: u32) {
+    for control in window.controls.iter_mut() {
+        if control.used
+            && control.kind == control_kind::RADIO
+            && control.group == group
+            && control.id != except
+        {
+            control.checked = false;
+        }
+    }
+}
+
 /// Bytes found in the request slot data area.
 fn slot_data(words: &[u32; REQUEST_WORDS]) -> Vec<u8> {
     let count = (REQUEST_WORDS - REQUEST_HEADER_WORDS) * 4;
@@ -4138,7 +4306,74 @@ fn draw_control(
                 list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
             }
         }
+        control_kind::CHECKBOX | control_kind::RADIO => {
+            let focused = window_focused && window.focus_control == control.id;
+            if focused && control.w > 2 && control.h > 2 {
+                list.fill(x, y, control.w, 1, draw::gray(0));
+                list.fill(x, y + control.h as i32 - 1, control.w, 1, draw::gray(0));
+                list.fill(x, y, 1, control.h, draw::gray(0));
+                list.fill(x + control.w as i32 - 1, y, 1, control.h, draw::gray(0));
+            }
+            if control.w >= 12 && control.h >= 12 {
+                let box_x = x + 1;
+                let box_y = y + (control.h - 12) as i32 / 2;
+                if control.kind == control_kind::RADIO {
+                    draw_radio_box(list, box_x, box_y, control.checked);
+                } else {
+                    draw_check_box(list, box_x, box_y, control.checked);
+                }
+            }
+            let max_chars = (control.w.saturating_sub(18) / 8) as usize;
+            let len = control.text_len.min(max_chars);
+            if len > 0 {
+                list.text(x + 18, text_y, draw::gray(0), &control.text[..len]);
+            }
+        }
         _ => {}
+    }
+}
+
+/// Draw a 12x12 check box with a dark border, a white fill and an optional
+/// check mark, from fixed pixel rows.
+fn draw_check_box(list: &mut List, x: i32, y: i32, checked: bool) {
+    list.fill(x, y, 12, 12, draw::gray(0));
+    list.fill(x + 1, y + 1, 10, 10, draw::gray(15));
+    if checked {
+        for (dx, dy) in [(2, 5), (3, 6), (4, 7), (5, 6), (6, 5), (7, 4), (8, 3)] {
+            list.fill(x + dx, y + dy, 2, 2, draw::gray(0));
+        }
+    }
+}
+
+/// Draw a 12x12 round radio box with a dark border, a white fill and an
+/// optional dark dot, from fixed pixel rows.
+fn draw_radio_box(list: &mut List, x: i32, y: i32, checked: bool) {
+    // Left inset and width of each of the 12 rows of the round box.
+    const ROWS: [(i32, u32); 12] = [
+        (4, 4),
+        (2, 8),
+        (1, 10),
+        (1, 10),
+        (0, 12),
+        (0, 12),
+        (0, 12),
+        (0, 12),
+        (1, 10),
+        (1, 10),
+        (2, 8),
+        (4, 4),
+    ];
+    for (row, &(inset, width)) in ROWS.iter().enumerate() {
+        let row_y = y + row as i32;
+        list.fill(x + inset, row_y, width, 1, draw::gray(0));
+        if width > 2 {
+            list.fill(x + inset + 1, row_y, width - 2, 1, draw::gray(15));
+        }
+    }
+    if checked {
+        list.fill(x + 5, y + 4, 2, 1, draw::gray(0));
+        list.fill(x + 4, y + 5, 4, 2, draw::gray(0));
+        list.fill(x + 5, y + 7, 2, 1, draw::gray(0));
     }
 }
 
@@ -4511,6 +4746,611 @@ mod tests {
             *word = machine.bus.read_ram32(addr + index as u32 * 4).unwrap();
         }
         words
+    }
+
+    /// Count queued events of `kind` in the event ring.
+    fn event_count(machine: &sver_vm::Machine, event_addr: u32, kind: u32) -> u32 {
+        let write = machine.bus.read_ram32(event_addr).unwrap();
+        let read = machine.bus.read_ram32(event_addr + 4).unwrap();
+        let count = write.wrapping_sub(read).min(EVENT_SLOTS as u32);
+        let mut total = 0;
+        for step in 0..count {
+            let slot = (write - 1 - step) % EVENT_SLOTS as u32;
+            let addr = event_addr + event_slot_offset(slot);
+            if machine.bus.read_ram32(addr + 4).unwrap() == kind {
+                total += 1;
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn checkbox_and_radio_controls_toggle_and_group() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event, mouse_button};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let event_write = |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
+
+        let mut req_index = 0u32;
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::WINDOW_CREATE;
+        words[1] = 1;
+        words[3] = (160u32 << 16) | 200;
+        words[4] = 1;
+        words[5] = 42;
+        words[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, req_index, &words);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+        assert_ne!(handle, 0);
+
+        let set_control = |machine: &mut Machine,
+                           ui: &mut UiService,
+                           req_index: &mut u32,
+                           kind: u32,
+                           id: u32,
+                           x: u16,
+                           y: u16,
+                           w: u16,
+                           h: u16,
+                           label: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, label);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = ((label.len() as u32) << 16) | kind;
+            words[4] = id;
+            words[5] = ((y as u32) << 16) | x as u32;
+            words[6] = ((h as u32) << 16) | w as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+        let send = |machine: &mut Machine,
+                    ui: &mut UiService,
+                    req_index: &mut u32,
+                    opcode: u32,
+                    arg0: u32,
+                    arg1: u32|
+         -> u32 {
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = opcode;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = arg0;
+            words[4] = arg1;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap()
+        };
+
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LABEL,
+                1,
+                8,
+                8,
+                80,
+                16,
+                b"Label"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::CHECKBOX,
+                2,
+                8,
+                28,
+                80,
+                16,
+                b"Check"
+            ),
+            1
+        );
+        for (id, y, label) in [
+            (3u32, 48u16, b"One".as_slice()),
+            (4, 68, b"Two".as_slice()),
+            (5, 88, b"Alpha".as_slice()),
+            (6, 108, b"Beta".as_slice()),
+        ] {
+            assert_eq!(
+                set_control(
+                    &mut machine,
+                    &mut ui,
+                    &mut req_index,
+                    control_kind::RADIO,
+                    id,
+                    8,
+                    y,
+                    80,
+                    16,
+                    label
+                ),
+                1
+            );
+        }
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                3,
+                1
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                4,
+                1
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                5,
+                2
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                6,
+                2
+            ),
+            1
+        );
+        // A label has no radio group.
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                1,
+                1
+            ),
+            0
+        );
+
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                2,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                1,
+                0
+            ),
+            ERR_BAD_COMMAND
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                1,
+                1
+            ),
+            0
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                2,
+                2
+            ),
+            0
+        );
+        // An app set changes the state and sends no event.
+        let before = event_write(&machine);
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                2,
+                1
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                2,
+                0
+            ),
+            1
+        );
+        assert_eq!(event_write(&machine), before);
+        let windows = ui.snapshot();
+        let controls = &windows[0].controls;
+        assert_eq!(controls[1].role, "checkbox");
+        assert_eq!(controls[1].value, "1");
+        assert_eq!(controls[2].role, "radio");
+        assert_eq!(controls[2].value, "0");
+
+        // Click in the check box: screen rect (49, 84, 80, 16).
+        let click = |machine: &mut Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, 0);
+            machine.bus.set_mouse(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        click(&mut machine, &mut ui, 60, 90);
+        assert_eq!(ui.snapshot()[0].controls[1].value, "0");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 2, 0, 0]
+        );
+        click(&mut machine, &mut ui, 60, 90);
+        assert_eq!(ui.snapshot()[0].controls[1].value, "1");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 2, 1, 0]
+        );
+
+        // Space and Enter toggle the focused check box.
+        push_key(&mut machine, &mut ui, key_event(b' ' as u32, 0, 0));
+        assert_eq!(ui.snapshot()[0].controls[1].value, "0");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 2, 0, 0]
+        );
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.snapshot()[0].controls[1].value, "1");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 2, 1, 0]
+        );
+
+        // Click radio 3, then radio 4: radio 4 turns on and radio 3 turns off.
+        click(&mut machine, &mut ui, 60, 110);
+        assert_eq!(ui.snapshot()[0].controls[2].value, "1");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 3, 1, 0]
+        );
+        click(&mut machine, &mut ui, 60, 130);
+        let windows = ui.snapshot();
+        assert_eq!(windows[0].controls[2].value, "0");
+        assert_eq!(windows[0].controls[3].value, "1");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 4, 1, 0]
+        );
+        // Clicking an already-on radio does nothing and sends no change.
+        let changes = event_count(&machine, event_addr, WINDOW_EVENT_CHANGE);
+        click(&mut machine, &mut ui, 60, 130);
+        assert_eq!(event_count(&machine, event_addr, WINDOW_EVENT_CHANGE), changes);
+        assert_eq!(ui.snapshot()[0].controls[3].value, "1");
+
+        // Group 2 is separate from group 1.
+        click(&mut machine, &mut ui, 60, 150);
+        let windows = ui.snapshot();
+        assert_eq!(windows[0].controls[3].value, "1");
+        assert_eq!(windows[0].controls[4].value, "1");
+        click(&mut machine, &mut ui, 60, 170);
+        let windows = ui.snapshot();
+        assert_eq!(windows[0].controls[4].value, "0");
+        assert_eq!(windows[0].controls[5].value, "1");
+        assert_eq!(windows[0].controls[3].value, "1");
+
+        // Agent press toggles a check box and selects a radio.
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Press {
+                    window: handle,
+                    control: 2
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(ui.snapshot()[0].controls[1].value, "0");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 2, 0, 0]
+        );
+        assert!(ui.snapshot()[0].controls[1].focus);
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Press {
+                    window: handle,
+                    control: 5
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(ui.snapshot()[0].controls[4].value, "1");
+        assert_eq!(ui.snapshot()[0].controls[5].value, "0");
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            [handle, WINDOW_EVENT_CHANGE, 5, 1, 0]
+        );
+        let changes = event_count(&machine, event_addr, WINDOW_EVENT_CHANGE);
+        assert_eq!(
+            ui.action(
+                &mut machine.bus,
+                UiAction::Press {
+                    window: handle,
+                    control: 5
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(event_count(&machine, event_addr, WINDOW_EVENT_CHANGE), changes);
+
+        // App set turns on radio 3 and clears radio 4 in group 1.
+        let before = event_write(&machine);
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                3,
+                1
+            ),
+            1
+        );
+        assert_eq!(event_write(&machine), before);
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                4,
+                0
+            ),
+            0
+        );
+
+        // An update keeps the checked state and the group of a radio.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::RADIO,
+                3,
+                8,
+                48,
+                80,
+                16,
+                b"One!"
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                4,
+                1
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            0
+        );
+
+        // A kind change resets the checked state and the group.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LABEL,
+                3,
+                8,
+                48,
+                80,
+                16,
+                b"Text"
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            ERR_BAD_COMMAND
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::RADIO,
+                3,
+                8,
+                48,
+                80,
+                16,
+                b"One"
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_CHECKED,
+                3,
+                1
+            ),
+            1
+        );
+        // Radio 3 is in group 0 again, so radio 4 in group 1 stays on.
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                4,
+                0
+            ),
+            1
+        );
+
+        // Moving a checked radio into a group clears the checked radio there.
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_SET_GROUP,
+                3,
+                1
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                3,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            send(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                request::CONTROL_GET_CHECKED,
+                4,
+                0
+            ),
+            0
+        );
     }
 
     #[test]

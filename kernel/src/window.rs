@@ -553,6 +553,8 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::LIST
         || kind == control_kind::SCROLL_AREA
         || kind == control_kind::TEXT_AREA
+        || kind == control_kind::CHECKBOX
+        || kind == control_kind::RADIO
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -802,6 +804,80 @@ pub fn control_scroll_get(owner: usize, handle: u32, id: u32) -> u32 {
         0,
     );
     post_and_wait(&words)
+}
+
+/// Set check box or radio `id` in the window owned by `owner` on (`on` = 1)
+/// or off (`on` = 0). Returns 0 or an error.
+pub fn control_set_checked(owner: usize, handle: u32, id: u32, on: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX || on > 1 {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SET_CHECKED,
+        owner,
+        handle,
+        id,
+        on,
+        0,
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Read the state of check box or radio `id` in the window owned by `owner`.
+/// Returns 1 when on, 0 when off, or an error.
+pub fn control_get_checked(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_GET_CHECKED,
+        owner,
+        handle,
+        id,
+        0,
+        0,
+        0,
+    );
+    post_and_wait(&words)
+}
+
+/// Set the radio group of radio `id` in the window owned by `owner`. Returns 0
+/// or an error.
+pub fn control_set_group(owner: usize, handle: u32, id: u32, group: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SET_GROUP,
+        owner,
+        handle,
+        id,
+        group,
+        0,
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
 }
 
 /// Set the menu bar of the window owned by `owner` from the user bytes at

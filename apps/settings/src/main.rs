@@ -11,7 +11,7 @@
 use sver_sdk::abi::draw::{self, gray};
 use sver_sdk::abi::settings::{self, Settings, SETTINGS_MAX, SETTINGS_PATH, parse_hex_color};
 use sver_sdk::abi::syscall::{self, is_error};
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_FIELD};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, RADIO, TEXT_FIELD};
 use sver_sdk::abi::{DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
@@ -27,6 +27,7 @@ const STRIP_H: u32 = 22;
 const MODE_ID: u32 = 1;
 const GRAY_ID: u32 = 2;
 const COLOR_ID: u32 = 3;
+const MODE_GROUP: u32 = 1;
 const DARK_LABEL_ID: u32 = 4;
 const DARK_ID: u32 = 5;
 const MID_LABEL_ID: u32 = 6;
@@ -66,8 +67,12 @@ fn set_status(window: &Window, message: &[u8]) {
 fn show_mode(window: &Window, mode: u32) {
     if mode == DISPLAY_MODE_COLOR {
         let _ = window.control_set_text(MODE_ID, b"Screen mode: color");
+        let _ = window.control_set_checked(COLOR_ID, true);
+        let _ = window.control_set_checked(GRAY_ID, false);
     } else {
         let _ = window.control_set_text(MODE_ID, b"Screen mode: gray");
+        let _ = window.control_set_checked(GRAY_ID, true);
+        let _ = window.control_set_checked(COLOR_ID, false);
     }
 }
 
@@ -221,8 +226,10 @@ pub extern "C" fn sver_main() -> ! {
     };
     let handle = window.handle();
     let _ = window.control_set(LABEL, MODE_ID, 12, 10, 330, 16, b"");
-    let _ = window.control_set(BUTTON, GRAY_ID, 12, 32, 60, 20, b"Gray");
-    let _ = window.control_set(BUTTON, COLOR_ID, 80, 32, 60, 20, b"Color");
+    let _ = window.control_set(RADIO, GRAY_ID, 12, 34, 64, 16, b"Gray");
+    let _ = window.control_set(RADIO, COLOR_ID, 84, 34, 64, 16, b"Color");
+    let _ = window.control_set_group(GRAY_ID, MODE_GROUP);
+    let _ = window.control_set_group(COLOR_ID, MODE_GROUP);
     let _ = window.control_set(LABEL, DARK_LABEL_ID, 12, 66, 36, 16, b"Dark");
     let _ = window.control_set(TEXT_FIELD, DARK_ID, 52, 64, 100, 18, b"");
     let _ = window.control_set(LABEL, MID_LABEL_ID, 12, 92, 36, 16, b"Mid");
@@ -255,19 +262,7 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Press { control, .. })) => {
                     redraw = true;
                     changed = true;
-                    if control == GRAY_ID || control == COLOR_ID {
-                        pending.mode = if control == COLOR_ID {
-                            DISPLAY_MODE_COLOR
-                        } else {
-                            DISPLAY_MODE_GRAY
-                        };
-                        show_mode(&window, pending.mode);
-                        if pending.mode == applied.mode {
-                            set_status(&window, b"mode unchanged");
-                        } else {
-                            set_status(&window, b"mode not applied");
-                        }
-                    } else if control == PREVIEW_ID {
+                    if control == PREVIEW_ID {
                         match read_pending(&window, pending.mode) {
                             Some(next) => {
                                 pending = next;
@@ -319,7 +314,21 @@ pub extern "C" fn sver_main() -> ! {
                     }
                 }
                 Ok(Some(Event::Change { control, .. })) => {
-                    if control == DARK_ID || control == MID_ID || control == LIGHT_ID {
+                    if control == GRAY_ID || control == COLOR_ID {
+                        redraw = true;
+                        changed = true;
+                        pending.mode = if control == COLOR_ID {
+                            DISPLAY_MODE_COLOR
+                        } else {
+                            DISPLAY_MODE_GRAY
+                        };
+                        show_mode(&window, pending.mode);
+                        if pending.mode == applied.mode {
+                            set_status(&window, b"mode unchanged");
+                        } else {
+                            set_status(&window, b"mode not applied");
+                        }
+                    } else if control == DARK_ID || control == MID_ID || control == LIGHT_ID {
                         redraw = true;
                         changed = true;
                         match read_pending(&window, pending.mode) {

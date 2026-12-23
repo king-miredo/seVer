@@ -112,6 +112,18 @@ pub mod control_kind {
     /// value is empty. Up to `TEXT_AREA_TEXT_MAX` bytes. Setting the text
     /// moves the caret to the start.
     pub const TEXT_AREA: u32 = 6;
+    /// Check box. The control is on or off and shows the label to its right.
+    /// A click or the Enter/Space key toggles it and sends a change event with
+    /// data 1 (on) or 0 (off). Set or read the state with `CONTROL_SET_CHECKED`
+    /// and `CONTROL_GET_CHECKED`.
+    pub const CHECKBOX: u32 = 7;
+    /// Radio button. The control shows a round box and the label to its right.
+    /// Radios in one window with the same group number form one group; at
+    /// most one radio in a group is on. The default group is 0; set the group
+    /// with `CONTROL_SET_GROUP`. A click or the Enter/Space key turns it on,
+    /// turns off the other radios in its group and sends a change event with
+    /// data 1. Clicking a radio that is already on does nothing.
+    pub const RADIO: u32 = 8;
 }
 
 /// Host-to-kernel system events. These use handle 0 in the event ring.
@@ -208,6 +220,20 @@ pub mod request {
     /// `MENUBAR_*` limits. The host replies 1 when it stored the menu bar and
     /// 0 when it rejected it.
     pub const MENUBAR_SET: u32 = 14;
+    /// Set the state of check box or radio `arg0` in `handle`. `arg1` is 1
+    /// for on or 0 for off. Turning a radio on turns off the other radios in
+    /// its group. No event is sent. The host replies 1 when it stored the
+    /// state and 0 when the control is not a check box or radio or `arg1` is
+    /// not 0 or 1.
+    pub const CONTROL_SET_CHECKED: u32 = 15;
+    /// Read the state of check box or radio `arg0` in `handle`. The host
+    /// replies 1 when on, 0 when off, or `ERR_BAD_COMMAND` when the control is
+    /// not a check box or radio.
+    pub const CONTROL_GET_CHECKED: u32 = 16;
+    /// Set the radio group of radio `arg0` in `handle` to `arg1`. Radios in
+    /// one window with the same group number form one group. The host replies
+    /// 1 when it stored the group and 0 when the control is not a radio.
+    pub const CONTROL_SET_GROUP: u32 = 17;
 }
 
 /// Byte offset of the slots after the ring header.

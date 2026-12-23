@@ -1,20 +1,23 @@
 //! Controls demo app.
 //!
-//! Shows a label and two buttons that the host UI draws and handles. The
-//! buttons change a counter label and print the read-back text to the console.
+//! Shows a label, buttons, a text field, a list, a scroll area, a check box
+//! and two radio groups that the host UI draws and handles. The controls
+//! change a counter label and print their state to the console.
 
 #![no_std]
 #![no_main]
 
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::syscall::{self, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES};
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, SCROLL_AREA, TEXT_FIELD};
+use sver_sdk::abi::ui::control_kind::{
+    BUTTON, CHECKBOX, LABEL, LIST, RADIO, SCROLL_AREA, TEXT_FIELD,
+};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 320;
-const WIN_H: u16 = 200;
+const WIN_H: u16 = 248;
 const LABEL_ID: u32 = 1;
 const COUNT_ID: u32 = 2;
 const ADD_ID: u32 = 3;
@@ -23,10 +26,17 @@ const NAME_ID: u32 = 5;
 const LIST_ID: u32 = 6;
 const AREA_ID: u32 = 7;
 const DIALOG_ID: u32 = 8;
+const SHOW_COUNT_ID: u32 = 9;
+const ORDER_ASC_ID: u32 = 10;
+const ORDER_DESC_ID: u32 = 11;
+const CASE_KEEP_ID: u32 = 12;
+const CASE_UPPER_ID: u32 = 13;
+const ORDER_GROUP: u32 = 1;
+const CASE_GROUP: u32 = 2;
 const AREA_X: i32 = 224;
-const AREA_Y: i32 = 12;
+const AREA_Y: i32 = 8;
 const AREA_W: u32 = 84;
-const AREA_H: u32 = 164;
+const AREA_H: u32 = 232;
 const AREA_VIEW_W: u32 = AREA_W - 2 - 14;
 const AREA_ROWS: u32 = 20;
 const AREA_ROW_H: u32 = 16;
@@ -128,13 +138,25 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    let _ = window.control_set(LABEL, LABEL_ID, 12, 12, 88, 16, b"Count:");
-    let _ = window.control_set(LABEL, COUNT_ID, 108, 12, 80, 16, b"0");
-    let _ = window.control_set(BUTTON, ADD_ID, 12, 44, 76, 20, b"Add one");
-    let _ = window.control_set(BUTTON, RESET_ID, 96, 44, 48, 20, b"Reset");
-    let _ = window.control_set(BUTTON, DIALOG_ID, 152, 44, 56, 20, b"Dialog");
-    let _ = window.control_set(TEXT_FIELD, NAME_ID, 12, 76, 200, 18, b"Your name");
-    let _ = window.control_set(LIST, LIST_ID, 12, 104, 200, 72, b"Pick one");
+    let _ = window.control_set(LABEL, LABEL_ID, 12, 8, 88, 16, b"Count:");
+    let _ = window.control_set(LABEL, COUNT_ID, 108, 8, 80, 16, b"0");
+    let _ = window.control_set(BUTTON, ADD_ID, 12, 32, 76, 20, b"Add one");
+    let _ = window.control_set(BUTTON, RESET_ID, 96, 32, 48, 20, b"Reset");
+    let _ = window.control_set(BUTTON, DIALOG_ID, 152, 32, 56, 20, b"Dialog");
+    let _ = window.control_set(TEXT_FIELD, NAME_ID, 12, 60, 200, 18, b"Your name");
+    let _ = window.control_set(CHECKBOX, SHOW_COUNT_ID, 12, 84, 110, 16, b"Show count");
+    let _ = window.control_set(RADIO, ORDER_ASC_ID, 12, 104, 100, 16, b"Ascending");
+    let _ = window.control_set(RADIO, ORDER_DESC_ID, 112, 104, 100, 16, b"Descending");
+    let _ = window.control_set(RADIO, CASE_KEEP_ID, 12, 124, 100, 16, b"Keep case");
+    let _ = window.control_set(RADIO, CASE_UPPER_ID, 112, 124, 100, 16, b"Upper case");
+    let _ = window.control_set_group(ORDER_ASC_ID, ORDER_GROUP);
+    let _ = window.control_set_group(ORDER_DESC_ID, ORDER_GROUP);
+    let _ = window.control_set_group(CASE_KEEP_ID, CASE_GROUP);
+    let _ = window.control_set_group(CASE_UPPER_ID, CASE_GROUP);
+    let _ = window.control_set_checked(SHOW_COUNT_ID, true);
+    let _ = window.control_set_checked(ORDER_ASC_ID, true);
+    let _ = window.control_set_checked(CASE_KEEP_ID, true);
+    let _ = window.control_set(LIST, LIST_ID, 12, 148, 200, 64, b"Pick one");
     for item in [
         b"Alpha".as_slice(),
         b"Beta".as_slice(),
@@ -220,7 +242,7 @@ pub extern "C" fn sver_main() -> ! {
                     let _ = syscall::console_write(&digits[..len]);
                     let _ = syscall::console_write(b"\n");
                 }
-                Ok(Some(Event::Change { control, .. })) => {
+                Ok(Some(Event::Change { control, data })) => {
                     if control == NAME_ID {
                         let mut name = [0u8; 64];
                         match window.control_get_text(NAME_ID, &mut name) {
@@ -233,6 +255,30 @@ pub extern "C" fn sver_main() -> ! {
                                 let _ = syscall::console_write(b"controls: name read failed\n");
                             }
                         }
+                    } else if control == SHOW_COUNT_ID {
+                        changed = true;
+                        let _ = syscall::console_write(b"controls: show_count=");
+                        if data != 0 {
+                            let _ = syscall::console_write(b"1\n");
+                            show_count(&window, count);
+                        } else {
+                            let _ = syscall::console_write(b"0\n");
+                            let _ = window.control_set_text(COUNT_ID, b"");
+                        }
+                    } else if control == ORDER_ASC_ID
+                        || control == ORDER_DESC_ID
+                        || control == CASE_KEEP_ID
+                        || control == CASE_UPPER_ID
+                    {
+                        changed = true;
+                        let _ = syscall::console_write(b"controls: radio=");
+                        let mut digits = [0u8; 10];
+                        let len = format_count(control, &mut digits);
+                        let _ = syscall::console_write(&digits[..len]);
+                        let _ = syscall::console_write(b" on=");
+                        let len = format_count(data, &mut digits);
+                        let _ = syscall::console_write(&digits[..len]);
+                        let _ = syscall::console_write(b"\n");
                     }
                 }
                 Ok(Some(_)) => {}

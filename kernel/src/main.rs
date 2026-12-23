@@ -24,8 +24,9 @@ use core::cell::UnsafeCell;
 use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR,
-    CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT,
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
+    CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET,
+    CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_PREVIEW_RAMP, DISPLAY_SET_MODE, DISPLAY_SET_RAMP,
     DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE,
     FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET, WINDOW_CREATE,
@@ -611,6 +612,9 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         CONTROL_SCROLL_SET => window::control_scroll_set(current, arg0, arg1, arg2),
         CONTROL_SCROLL_GET => window::control_scroll_get(current, arg0, arg1),
+        CONTROL_SET_CHECKED => window::control_set_checked(current, arg0, arg1, arg2),
+        CONTROL_GET_CHECKED => window::control_get_checked(current, arg0, arg1),
+        CONTROL_SET_GROUP => window::control_set_group(current, arg0, arg1, arg2),
         DIALOG_REQUEST => window::dialog_request(
             current,
             root_pa(state, current),

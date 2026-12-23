@@ -14,7 +14,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 - `apps/` - built-in apps for the kernel. They use `sver-sdk` and `apps/app.ld` links them as ELF32 at `0x4000_0000`. Each app keeps its `manifest` in its source folder and builds from that folder.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
-  - `apps/controls/` - demo of host-drawn labels, buttons, a text field, a list, a scroll area and a confirm dialog.
+  - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
   - `apps/settings/` - settings app: screen mode and palette (two or three color stops) with preview, apply, undo and reset.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
@@ -253,7 +253,7 @@ Commands:
 - `trace syscalls on|off` prints user syscalls, arguments and return values.
 - `ui` prints the open windows, their controls and their open dialogs.
 - `ui focus <handle> <id>` focuses a control.
-- `ui press <handle> <id>` presses a button, text field, text area or list.
+- `ui press <handle> <id>` presses a button, text field, text area or list, toggles a check box, or selects a radio button.
 - `ui set <handle> <id> <text>` replaces a text field or text area value. Text that starts and ends with `"` uses snapshot escapes: `\\`, `\"`, `\n`, `\r`, `\t` and `\xNN`.
 - `ui key <handle> <key>` sends one key press to the focused control of a window (or to the app when no control is focused). A key is one character or a name such as `enter`, `tab`, `up`, `home`, `pageup`, `delete`, `space` or `f1` to `f12`. Add `shift+`, `ctrl+` or `alt+` prefixes for modifiers, for example `ctrl+s` or `shift+tab`.
 - `ui select <handle> <id> <index>` selects a list item.
@@ -407,9 +407,14 @@ mkdir -p /tmp/sver-controls
 ./target/release/sver --folder /tmp/sver-controls kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The host draws the labels, buttons, text field, list and scroll area. Click
-`Add one` or focus it and press Enter or Space. Click `Reset` to set the count
-back to 0. Click the text field and type; use Backspace, Delete, arrows, Home
+The host draws the labels, buttons, check box, radio buttons, text field, list
+and scroll area. Click `Add one` or focus it and press Enter or Space. Click
+`Reset` to set the count back to 0. Click the `Show count` check box to hide
+or show the count label. The `Ascending`/`Descending` and `Keep
+case`/`Upper case` radio pairs are two separate groups: click one to select
+it; a radio in one group does not clear a radio in the other group. A focused
+check box or radio uses Enter or Space. There is no Tab focus between window
+controls yet. Click the text field and type; use Backspace, Delete, arrows, Home
 and End to edit it. Click a list row, or focus the list and use Up/Down,
 Home/End or PageUp/PageDown; Enter activates the selected row. The scroll area
 shows twenty rows of app-drawn content. Each scrollbar has an up button and a
@@ -417,8 +422,8 @@ down button at its ends; drag the thumb or click the track to scroll a page,
 and use Up/Down, Home/End or PageUp/PageDown on a focused scroll area. Click
 `Dialog` to open a modal confirm dialog. Click a button, or use Left/Right/Tab
 to move focus and Enter or Space to press it; Escape chooses Cancel. The app
-prints each read-back count, name text, selected list item, scroll position and
-dialog answer to the console.
+prints each read-back count, name text, check box state, radio state, selected
+list item, scroll position and dialog answer to the console.
 
 The kernel starts no apps at boot. The desktop shows an empty background and
 the task bar. Click `Apps` at the left of the task bar to open a menu of the
@@ -428,7 +433,7 @@ and tests. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
 the screen mode and palette before apps start; a missing or bad file means
 gray mode and a black-to-white palette. Settings shows a screen mode label,
-`Gray` and `Color` buttons, `Dark`, `Mid` and `Light` hex color fields (blank
+`Gray` and `Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields (blank
 `Mid` means two colors), a palette strip, `Preview`, `Apply`, `Undo` and
 `Reset` buttons and a status label. `Preview` shows the palette for 10 seconds
 and then the kernel restores the previous palette. `Apply` sets and saves the

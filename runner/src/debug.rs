@@ -14,9 +14,9 @@ use sver_vm::syscall::{
     ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NOT_FOUND, ERR_NO_SPACE,
     ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ,
     FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_WAIT_EVENT,
-    CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET,
-    CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD,
-    is_error,
+    CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR, CONTROL_REMOVE,
+    CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_CHECKED, CONTROL_SET_GROUP,
+    CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD, is_error,
 };
 use sver_vm::input::{key_code, key_event, key_flag};
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
@@ -86,6 +86,9 @@ fn syscall_name(number: u32) -> &'static str {
         CONTROL_LIST_ADD => "control_list_add",
         CONTROL_SCROLL_SET => "control_scroll_set",
         CONTROL_SCROLL_GET => "control_scroll_get",
+        CONTROL_SET_CHECKED => "control_set_checked",
+        CONTROL_GET_CHECKED => "control_get_checked",
+        CONTROL_SET_GROUP => "control_set_group",
         DIALOG_REQUEST => "dialog_request",
         FILE_OPEN => "file_open",
         FILE_READ => "file_read",
@@ -1111,6 +1114,62 @@ mod tests {
             "  control id=8 role=text_area name=\"Write\" value=\"one\\ntwo\" rect=49,73,200,80 focus=no enabled=yes lines=12 top=3"
         );
         assert_eq!(lines.len(), 6);
+    }
+
+    #[test]
+    fn formats_check_box_and_radio_controls() {
+        use crate::ui::SnapshotControl;
+        let window = SnapshotWindow {
+            handle: 2,
+            title: "Options".to_string(),
+            x: 40,
+            y: 40,
+            w: 260,
+            h: 160,
+            focus: true,
+            controls: vec![
+                SnapshotControl {
+                    id: 1,
+                    role: "checkbox",
+                    name: "Wrap".to_string(),
+                    value: "1".to_string(),
+                    x: 49,
+                    y: 57,
+                    w: 80,
+                    h: 16,
+                    focus: true,
+                    list: None,
+                    scroll: None,
+                    text_scroll: None,
+                },
+                SnapshotControl {
+                    id: 2,
+                    role: "radio",
+                    name: "Gray".to_string(),
+                    value: "0".to_string(),
+                    x: 49,
+                    y: 73,
+                    w: 64,
+                    h: 16,
+                    focus: false,
+                    list: None,
+                    scroll: None,
+                    text_scroll: None,
+                },
+            ],
+            dialog: None,
+        };
+        let text = format_snapshot(&[window]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "  control id=1 role=checkbox name=\"Wrap\" value=\"1\" rect=49,57,80,16 focus=yes enabled=yes"
+        );
+        assert_eq!(
+            lines[2],
+            "  control id=2 role=radio name=\"Gray\" value=\"0\" rect=49,73,64,16 focus=no enabled=yes"
+        );
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]

@@ -213,7 +213,9 @@ mod imp {
         Mouse { x: i32, y: i32, buttons: u32 },
         /// A control was pressed. `data` is 1 for a click or the Enter/Space key.
         Press { control: u32, data: u32 },
-        /// A control text changed. `data` is event-specific.
+        /// A control value changed. `data` is the new text byte length for a
+        /// text field or text area, or 1 (on) / 0 (off) for a check box or
+        /// radio.
         Change { control: u32, data: u32 },
         /// A list item was selected. `data` is the item index.
         Select { control: u32, data: u32 },
@@ -330,6 +332,30 @@ mod imp {
         pub fn control_scroll_get(&self, id: u32) -> Result<u32, u32> {
             let result = syscall::control_scroll_get(self.handle, id);
             if is_error(result) { Err(result) } else { Ok(result) }
+        }
+
+        /// Set check box or radio `id` on or off. Turning a radio on turns off
+        /// the other radios in its group. No event is sent.
+        pub fn control_set_checked(&self, id: u32, on: bool) -> Result<(), u32> {
+            let result = syscall::control_set_checked(self.handle, id, on);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the state of check box or radio `id`.
+        pub fn control_get_checked(&self, id: u32) -> Result<bool, u32> {
+            let result = syscall::control_get_checked(self.handle, id);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result != 0)
+            }
+        }
+
+        /// Set the radio group of radio `id`. Radios in one window with the
+        /// same group number form one group; the default group is 0.
+        pub fn control_set_group(&self, id: u32, group: u32) -> Result<(), u32> {
+            let result = syscall::control_set_group(self.handle, id, group);
+            if result == 0 { Ok(()) } else { Err(result) }
         }
 
         /// Show a modal alert dialog with one OK button.
