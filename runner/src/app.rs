@@ -279,6 +279,21 @@ fn json_string_after(line: &str, key: &str) -> Option<String> {
                     for _ in 0..4 {
                         code = (code << 4) | chars.next()?.to_digit(16)?;
                     }
+                    if (0xd800..=0xdbff).contains(&code) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let mut low = 0u32;
+                        for _ in 0..4 {
+                            low = (low << 4) | chars.next()?.to_digit(16)?;
+                        }
+                        if !(0xdc00..=0xdfff).contains(&low) {
+                            return None;
+                        }
+                        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                    } else if (0xdc00..=0xdfff).contains(&code) {
+                        return None;
+                    }
                     value.push(char::from_u32(code)?);
                 }
                 _ => return None,
@@ -535,6 +550,13 @@ mod tests {
             find_executable(line),
             Some(PathBuf::from("/tmp/a\\b/app"))
         );
+        let line = "{\"reason\":\"compiler-artifact\",\"executable\":\"/tmp/\\u65e5\\u672c/app\"}";
+        assert_eq!(
+            find_executable(line),
+            Some(PathBuf::from("/tmp/日本/app"))
+        );
+        let line = "{\"reason\":\"compiler-artifact\",\"executable\":\"/tmp/\\ud83d\\ude00/app\"}";
+        assert_eq!(find_executable(line), Some(PathBuf::from("/tmp/😀/app")));
     }
 
     #[test]

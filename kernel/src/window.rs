@@ -187,6 +187,16 @@ fn stage_ptr() -> *mut u8 {
     STAGE.0.get() as *mut u8
 }
 
+/// True when the staged bytes at `offset` with `len` are valid UTF-8.
+fn stage_text_valid(offset: usize, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: the caller copied these bytes into the shared staging buffer.
+    let text = unsafe { core::slice::from_raw_parts(stage_ptr().add(offset), len) };
+    core::str::from_utf8(text).is_ok()
+}
+
 /// Reset window state and tell the host where the rings are.
 pub fn init() {
     let table = unsafe { &mut *table() };
@@ -360,6 +370,9 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
     if !crate::copy_user_bytes(root_pa, title_ptr, title_len, title.as_mut_ptr()) {
         return ERR_BAD_BUFFER;
     }
+    if core::str::from_utf8(&title[..title_len as usize]).is_err() {
+        return ERR_BAD_COMMAND;
+    }
     let table = unsafe { &mut *table() };
     let slot = match find_free(table) {
         Some(slot) => slot,
@@ -400,6 +413,9 @@ pub fn set_title(owner: usize, root_pa: u32, handle: u32, title_ptr: u32, title_
     let mut title = [0u8; TITLE_MAX];
     if !crate::copy_user_bytes(root_pa, title_ptr, title_len, title.as_mut_ptr()) {
         return ERR_BAD_BUFFER;
+    }
+    if core::str::from_utf8(&title[..title_len as usize]).is_err() {
+        return ERR_BAD_COMMAND;
     }
     let table = unsafe { &*table() };
     if lookup_owned(table, owner, handle).is_none() {
@@ -601,6 +617,9 @@ pub fn control_set(
     if label_len > 0 && !crate::copy_user_bytes(root_pa, label_ptr, label_len, stage_ptr()) {
         return ERR_BAD_BUFFER;
     }
+    if !stage_text_valid(0, label_len as usize) {
+        return ERR_BAD_COMMAND;
+    }
     let mut words = request_header(
         request::CONTROL_SET,
         owner,
@@ -781,6 +800,9 @@ pub fn control_set_text(
     if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
         return ERR_BAD_BUFFER;
     }
+    if !stage_text_valid(0, len as usize) {
+        return ERR_BAD_COMMAND;
+    }
     let words = request_header(
         request::CONTROL_SET_TEXT,
         owner,
@@ -833,6 +855,9 @@ pub fn control_list_add(
     }
     if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
         return ERR_BAD_BUFFER;
+    }
+    if !stage_text_valid(0, len as usize) {
+        return ERR_BAD_COMMAND;
     }
     let words = request_header(
         request::CONTROL_LIST_ADD,
@@ -1054,6 +1079,11 @@ pub fn dialog_request(
         )
     {
         return ERR_BAD_BUFFER;
+    }
+    if !stage_text_valid(0, title_len as usize)
+        || !stage_text_valid(title_len as usize, message_len as usize)
+    {
+        return ERR_BAD_COMMAND;
     }
     let mut words = request_header(
         request::DIALOG_REQUEST,

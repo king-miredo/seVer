@@ -52,6 +52,15 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+/// Longest prefix of `bytes` up to `max` bytes that ends on a UTF-8 boundary.
+fn truncate_utf8(bytes: &[u8], max: usize) -> &[u8] {
+    let mut end = bytes.len().min(max);
+    while end > 0 && end < bytes.len() && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
 impl Manager {
     const fn new() -> Self {
         Self {
@@ -68,9 +77,9 @@ impl Manager {
     }
 
     fn set_status(&mut self, message: &[u8]) {
-        let count = message.len().min(STATUS_MAX);
-        self.status[..count].copy_from_slice(&message[..count]);
-        self.status_len = count;
+        let visible = truncate_utf8(message, STATUS_MAX);
+        self.status[..visible.len()].copy_from_slice(visible);
+        self.status_len = visible.len();
     }
 
     fn clear_status(&mut self) {
@@ -91,8 +100,9 @@ impl Manager {
     fn show_path(&self, window: &Window) {
         let mut path = [0u8; 255];
         path[0] = b'/';
-        let count = self.dir_len.min(254);
-        path[1..1 + count].copy_from_slice(&self.dir[..count]);
+        let visible = truncate_utf8(&self.dir[..self.dir_len], 254);
+        let count = visible.len();
+        path[1..1 + count].copy_from_slice(visible);
         let _ = window.control_set_text(PATH_ID, &path[..1 + count]);
     }
 

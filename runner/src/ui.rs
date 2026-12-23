@@ -376,6 +376,9 @@ fn parse_menubar(data: &[u8]) -> Option<Menubar> {
             return None;
         }
         let title = data.get(pos..pos + title_len)?;
+        if core::str::from_utf8(title).is_err() {
+            return None;
+        }
         pos += title_len;
         let item_count = read_le_u32(data, &mut pos)? as usize;
         if item_count == 0 || item_count > MENUBAR_ITEMS_MAX {
@@ -395,6 +398,9 @@ fn parse_menubar(data: &[u8]) -> Option<Menubar> {
                 return None;
             }
             let label = data.get(pos..pos + label_len)?;
+            if core::str::from_utf8(label).is_err() {
+                return None;
+            }
             pos += label_len;
             let item = &mut menu.items[item_index];
             item.id = id;
@@ -2065,7 +2071,7 @@ impl UiService {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         if character != 0 {
-            if character < 0x20 || character == 0x7f {
+            if character < 0x20 || character == 0x7f || char::from_u32(character).is_none() {
                 return false;
             }
             let mut bytes = [0u8; 4];
@@ -2349,7 +2355,7 @@ impl UiService {
         let shift = flags & key_flag::SHIFT != 0;
         let area = &mut self.text_areas[pos];
         if character != 0 {
-            if character < 0x20 || character == 0x7f {
+            if character < 0x20 || character == 0x7f || char::from_u32(character).is_none() {
                 return false;
             }
             let mut bytes = [0u8; 4];

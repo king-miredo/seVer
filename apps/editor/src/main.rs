@@ -36,6 +36,15 @@ struct Editor {
     status_len: usize,
 }
 
+/// Longest prefix of `bytes` up to `max` bytes that ends on a UTF-8 boundary.
+fn truncate_utf8(bytes: &[u8], max: usize) -> &[u8] {
+    let mut end = bytes.len().min(max);
+    while end > 0 && end < bytes.len() && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
 impl Editor {
     const fn new() -> Self {
         Self {
@@ -49,9 +58,9 @@ impl Editor {
     }
 
     fn set_status(&mut self, message: &[u8]) {
-        let count = message.len().min(STATUS_MAX);
-        self.status[..count].copy_from_slice(&message[..count]);
-        self.status_len = count;
+        let visible = truncate_utf8(message, STATUS_MAX);
+        self.status[..visible.len()].copy_from_slice(visible);
+        self.status_len = visible.len();
     }
 
     fn clear_status(&mut self) {
@@ -63,8 +72,8 @@ impl Editor {
     }
 
     fn show_path(&self, window: &Window) {
-        let count = self.path_len.min(255);
-        let _ = window.control_set_text(PATH_ID, &self.path[..count]);
+        let visible = truncate_utf8(&self.path[..self.path_len], 255);
+        let _ = window.control_set_text(PATH_ID, visible);
     }
 
     fn init_path(&mut self) {
@@ -72,8 +81,9 @@ impl Editor {
         let count = syscall::app_arg(&mut arg);
         if !is_error(count) && count > 0 {
             let n = (count as usize).min(PATH_MAX - 1);
-            self.path[..n].copy_from_slice(&arg[..n]);
-            self.path_len = n;
+            let visible = truncate_utf8(&arg[..n], n);
+            self.path[..visible.len()].copy_from_slice(visible);
+            self.path_len = visible.len();
         } else {
             let name = b"notes.txt";
             self.path[..name.len()].copy_from_slice(name);
@@ -130,6 +140,11 @@ impl Editor {
             }
         }
         let _ = syscall::file_close(fd);
+        if core::str::from_utf8(&self.text[..total]).is_err() {
+            self.len = 0;
+            self.set_status(b"not UTF-8");
+            return;
+        }
         self.len = total;
         self.clear_status();
     }

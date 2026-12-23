@@ -30,8 +30,9 @@ const INPUT_H: u16 = 20;
 const OUT_COLS: usize = 48;
 /// Visible rows in the output text area.
 const OUT_ROWS: usize = 15;
-/// Output buffer size: the last `OUT_ROWS` lines of at most `OUT_COLS` bytes.
-const OUT_MAX: usize = OUT_ROWS * (OUT_COLS + 1);
+/// Output buffer size in bytes: holds the last `OUT_ROWS` lines even when
+/// every cell is a multi-byte UTF-8 character.
+const OUT_MAX: usize = OUT_ROWS * (OUT_COLS * 4 + 1);
 /// Largest file that `cat` prints, in bytes.
 const CAT_MAX: usize = 2048;
 /// Largest folder listing buffer, in bytes.
@@ -84,6 +85,58 @@ fn trim(bytes: &[u8]) -> &[u8] {
     trim_end(trim_start(bytes))
 }
 
+/// Decode one UTF-8 scalar at `index`, or `None` for a bad byte.
+fn decode_utf8(bytes: &[u8], index: usize) -> Option<(u32, usize)> {
+    let first = bytes[index];
+    if first < 0x80 {
+        return Some((first as u32, 1));
+    }
+    let (len, minimum, mut code) = match first {
+        0xc2..=0xdf => (2, 0x80, (first & 0x1f) as u32),
+        0xe0..=0xef => (3, 0x800, (first & 0x0f) as u32),
+        0xf0..=0xf4 => (4, 0x10000, (first & 0x07) as u32),
+        _ => return None,
+    };
+    if index + len > bytes.len() {
+        return None;
+    }
+    for &byte in &bytes[index + 1..index + len] {
+        if byte & 0xc0 != 0x80 {
+            return None;
+        }
+        code = (code << 6) | (byte & 0x3f) as u32;
+    }
+    if code < minimum || code > 0x10ffff || (0xd800..=0xdfff).contains(&code) {
+        return None;
+    }
+    Some((code, len))
+}
+
+/// Width in 8-pixel cells of a code point, matching the wide CJK ranges.
+fn char_cells(code: u32) -> usize {
+    if matches!(
+        code,
+        0x1100..=0x115f
+            | 0x2329..=0x232a
+            | 0x2e80..=0x303e
+            | 0x3041..=0x33ff
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xa000..=0xa4cf
+            | 0xa960..=0xa97f
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe10..=0xfe19
+            | 0xfe30..=0xfe6f
+            | 0xff01..=0xff60
+            | 0xffe0..=0xffe6
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         bytes[offset],
@@ -115,13 +168,23 @@ impl Shell {
         }
     }
 
-    /// Length of the unfinished last line in the output buffer.
-    fn col(&self) -> usize {
+    /// Width in cells of the unfinished last line in the output buffer.
+    fn col_cells(&self) -> usize {
         let mut start = self.out_len;
         while start > 0 && self.out[start - 1] != b'\n' {
             start -= 1;
         }
-        self.out_len - start
+        let mut index = start;
+        let mut cells = 0;
+        while index < self.out_len {
+            let (used, width) = match decode_utf8(&self.out[..self.out_len], index) {
+                Some((code, used)) => (used, char_cells(code)),
+                None => (1, 1),
+            };
+            cells += width;
+            index += used;
+        }
+        cells
     }
 
     /// Drop the oldest line from the output buffer.
@@ -155,17 +218,34 @@ impl Shell {
         self.append_byte(b'\n');
     }
 
-    /// Append bytes, wrapping long lines at `OUT_COLS`.
+    /// Append bytes, wrapping long lines at `OUT_COLS` cells. A UTF-8
+    /// character is never split across two lines.
     fn push(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            if byte == b'\n' {
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'\n' {
                 self.newline();
-            } else {
-                if self.col() >= OUT_COLS {
-                    self.newline();
-                }
-                self.append_byte(byte);
+                index += 1;
+                continue;
             }
+            let (used, width, replacement) = match decode_utf8(bytes, index) {
+                Some((code, used)) => (used, char_cells(code), false),
+                None => (1, 1, true),
+            };
+            let col = self.col_cells();
+            if col > 0 && col + width > OUT_COLS {
+                self.newline();
+            }
+            if replacement {
+                for &byte in b"\xef\xbf\xbd" {
+                    self.append_byte(byte);
+                }
+            } else {
+                for &byte in &bytes[index..index + used] {
+                    self.append_byte(byte);
+                }
+            }
+            index += used;
         }
     }
 
@@ -373,12 +453,11 @@ impl Shell {
             self.line(error_text(fd));
             return;
         }
-        let mut buf = [0u8; 512];
+        let mut buf = [0u8; CAT_MAX];
         let mut total = 0usize;
-        let mut last = b'\n';
         let mut error = 0u32;
         loop {
-            let count = syscall::file_read(fd, &mut buf);
+            let count = syscall::file_read(fd, &mut buf[total..]);
             if is_error(count) {
                 error = count;
                 break;
@@ -386,15 +465,7 @@ impl Shell {
             if count == 0 {
                 break;
             }
-            let mut count = count as usize;
-            if total + count > CAT_MAX {
-                count = CAT_MAX - total;
-            }
-            if count > 0 {
-                self.push(&buf[..count]);
-                total += count;
-                last = buf[count - 1];
-            }
+            total += count as usize;
             if total >= CAT_MAX {
                 break;
             }
@@ -404,8 +475,11 @@ impl Shell {
             self.push(b"cat: ");
             self.line(error_text(error));
         }
-        if total > 0 && last != b'\n' {
-            self.newline();
+        if total > 0 {
+            self.push(&buf[..total]);
+            if buf[total - 1] != b'\n' {
+                self.newline();
+            }
         }
     }
 
