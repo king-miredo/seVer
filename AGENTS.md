@@ -19,7 +19,7 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 
 ## Asking vs acting
 
-- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. A multi-file bug fix does not need a wait unless it changes the ABI, memory map, ISA or user-visible design.
+- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. A bug fix can change visible behavior when that change is the fix itself; post the before and after in the list. Ask for a yes only for new visible behavior, limits or layout. A multi-file bug fix does not need a wait unless it changes the ABI, memory map or ISA.
 - **ABI and visible changes:** the ABI is not stable. The user is present while you work. Lay out the change, its effects and a go/no-go choice right away, then wait for the answer. This covers ABI, memory-map, ISA and user-visible design changes.
 - **New feature or design choice:** post options and tradeoffs. Wait for a yes.
 - **One-file fix with no design choice:** the list can be one or two lines. Do not wait after posting it.

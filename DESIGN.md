@@ -362,6 +362,7 @@ Event model: a loop or callbacks, e.g. `while true do local ev = win:wait_event(
 - **Window details**: 1px border, resize by corner, close box. No shadows, no transparency.
 - **Built-in apps for v0**: text editor, file manager, shell/terminal, settings.
 - **Later host integration**: drag and drop from the host, "open with seVer". Dropped files become a host event; the system copies them to a temp folder and tells the app.
+- **Permission check point**: one check point in the kernel syscall layer uses the per-process manifest permissions. The host bridge keeps only path and volume safety checks. Wait for manifest permission fields and the stored user answers before code changes.
 - **Fixed clockspeed mode**: an option makes the VM run at a set clock rate instead of as fast as the host allows, so guest time and host time stay in step and speed compares across hosts. How `mtime` counts and how the VM paces itself are open.
 - **Not first**: bare-metal boot, POSIX compatibility, multi-user, multiple monitors, hardware acceleration for the draw engine, 3D.
 
