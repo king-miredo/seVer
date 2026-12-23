@@ -92,7 +92,10 @@ of the event ring (both read/write, supervisor-only), and `+0x08` is a
 doorbell: a 32-bit store of 1 wakes the host UI service. The doorbell does
 not show a frame. The host shows a frame on `window_present` or on a host
 change (input, menu, dialog, clock or window close). Guest window, control
-and menu bar changes wait for the next present. Both rings are fixed-size arrays in kernel
+and menu bar changes wait for the next present. A present with no changed
+content does not composite or show a frame. When an app calls
+`window_wait_event` with no events ready, the kernel sleeps the app and returns
+to the idle `wfi` loop; the runner wakes the kernel when an event arrives. Both rings are fixed-size arrays in kernel
 RAM with a 4-word header and fixed slots; the layout is in `sver-abi::ui`.
 
 Device rules:
@@ -204,7 +207,8 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 `sver-sdk` is the Rust `no_std` app SDK. It provides startup and panic
 handling, `Window` and `Event` wrappers, and the `DrawList` helper. The SDK
 re-exports `sver-abi` as `sver_sdk::abi` for file syscalls, input and drawing
-constants. The SDK wraps system controls and alert and confirm dialogs.
+constants. The SDK wraps system controls, alert and confirm dialogs, and
+`Window::wait_event` for sleeping until an event is ready.
 
 Create and build a new app:
 

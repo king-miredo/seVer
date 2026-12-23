@@ -17,24 +17,26 @@ pub extern "C" fn sver_main() -> ! {
     };
     let mut list = DrawList::new(unsafe { &mut *LIST_BUF.get() });
 
+    list.begin(window.handle());
+    list.fill(0, 0, 200, 80, gray(15));
+    list.text(8, 8, gray(0), b"Hello from seVer", 1);
+    if list.submit().is_err() {
+        syscall::exit(1);
+    }
+    if window.present().is_err() {
+        syscall::exit(1);
+    }
+
     loop {
-        loop {
-            match window.next_event() {
-                Ok(Some(Event::Close)) => syscall::exit(0),
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(_) => syscall::exit(1),
+        match window.next_event() {
+            Ok(Some(Event::Close)) => syscall::exit(0),
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if window.wait_event().is_err() {
+                    syscall::exit(1);
+                }
             }
+            Err(_) => syscall::exit(1),
         }
-        list.begin(window.handle());
-        list.fill(0, 0, 200, 80, gray(15));
-        list.text(8, 8, gray(0), b"Hello from seVer", 1);
-        if list.submit().is_err() {
-            syscall::exit(1);
-        }
-        if window.present().is_err() {
-            syscall::exit(1);
-        }
-        syscall::yield_now();
     }
 }

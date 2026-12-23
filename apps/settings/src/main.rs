@@ -242,14 +242,19 @@ pub extern "C" fn sver_main() -> ! {
     show_mode(&window, pending.mode);
     set_status(&window, b"ready");
     render(&mut list, handle, &pending, current_mode());
+    if window.present().is_err() {
+        syscall::exit(1);
+    }
 
     let mut redraw = false;
     loop {
+        let mut changed = false;
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
                 Ok(Some(Event::Press { control, .. })) => {
                     redraw = true;
+                    changed = true;
                     if control == GRAY_ID || control == COLOR_ID {
                         pending.mode = if control == COLOR_ID {
                             DISPLAY_MODE_COLOR
@@ -316,6 +321,7 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Change { control, .. })) => {
                     if control == DARK_ID || control == MID_ID || control == LIGHT_ID {
                         redraw = true;
+                        changed = true;
                         match read_pending(&window, pending.mode) {
                             Some(next) => {
                                 pending = next;
@@ -334,9 +340,11 @@ pub extern "C" fn sver_main() -> ! {
             render(&mut list, handle, &pending, current_mode());
             redraw = false;
         }
-        if window.present().is_err() {
+        if changed && window.present().is_err() {
             syscall::exit(1);
         }
-        syscall::yield_now();
+        if window.wait_event().is_err() {
+            syscall::exit(1);
+        }
     }
 }

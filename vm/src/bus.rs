@@ -204,6 +204,7 @@ pub struct Display {
     height: u32,
     mode: DisplayMode,
     presents: u64,
+    content_revision: u64,
     ramp: [u32; DISPLAY_RAMP_ENTRIES],
     engine: DrawEngine,
 }
@@ -220,6 +221,7 @@ impl Display {
             height: height as u32,
             mode: DisplayMode::Gray,
             presents: 0,
+            content_revision: 0,
             ramp,
             engine: DrawEngine::new(width, height, DisplayMode::Gray),
         }
@@ -243,6 +245,7 @@ impl Display {
         if self.mode != mode {
             self.mode = mode;
             self.engine.reformat(mode, &self.ramp);
+            self.content_revision = self.content_revision.wrapping_add(1);
         }
     }
 
@@ -275,12 +278,27 @@ impl Display {
     }
 
     pub(crate) fn run_draw_list(&mut self, buffer: &[u8]) -> u32 {
-        self.engine.run(buffer, self.mode, &self.ramp)
+        let target = if buffer.len() >= 12 {
+            u32::from_le_bytes([buffer[8], buffer[9], buffer[10], buffer[11]])
+        } else {
+            0
+        };
+        let status = self.engine.run(buffer, self.mode, &self.ramp);
+        if status == draw_status::OK && target != 0 {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
+        status
     }
 
     /// Number of present stores so far.
     pub fn presents(&self) -> u64 {
         self.presents
+    }
+
+    /// Revision of app surface content, screen mode and color ramp. The host
+    /// UI service uses it to skip frames when nothing visible changed.
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     /// The 16-entry color ramp (`0x00RRGGBB` per entry).
@@ -290,7 +308,11 @@ impl Display {
 
     /// Set one color ramp entry. The top 8 bits are ignored.
     pub fn set_ramp(&mut self, index: usize, rgb: u32) {
-        self.ramp[index] = rgb & 0x00ff_ffff;
+        let rgb = rgb & 0x00ff_ffff;
+        if self.ramp[index] != rgb {
+            self.ramp[index] = rgb;
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
     }
 
     /// Map a gray value (0–15) to its screen color through the ramp.

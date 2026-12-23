@@ -346,6 +346,13 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Sleep until the window has at least one event. After this returns
+        /// `Ok(())`, `next_event` reads an event without returning `Ok(None)`.
+        pub fn wait_event(&self) -> Result<(), u32> {
+            let result = syscall::window_wait_event(self.handle);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
         /// Pop the next event. Returns `Ok(None)` when no event is ready.
         pub fn next_event(&self) -> Result<Option<Event>, u32> {
             let mut record = [0u32; 4];

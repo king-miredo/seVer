@@ -445,6 +445,32 @@ pub fn get_event(owner: usize, root_pa: u32, handle: u32, ptr: u32, len: u32) ->
     1
 }
 
+/// Check whether window `handle` owned by `owner` can be waited on. Returns 0
+/// when it already has an event, 1 when the caller must sleep, or an error.
+pub fn wait_event(owner: usize, handle: u32) -> u32 {
+    poll_events();
+    let table = unsafe { &*table() };
+    match lookup_owned(table, owner, handle) {
+        Some(index) => {
+            if table.windows[index].queue.len == 0 {
+                1
+            } else {
+                0
+            }
+        }
+        None => ERR_BAD_WINDOW,
+    }
+}
+
+/// True when window `handle` owned by `owner` has a queued event.
+pub fn has_event(owner: usize, handle: u32) -> bool {
+    let table = unsafe { &*table() };
+    match lookup_owned(table, owner, handle) {
+        Some(index) => table.windows[index].queue.len != 0,
+        None => false,
+    }
+}
+
 /// Drain host events from the event ring into per-window queues. Handle 0 is
 /// a system event; app launch requests wait for `next_launch`. Called from
 /// the timer interrupt and from `get_event`.

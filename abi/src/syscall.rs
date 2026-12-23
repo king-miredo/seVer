@@ -101,6 +101,10 @@ pub const DISPLAY_PREVIEW_RAMP: u32 = 30;
 /// `a2` (up to `ui::MENUBAR_BYTES_MAX`). A zero length clears the menu bar.
 /// The host adds or removes the menu bar height. Returns 0 or an error.
 pub const MENUBAR_SET: u32 = 31;
+/// Wait until window `a0` has an event. Returns 0 when at least one event is
+/// ready to read with `WINDOW_GET_EVENT`, or an error. While the queue is
+/// empty the calling process sleeps and the kernel returns to its idle loop.
+pub const WINDOW_WAIT_EVENT: u32 = 32;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -269,6 +273,13 @@ pub fn window_get_event(handle: u32, out: &mut [u32; 4]) -> u32 {
         WINDOW_EVENT_BYTES,
         0,
     )
+}
+
+/// Sleep until window `handle` has at least one event. Returns 0 when an
+/// event is ready, or a negative syscall error.
+#[cfg(target_arch = "riscv32")]
+pub fn window_wait_event(handle: u32) -> u32 {
+    call(WINDOW_WAIT_EVENT, handle, 0, 0, 0)
 }
 
 /// Open an existing file. `write` is false for read mode and true for write

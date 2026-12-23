@@ -409,8 +409,12 @@ pub extern "C" fn sver_main() -> ! {
         syscall::exit(1);
     }
     manager.refresh(&window);
+    if window.present().is_err() {
+        syscall::exit(1);
+    }
 
     loop {
+        let mut changed = false;
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
@@ -420,21 +424,38 @@ pub extern "C" fn sver_main() -> ! {
                     }
                 }
                 Ok(Some(Event::Press { control, .. })) => match control {
-                    LIST_ID | OPEN_ID => manager.enter(&window),
-                    UP_ID => manager.go_up(&window),
-                    NEW_ID => manager.create_new(&window),
-                    DELETE_ID => manager.delete_selected(&window),
+                    LIST_ID | OPEN_ID => {
+                        manager.enter(&window);
+                        changed = true;
+                    }
+                    UP_ID => {
+                        manager.go_up(&window);
+                        changed = true;
+                    }
+                    NEW_ID => {
+                        manager.create_new(&window);
+                        changed = true;
+                    }
+                    DELETE_ID => {
+                        manager.delete_selected(&window);
+                        changed = true;
+                    }
                     _ => {}
                 },
-                Ok(Some(Event::Key(word))) => manager.handle_key(word, &window),
+                Ok(Some(Event::Key(word))) => {
+                    manager.handle_key(word, &window);
+                    changed = true;
+                }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(_) => syscall::exit(1),
             }
         }
-        if window.present().is_err() {
+        if changed && window.present().is_err() {
             syscall::exit(1);
         }
-        syscall::yield_now();
+        if window.wait_event().is_err() {
+            syscall::exit(1);
+        }
     }
 }

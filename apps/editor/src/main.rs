@@ -235,8 +235,12 @@ pub extern "C" fn sver_main() -> ! {
     editor.show_path(&window);
     editor.show_status(&window);
     let _ = window.control_set_text(TEXT_ID, &editor.text[..editor.len]);
+    if window.present().is_err() {
+        syscall::exit(1);
+    }
 
     loop {
+        let mut changed = false;
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
@@ -250,23 +254,27 @@ pub extern "C" fn sver_main() -> ! {
                             Err(_) => editor.set_status(b"read failed"),
                         }
                         editor.show_status(&window);
+                        changed = true;
                     }
                 }
                 Ok(Some(Event::Press { control, .. })) => {
                     if control == SAVE_ID {
                         editor.save();
                         editor.show_status(&window);
+                        changed = true;
                     }
                 }
                 Ok(Some(Event::Key(word))) => {
                     if editor.handle_key(word) {
                         editor.show_status(&window);
+                        changed = true;
                     }
                 }
                 Ok(Some(Event::Menu { id })) => {
                     if id == MENU_SAVE {
                         editor.save();
                         editor.show_status(&window);
+                        changed = true;
                     } else if id == MENU_CLOSE {
                         syscall::exit(0);
                     }
@@ -276,9 +284,11 @@ pub extern "C" fn sver_main() -> ! {
                 Err(_) => syscall::exit(1),
             }
         }
-        if window.present().is_err() {
+        if changed && window.present().is_err() {
             syscall::exit(1);
         }
-        syscall::yield_now();
+        if window.wait_event().is_err() {
+            syscall::exit(1);
+        }
     }
 }

@@ -422,6 +422,10 @@ pub struct UiService {
     prev_buttons: u32,
     mouse_capture: u32,
     dirty: bool,
+    /// A composited screen has not been shown yet.
+    unshown: bool,
+    /// Display content revision at the last composite.
+    content_revision: u64,
     /// The host UI asked for a frame to be shown after the next service pass.
     present_requested: bool,
     clock_minute: u32,
@@ -854,6 +858,8 @@ impl UiService {
             prev_buttons: 0,
             mouse_capture: 0,
             dirty: false,
+            unshown: false,
+            content_revision: 0,
             present_requested: false,
             clock_minute: u32::MAX,
             created: 0,
@@ -910,7 +916,9 @@ impl UiService {
         }
         if self.present_requested {
             self.present_requested = false;
-            show = true;
+            if self.unshown {
+                show = true;
+            }
         }
         if self.active {
             self.poll_input(bus, event_addr);
@@ -919,6 +927,9 @@ impl UiService {
                 self.dirty = false;
                 show = true;
             }
+        }
+        if show {
+            self.unshown = false;
         }
         show
     }
@@ -1054,7 +1065,9 @@ impl UiService {
             }
             request::WINDOW_PRESENT => {
                 if self.find_window(handle).is_some() {
-                    self.dirty = true;
+                    if bus.display().content_revision() != self.content_revision {
+                        self.dirty = true;
+                    }
                     self.present_requested = true;
                 }
                 Reply::none()
@@ -3181,6 +3194,9 @@ impl UiService {
         let status = bus.ui_submit_draw_list(&words);
         if status != draw::status::OK {
             eprintln!("ui: composite failed ({status})");
+        } else {
+            self.content_revision = bus.display().content_revision();
+            self.unshown = true;
         }
     }
 

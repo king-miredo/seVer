@@ -29,7 +29,7 @@ use sver_abi::syscall::{
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_PREVIEW_RAMP, DISPLAY_SET_MODE, DISPLAY_SET_RAMP,
     DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE,
     FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET, WINDOW_CREATE,
-    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
+    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
@@ -101,6 +101,8 @@ struct Process {
     satp: u32,
     frame: TrapFrame,
     active: bool,
+    waiting: bool,
+    wait_handle: u32,
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
@@ -112,6 +114,8 @@ impl Process {
             satp: 0,
             frame: TrapFrame::new(),
             active: false,
+            waiting: false,
+            wait_handle: 0,
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
@@ -430,7 +434,7 @@ fn next_runnable(state: &State, current: usize) -> Option<usize> {
         if index == MAX_PROCS {
             index = 0;
         }
-        if state.processes[index].active {
+        if state.processes[index].active && !state.processes[index].waiting {
             return Some(index);
         }
     }
@@ -485,7 +489,7 @@ fn handle_timer(frame: *mut TrapFrame) {
     let from_idle = {
         let state = unsafe { &mut *STATE.0.get() };
         let current = state.current;
-        let from_idle = !state.processes[current].active;
+        let from_idle = !state.processes[current].active || state.processes[current].waiting;
         if !from_idle {
             copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
         }
@@ -494,6 +498,7 @@ fn handle_timer(frame: *mut TrapFrame) {
         from_idle
     };
     window::poll_events();
+    wake_waiting(unsafe { &mut *STATE.0.get() });
     while let Some(index) = window::next_launch() {
         apps::launch_index(index);
     }
@@ -504,6 +509,19 @@ fn handle_timer(frame: *mut TrapFrame) {
         Some(next) => switch_to(state, frame, next),
         None if !from_idle => enter_idle(),
         None => {}
+    }
+}
+
+/// Make a waiting process runnable again when its window has an event.
+fn wake_waiting(state: &mut State) {
+    for index in 0..MAX_PROCS {
+        let process = &mut state.processes[index];
+        if process.active
+            && process.waiting
+            && window::has_event(index, process.wait_handle)
+        {
+            process.waiting = false;
+        }
     }
 }
 
@@ -558,6 +576,24 @@ fn handle_syscall(frame: *mut TrapFrame) {
         WINDOW_PRESENT => window::present(current, arg0),
         WINDOW_GET_EVENT => {
             window::get_event(current, root_pa(state, current), arg0, arg1, arg2)
+        }
+        WINDOW_WAIT_EVENT => {
+            let result = window::wait_event(current, arg0);
+            if result != 1 {
+                result
+            } else {
+                state.processes[current].waiting = true;
+                state.processes[current].wait_handle = arg0;
+                unsafe {
+                    (*frame).regs[10] = 0;
+                }
+                copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
+                match next_runnable(state, current) {
+                    Some(next) => switch_to(state, frame, next),
+                    None => enter_idle(),
+                }
+                return;
+            }
         }
         CONTROL_SET => {
             window::control_set(current, root_pa(state, current), arg0, arg1, arg2, arg3)

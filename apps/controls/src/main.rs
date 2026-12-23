@@ -163,12 +163,29 @@ pub extern "C" fn sver_main() -> ! {
     }
     let mut top = window.control_scroll_get(AREA_ID).unwrap_or(0);
     let mut count = 0u32;
+    list.begin(handle);
+    list.clip(
+        AREA_X + 1,
+        AREA_Y + 1,
+        AREA_VIEW_W,
+        AREA_H - 2,
+    );
+    draw_area_content(&mut list, top);
+    if list.submit().is_err() {
+        syscall::exit(1);
+    }
+    if window.present().is_err() {
+        syscall::exit(1);
+    }
 
     loop {
+        let mut redraw = false;
+        let mut changed = false;
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
                 Ok(Some(Event::Press { control, .. })) => {
+                    changed = true;
                     if control == ADD_ID {
                         count = count.saturating_add(1);
                         show_count(&window, count);
@@ -185,12 +202,15 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Select { control, .. })) => {
                     if control == LIST_ID {
                         show_selected(&window);
+                        changed = true;
                     }
                 }
                 Ok(Some(Event::Scroll { control, data })) => {
                     if control == AREA_ID {
                         top = data;
                         show_scroll(top);
+                        redraw = true;
+                        changed = true;
                     }
                 }
                 Ok(Some(Event::Dialog { button })) => {
@@ -220,20 +240,24 @@ pub extern "C" fn sver_main() -> ! {
                 Err(_) => syscall::exit(1),
             }
         }
-        list.begin(handle);
-        list.clip(
-            AREA_X + 1,
-            AREA_Y + 1,
-            AREA_VIEW_W,
-            AREA_H - 2,
-        );
-        draw_area_content(&mut list, top);
-        if list.submit().is_err() {
+        if redraw {
+            list.begin(handle);
+            list.clip(
+                AREA_X + 1,
+                AREA_Y + 1,
+                AREA_VIEW_W,
+                AREA_H - 2,
+            );
+            draw_area_content(&mut list, top);
+            if list.submit().is_err() {
+                syscall::exit(1);
+            }
+        }
+        if changed && window.present().is_err() {
             syscall::exit(1);
         }
-        if window.present().is_err() {
+        if window.wait_event().is_err() {
             syscall::exit(1);
         }
-        syscall::yield_now();
     }
 }
