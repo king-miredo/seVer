@@ -280,13 +280,15 @@ impl Window {
             if remaining <= 2 * MENUBAR_TITLE_PAD as i32 {
                 return None;
             }
-            let max_chars =
+            let max_cells =
                 ((remaining - 2 * MENUBAR_TITLE_PAD as i32) / 8) as usize;
-            let len = title_len.min(max_chars);
+            let title = &self.menubar.menus[menu_index].title[..title_len];
+            let visible = truncate_utf8_cells(title, max_cells);
+            let len = visible.len();
             if len == 0 {
                 return None;
             }
-            let w = len as u32 * 8 + 2 * MENUBAR_TITLE_PAD;
+            let w = text_cells(visible) as u32 * 8 + 2 * MENUBAR_TITLE_PAD;
             if menu_index == index {
                 return Some((x, w, len));
             }
@@ -2558,7 +2560,7 @@ impl UiService {
         let client_x = mx - (window.x + BORDER as i32);
         let client_y = my - window.client_top();
         if control.kind == control_kind::TEXT_FIELD {
-            let cols = (control.w.saturating_sub(8) / 8) as usize;
+            let cols = text_field_cols(control.w);
             let caret = text_field_caret_at(&control, client_x, cols);
             let field = &mut self.windows[index].controls[slot];
             if field.caret != caret {
@@ -3091,7 +3093,7 @@ impl UiService {
                                 let handle = window.handle;
                                 window.focus_control = control.id;
                                 if control.kind == control_kind::TEXT_FIELD {
-                                    let cols = (control.w.saturating_sub(8) / 8) as usize;
+                                    let cols = text_field_cols(control.w);
                                     let caret = text_field_caret_at(&control, client_x, cols);
                                     let field = &mut window.controls[slot];
                                     field.caret = caret;
@@ -3528,7 +3530,7 @@ impl UiService {
         let mut total = 0u32;
         for index in 0..count {
             let label = dialog_button_label(values[index]);
-            widths[index] = label.len() as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
+            widths[index] = text_cells(label) as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
             total += widths[index];
         }
         if count > 1 {
@@ -3695,7 +3697,7 @@ impl UiService {
         for item_index in 0..item_count {
             let item = menu.items[item_index];
             let label = item.label[..item.label_len as usize].to_vec();
-            max_label = max_label.max(label.len());
+            max_label = max_label.max(text_cells(&label));
             items.push(MenuItem {
                 label,
                 action: Some(MenuAction::WindowItem {
@@ -3759,7 +3761,11 @@ impl UiService {
                 });
             }
         }
-        let max_label = items.iter().map(|item| item.label.len()).max().unwrap_or(0) as u32;
+        let max_label = items
+            .iter()
+            .map(|item| text_cells(&item.label))
+            .max()
+            .unwrap_or(0) as u32;
         let w = (max_label * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
         let bar_y = self.screen_height - TASKBAR_H as i32;
         let max_rows = ((bar_y.max(0) as u32) / MENU_ROW_H).max(1) as usize;
@@ -4043,14 +4049,14 @@ impl UiService {
             let background = draw::gray(if focused { 15 } else { 7 });
             let foreground = draw::gray(if focused { 0 } else { 14 });
             list.fill(x, bar_y, button_w as u32, TASKBAR_H, background);
-            let max_chars = if button_w > 8 {
+            let max_cells = if button_w > 8 {
                 ((button_w - 8) / 8) as usize
             } else {
                 0
             };
-            let title_len = window.title_len.min(max_chars);
-            if title_len > 0 {
-                list.text(x + 4, bar_y, foreground, &window.title[..title_len]);
+            let title = truncate_utf8_cells(&window.title[..window.title_len], max_cells);
+            if !title.is_empty() {
+                list.text(x + 4, bar_y, foreground, title);
             }
         }
 
@@ -4078,7 +4084,7 @@ impl UiService {
             menu.h - 2,
             draw::gray(15),
         );
-        let max_chars = ((menu.w.saturating_sub(2 + 2 * MENU_PAD_X)) / 8) as usize;
+        let max_cells = ((menu.w.saturating_sub(2 + 2 * MENU_PAD_X)) / 8) as usize;
         for (index, item) in menu.items.iter().enumerate() {
             let y = menu.y + 1 + index as i32 * MENU_ROW_H as i32;
             let hovered = menu.hover == Some(index);
@@ -4092,13 +4098,13 @@ impl UiService {
             } else {
                 draw::gray(0)
             };
-            let text_len = item.label.len().min(max_chars);
-            if text_len > 0 {
+            let label = truncate_utf8_cells(&item.label, max_cells);
+            if !label.is_empty() {
                 list.text(
                     menu.x + 1 + MENU_PAD_X as i32,
                     y,
                     foreground,
-                    &item.label[..text_len],
+                    label,
                 );
             }
         }
@@ -4150,26 +4156,69 @@ fn next_char_boundary(text: &[u8], mut index: usize) -> usize {
     index
 }
 
-fn count_utf8_chars(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&byte| (byte & 0xc0) != 0x80).count()
+/// Width of UTF-8 text in 8-pixel cells, using the Unifont glyph widths.
+fn text_cells(bytes: &[u8]) -> usize {
+    sver_vm::text_cells(bytes)
 }
 
-fn skip_utf8_chars(bytes: &[u8], mut count: usize) -> usize {
+/// The longest prefix of `bytes` that fits in `max_cells` cells.
+fn truncate_utf8_cells(bytes: &[u8], max_cells: usize) -> &[u8] {
     let mut index = 0;
-    while index < bytes.len() && count > 0 {
-        index = next_char_boundary(bytes, index);
-        count -= 1;
-    }
-    index
-}
-
-fn truncate_utf8_chars(bytes: &[u8], mut max_chars: usize) -> &[u8] {
-    let mut index = 0;
-    while index < bytes.len() && max_chars > 0 {
-        index = next_char_boundary(bytes, index);
-        max_chars -= 1;
+    let mut cells = 0;
+    while index < bytes.len() {
+        let next = next_char_boundary(bytes, index);
+        let width = text_cells(&bytes[index..next]);
+        if cells + width > max_cells {
+            break;
+        }
+        cells += width;
+        index = next;
     }
     &bytes[..index]
+}
+
+/// Byte index for a click at `target_cells` in `bytes`.
+fn caret_at_cells(bytes: &[u8], target_cells: usize) -> usize {
+    let mut index = 0;
+    let mut cells = 0;
+    while index < bytes.len() {
+        let next = next_char_boundary(bytes, index);
+        let width = text_cells(&bytes[index..next]);
+        if target_cells <= cells {
+            return index;
+        }
+        if target_cells < cells + width {
+            return next;
+        }
+        cells += width;
+        index = next;
+    }
+    bytes.len()
+}
+
+/// First visible byte index and its cell offset for a text field scrolled to
+/// keep `caret` inside `cols` cells. The caret stays at most at cell `cols-1`.
+fn field_view(value: &[u8], caret: usize, cols: usize) -> (usize, usize) {
+    let caret = caret.min(value.len());
+    let caret_cell = text_cells(&value[..caret]);
+    let target = if cols == 0 || caret_cell < cols {
+        0
+    } else {
+        caret_cell + 1 - cols
+    };
+    let mut index = 0;
+    let mut cells = 0;
+    while index < value.len() && cells < target {
+        let next = next_char_boundary(value, index);
+        cells += text_cells(&value[index..next]);
+        index = next;
+    }
+    (index, cells)
+}
+
+/// Visible cell columns of a single-line text field.
+fn text_field_cols(w: u32) -> usize {
+    (w.saturating_sub(8) / 8) as usize
 }
 
 fn find_list(lists: &[ListItems], window: u32, control: u32) -> Option<&ListItems> {
@@ -4321,7 +4370,7 @@ fn text_area_caret_line(text: &[u8], caret: usize) -> usize {
 fn text_area_caret_col(text: &[u8], caret: usize) -> usize {
     let caret = caret.min(text.len());
     let start = text_area_line_start(text, caret);
-    count_utf8_chars(&text[start..caret])
+    text_cells(&text[start..caret])
 }
 
 /// Keep the caret line inside the visible rows of the text area and keep
@@ -4435,15 +4484,9 @@ fn text_field_caret_at(control: &Control, client_x: i32, cols: usize) -> usize {
     let padding = 4i32;
     let value = &control.value[..control.value_len];
     let caret = control.caret.min(value.len());
-    let caret_chars = count_utf8_chars(&value[..caret]);
-    let scroll = if cols == 0 || caret_chars < cols {
-        0
-    } else {
-        caret_chars + 1 - cols
-    };
+    let (_, start_cell) = field_view(value, caret, cols);
     let clicked = ((client_x - (control.x + padding)) / 8).max(0) as usize;
-    let col = (scroll + clicked).min(count_utf8_chars(value));
-    skip_utf8_chars(value, col)
+    caret_at_cells(value, start_cell.saturating_add(clicked))
 }
 
 /// Caret byte index for a click at `client_x`, `client_y` in a text area.
@@ -4468,10 +4511,8 @@ fn text_area_caret_at(area: &TextAreaState, control: &Control, client_x: i32, cl
         }
     }
     let end = text_area_line_end(text, start);
-    let line_len = count_utf8_chars(&text[start..end]);
     let clicked = ((client_x - (control.x + 1 + TEXT_AREA_PAD as i32)) / 8).max(0) as usize;
-    let col = clicked.min(line_len);
-    start + skip_utf8_chars(&text[start..end], col)
+    start + caret_at_cells(&text[start..end], clicked)
 }
 
 /// Move the caret one line up or down and keep its column if the target
@@ -4479,7 +4520,7 @@ fn text_area_caret_at(area: &TextAreaState, control: &Control, client_x: i32, cl
 fn text_area_move_vertical(area: &mut TextAreaState, down: bool) {
     let caret = area.caret.min(area.text.len());
     let start = text_area_line_start(&area.text, caret);
-    let column = count_utf8_chars(&area.text[start..caret]);
+    let column = text_cells(&area.text[start..caret]);
     let target_start = if down {
         let end = text_area_line_end(&area.text, caret);
         if end >= area.text.len() {
@@ -4493,8 +4534,7 @@ fn text_area_move_vertical(area: &mut TextAreaState, down: bool) {
         text_area_line_start(&area.text, start - 1)
     };
     let target_end = text_area_line_end(&area.text, target_start);
-    let target_len = count_utf8_chars(&area.text[target_start..target_end]);
-    let offset = skip_utf8_chars(&area.text[target_start..target_end], column.min(target_len));
+    let offset = caret_at_cells(&area.text[target_start..target_end], column);
     area.caret = target_start + offset;
 }
 
@@ -4767,18 +4807,13 @@ fn draw_window(
     list.fill(window.x, window.y, window.w, window.h, border);
     list.fill(window.x, window.y, window.w, TITLE_BAR_H, title);
 
-    let max_chars = if window.w > 24 {
+    let max_cells = if window.w > 24 {
         ((window.w - 24) / 8) as usize
     } else {
         0
     };
-    let title_len = core::cmp::min(window.title_len, max_chars);
-    list.text(
-        window.x + 4,
-        window.y,
-        draw::gray(0),
-        &window.title[..title_len],
-    );
+    let title = truncate_utf8_cells(&window.title[..window.title_len], max_cells);
+    list.text(window.x + 4, window.y, draw::gray(0), title);
 
     let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
     list.fill(close_x, window.y, TITLE_BAR_H, TITLE_BAR_H, draw::gray(12));
@@ -4842,10 +4877,10 @@ fn draw_control(
     let text_y = y + (control.h.saturating_sub(16) / 2) as i32;
     match control.kind {
         control_kind::LABEL => {
-            let max_chars = (control.w / 8) as usize;
-            let len = control.text_len.min(max_chars);
-            if len > 0 {
-                list.text(x, text_y, draw::gray(0), &control.text[..len]);
+            let max_cells = (control.w / 8) as usize;
+            let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
+            if !visible.is_empty() {
+                list.text(x, text_y, draw::gray(0), visible);
             }
         }
         control_kind::BUTTON => {
@@ -4857,15 +4892,10 @@ fn draw_control(
                 list.fill(x + 1, y + 1, control.w - 2, control.h - 2, fill);
             }
             let padding = 4u32;
-            let max_chars = (control.w.saturating_sub(padding + 4) / 8) as usize;
-            let len = control.text_len.min(max_chars);
-            if len > 0 {
-                list.text(
-                    x + padding as i32,
-                    text_y,
-                    draw::gray(0),
-                    &control.text[..len],
-                );
+            let max_cells = (control.w.saturating_sub(padding + 4) / 8) as usize;
+            let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
+            if !visible.is_empty() {
+                list.text(x + padding as i32, text_y, draw::gray(0), visible);
             }
         }
         control_kind::TEXT_FIELD => {
@@ -4876,7 +4906,7 @@ fn draw_control(
                 list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
             }
             let padding = 4u32;
-            let cols = (control.w.saturating_sub(padding * 2) / 8) as usize;
+            let cols = text_field_cols(control.w);
             let value = &control.value[..control.value_len];
             let (display, color) = if control.value_len > 0 {
                 (value, draw::gray(0))
@@ -4884,23 +4914,17 @@ fn draw_control(
                 (&control.text[..control.text_len], draw::gray(9))
             };
             let caret = control.caret.min(control.value_len);
-            let caret_chars = count_utf8_chars(&value[..caret]);
-            let scroll = if cols == 0 || caret_chars < cols {
-                0
-            } else {
-                caret_chars + 1 - cols
-            };
-            let start = skip_utf8_chars(display, scroll);
-            let visible = truncate_utf8_chars(&display[start..], cols);
+            let (start, start_cell) = field_view(value, caret, cols);
+            let visible = truncate_utf8_cells(&display[start..], cols);
             if focused {
                 let anchor = control.anchor.min(control.value_len);
                 let (sel_start, sel_end) = text_selection(value, anchor, caret);
                 if sel_end > sel_start {
-                    let start_col = count_utf8_chars(&value[..sel_start])
-                        .saturating_sub(scroll)
+                    let start_col = text_cells(&value[..sel_start])
+                        .saturating_sub(start_cell)
                         .min(cols);
-                    let end_col = count_utf8_chars(&value[..sel_end])
-                        .saturating_sub(scroll)
+                    let end_col = text_cells(&value[..sel_end])
+                        .saturating_sub(start_cell)
                         .min(cols);
                     if end_col > start_col {
                         list.fill(
@@ -4917,7 +4941,8 @@ fn draw_control(
                 list.text(x + padding as i32, text_y, color, visible);
             }
             if focused {
-                let col = caret_chars.saturating_sub(scroll).min(cols);
+                let caret_cell = text_cells(&value[..caret]);
+                let col = caret_cell.saturating_sub(start_cell).min(cols);
                 let caret_x = x + padding as i32 + (col as i32) * 8;
                 list.fill(caret_x, text_y, 2, 16, draw::gray(0));
             }
@@ -4937,7 +4962,7 @@ fn draw_control(
             let text: &[u8] = area.map(|area| &area.text[..]).unwrap_or(&[]);
             if text.is_empty() {
                 let placeholder = &control.text[..control.text_len];
-                let visible = truncate_utf8_chars(placeholder, cols);
+                let visible = truncate_utf8_cells(placeholder, cols);
                 if !visible.is_empty() {
                     list.text(inner_x, inner_y, draw::gray(9), visible);
                 }
@@ -4962,7 +4987,7 @@ fn draw_control(
                         None => text.len(),
                     };
                     let line = &text[line_start..line_end];
-                    let visible = truncate_utf8_chars(line, cols);
+                    let visible = truncate_utf8_cells(line, cols);
                     let line_y = inner_y + (row as i32) * TEXT_AREA_ROW_H as i32;
                     if focused {
                         if let Some(area) = area {
@@ -4972,9 +4997,9 @@ fn draw_control(
                             let seg_end = sel_end.min(line_end);
                             if seg_end > seg_start {
                                 let start_col =
-                                    count_utf8_chars(&text[line_start..seg_start]).min(cols);
+                                    text_cells(&text[line_start..seg_start]).min(cols);
                                 let end_col =
-                                    count_utf8_chars(&text[line_start..seg_end]).min(cols);
+                                    text_cells(&text[line_start..seg_end]).min(cols);
                                 if end_col > start_col {
                                     list.fill(
                                         inner_x + (start_col as i32) * 8,
@@ -5035,7 +5060,7 @@ fn draw_control(
             } else {
                 0
             });
-            let max_chars = (row_w.saturating_sub(padding + 4) / 8) as usize;
+            let max_cells = (row_w.saturating_sub(padding + 4) / 8) as usize;
             match entry {
                 Some(entry) if !entry.items.is_empty() => {
                     let top = entry.top.min(entry.items.len().saturating_sub(visible));
@@ -5056,13 +5081,13 @@ fn draw_control(
                             );
                         }
                         let item = &entry.items[item_index];
-                        let len = item.len().min(max_chars);
-                        if len > 0 {
+                        let visible = truncate_utf8_cells(item, max_cells);
+                        if !visible.is_empty() {
                             list.text(
                                 x + padding as i32,
                                 row_y,
                                 draw::gray(if selected && focused { 15 } else { 0 }),
-                                &item[..len],
+                                visible,
                             );
                         }
                     }
@@ -5072,7 +5097,10 @@ fn draw_control(
                     }
                 }
                 _ => {
-                    let placeholder = &control.text[..control.text_len.min(max_chars)];
+                    let placeholder = truncate_utf8_cells(
+                        &control.text[..control.text_len],
+                        max_cells,
+                    );
                     if !placeholder.is_empty() {
                         list.text(x + padding as i32, y + 1, draw::gray(9), placeholder);
                     }
@@ -5104,8 +5132,11 @@ fn draw_control(
             });
             let content_h = state.map(|state| state.content_h).unwrap_or(0);
             if content_h == 0 {
-                let max_chars = (view_w.saturating_sub(4) / 8) as usize;
-                let placeholder = &control.text[..control.text_len.min(max_chars)];
+                let max_cells = (view_w.saturating_sub(4) / 8) as usize;
+                let placeholder = truncate_utf8_cells(
+                    &control.text[..control.text_len],
+                    max_cells,
+                );
                 if !placeholder.is_empty() {
                     list.text(x + 2, y + 1, draw::gray(9), placeholder);
                 }
@@ -5157,10 +5188,10 @@ fn draw_control(
                     draw_check_box(list, box_x, box_y, control.checked);
                 }
             }
-            let max_chars = (control.w.saturating_sub(18) / 8) as usize;
-            let len = control.text_len.min(max_chars);
-            if len > 0 {
-                list.text(x + 18, text_y, draw::gray(0), &control.text[..len]);
+            let max_cells = (control.w.saturating_sub(18) / 8) as usize;
+            let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
+            if !visible.is_empty() {
+                list.text(x + 18, text_y, draw::gray(0), visible);
             }
         }
         _ => {}
@@ -5295,13 +5326,13 @@ fn wrap_dialog_message(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
             continue;
         }
         let next = next_char_boundary(text, index);
-        let chars = count_utf8_chars(&text[index..next]);
-        if line_cols + chars > cols && index > line_start {
+        let cells = text_cells(&text[index..next]);
+        if line_cols + cells > cols && index > line_start {
             lines.push((line_start, index - line_start));
             line_start = index;
             line_cols = 0;
         }
-        line_cols += chars;
+        line_cols += cells;
         index = next;
     }
     if line_start < text.len() {
@@ -5316,10 +5347,10 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
     list.fill(x, y, layout.w, layout.h, draw::gray(15));
     list.fill(x + 1, y + 1, layout.w - 2, layout.h - 2, draw::gray(15));
     list.fill(x, y, layout.w, TITLE_BAR_H, draw::gray(13));
-    let max_chars = ((layout.w.saturating_sub(8)) / 8) as usize;
-    let title_len = dialog.title_len.min(max_chars);
-    if title_len > 0 {
-        list.text(x + 4, y, draw::gray(0), &dialog.title[..title_len]);
+    let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
+    let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
+    if !title.is_empty() {
+        list.text(x + 4, y, draw::gray(0), title);
     }
     for (line_index, &(start, len)) in layout.lines.iter().enumerate() {
         if len > 0 {
@@ -5361,6 +5392,39 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_text_uses_cells_for_positions() {
+        let text = "はじめてのアルバイト".as_bytes();
+        assert_eq!(text.len(), 30);
+        assert_eq!(text_cells(text), 20);
+        assert_eq!(truncate_utf8_cells(text, 4), "はじ".as_bytes());
+        assert_eq!(truncate_utf8_cells(text, 5), "はじ".as_bytes());
+        assert_eq!(truncate_utf8_cells(text, 6), "はじめ".as_bytes());
+        assert_eq!(caret_at_cells(text, 0), 0);
+        assert_eq!(caret_at_cells(text, 1), 3);
+        assert_eq!(caret_at_cells(text, 2), 3);
+        assert_eq!(caret_at_cells(text, 3), 6);
+        assert_eq!(caret_at_cells(text, 20), text.len());
+        // With 8 visible cells and the caret at the end (cell 20), the view
+        // starts at cell 14 (after 7 wide characters).
+        assert_eq!(field_view(text, text.len(), 8), (21, 14));
+        let mut control = Control::empty();
+        control.value[..text.len()].copy_from_slice(text);
+        control.value_len = text.len();
+        control.x = 8;
+        let cols = text_field_cols(120);
+        let text_x = control.x + 4;
+        assert_eq!(text_field_caret_at(&control, text_x, cols), 0);
+        assert_eq!(text_field_caret_at(&control, text_x + 2 * 8, cols), 3);
+        assert_eq!(text_field_caret_at(&control, text_x + 3 * 8, cols), 6);
+        assert_eq!(
+            text_field_caret_at(&control, text_x + 20 * 8, cols),
+            text.len()
+        );
+        assert_eq!(text_area_caret_col("A\nはじ".as_bytes(), 5), 2);
+        assert_eq!(text_area_caret_col("A\nはじ".as_bytes(), 8), 4);
+    }
 
     #[test]
     fn clock_uses_local_minute_of_day() {

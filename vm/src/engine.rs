@@ -7,7 +7,7 @@ use sver_abi::draw::{
 };
 
 use crate::bus::DisplayMode;
-use crate::font;
+use crate::font::{self, decode_utf8};
 
 /// One engine-owned surface. The pixel format follows the active screen mode.
 #[derive(Debug, Clone)]
@@ -867,33 +867,6 @@ fn image_blit(
             }
         }
     }
-}
-
-/// Decode one UTF-8 scalar. A bad byte becomes U+FFFD and consumes one byte.
-fn decode_utf8(bytes: &[u8]) -> (u32, usize) {
-    let first = bytes[0];
-    if first < 0x80 {
-        return (u32::from(first), 1);
-    }
-    let (len, minimum, mut cp) = match first {
-        0xc2..=0xdf => (2, 0x80, u32::from(first & 0x1f)),
-        0xe0..=0xef => (3, 0x800, u32::from(first & 0x0f)),
-        0xf0..=0xf4 => (4, 0x1_0000, u32::from(first & 0x07)),
-        _ => return (0xfffd, 1),
-    };
-    if bytes.len() < len {
-        return (0xfffd, 1);
-    }
-    for &byte in &bytes[1..len] {
-        if byte & 0xc0 != 0x80 {
-            return (0xfffd, 1);
-        }
-        cp = (cp << 6) | u32::from(byte & 0x3f);
-    }
-    if cp < minimum || cp > 0x10_ffff || (0xd800..=0xdfff).contains(&cp) {
-        return (0xfffd, 1);
-    }
-    (cp, len)
 }
 
 /// Set one `scale` x `scale` block of pixels, clipped to the clip list.

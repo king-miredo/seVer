@@ -24,6 +24,52 @@ pub(crate) fn glyph(codepoint: u32) -> (&'static [u8], bool) {
     (&ROM[start..start + GLYPH_SLOT], wide)
 }
 
+/// Decode one UTF-8 scalar. A bad byte becomes U+FFFD and consumes one byte.
+pub(crate) fn decode_utf8(bytes: &[u8]) -> (u32, usize) {
+    let first = bytes[0];
+    if first < 0x80 {
+        return (u32::from(first), 1);
+    }
+    let (len, minimum, mut cp) = match first {
+        0xc2..=0xdf => (2, 0x80, u32::from(first & 0x1f)),
+        0xe0..=0xef => (3, 0x800, u32::from(first & 0x0f)),
+        0xf0..=0xf4 => (4, 0x1_0000, u32::from(first & 0x07)),
+        _ => return (0xfffd, 1),
+    };
+    if bytes.len() < len {
+        return (0xfffd, 1);
+    }
+    for &byte in &bytes[1..len] {
+        if byte & 0xc0 != 0x80 {
+            return (0xfffd, 1);
+        }
+        cp = (cp << 6) | u32::from(byte & 0x3f);
+    }
+    if cp < minimum || cp > 0x10_ffff || (0xd800..=0xdfff).contains(&cp) {
+        return (0xfffd, 1);
+    }
+    (cp, len)
+}
+
+/// Width of one Unicode code point in 8-pixel cells: 2 for a wide glyph,
+/// 1 for a narrow glyph. Non-BMP code points use the U+FFFD width.
+pub fn glyph_cells(codepoint: u32) -> usize {
+    if glyph(codepoint).1 { 2 } else { 1 }
+}
+
+/// Width of UTF-8 text in 8-pixel cells. Bad bytes and non-BMP code points
+/// follow the text op rules.
+pub fn text_cells(bytes: &[u8]) -> usize {
+    let mut index = 0;
+    let mut cells = 0;
+    while index < bytes.len() {
+        let (codepoint, used) = decode_utf8(&bytes[index..]);
+        index += used;
+        cells += glyph_cells(codepoint);
+    }
+    cells
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +109,16 @@ mod tests {
     fn non_bmp_uses_replacement() {
         let (bits, wide) = glyph(0x1f600);
         assert_eq!((bits, wide), glyph(REPLACEMENT));
+    }
+
+    #[test]
+    fn text_cells_counts_wide_glyphs_as_two() {
+        assert_eq!(glyph_cells('A' as u32), 1);
+        assert_eq!(glyph_cells('あ' as u32), 2);
+        assert_eq!(text_cells(b"Ab"), 2);
+        assert_eq!(text_cells("はじめてのアルバイト".as_bytes()), 20);
+        assert_eq!(text_cells("あA".as_bytes()), 3);
+        assert_eq!(text_cells(&[0xff]), 1);
+        assert_eq!(text_cells("😀".as_bytes()), 1);
     }
 }
