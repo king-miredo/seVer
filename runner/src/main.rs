@@ -52,6 +52,8 @@ struct HostWindow {
     framebuffer_width: u32,
     framebuffer_height: u32,
     last_frame: Option<Instant>,
+    /// The window still needs a frame after its display scale changed.
+    needs_present: bool,
     // Keep the SDL context alive after the window and event pump are dropped.
     _sdl: sdl3::Sdl,
 }
@@ -95,7 +97,7 @@ impl HostWindow {
             display_scale,
             pixel_scale,
         );
-        let window = video
+        let mut window = video
             .window("seVer", logical_width, logical_height)
             .high_pixel_density()
             .build()
@@ -103,6 +105,19 @@ impl HostWindow {
         let pump = sdl
             .event_pump()
             .map_err(|e| format!("cannot get SDL events: {e}"))?;
+        // The window scale can differ from the display scale from before the
+        // window was made. Fit the window before the first frame is drawn.
+        let display_scale = valid_scale(window.display_scale()).unwrap_or(display_scale);
+        let (logical_width, logical_height) = logical_size(
+            framebuffer_width,
+            framebuffer_height,
+            display_scale,
+            pixel_scale,
+        );
+        if window.size() != (logical_width, logical_height) {
+            let _ = window.set_size(logical_width, logical_height);
+            let _ = window.sync();
+        }
         Ok(Self {
             window,
             pump,
@@ -113,6 +128,7 @@ impl HostWindow {
             framebuffer_width,
             framebuffer_height,
             last_frame: None,
+            needs_present: false,
             _sdl: sdl,
         })
     }
@@ -123,8 +139,9 @@ impl HostWindow {
 
     /// Read new SDL events and update the input state. Also adjust the logical
     /// window size when the display scale changes, so the host pixel size stays
-    /// framebuffer size times pixel scale.
-    fn poll(&mut self) {
+    /// framebuffer size times pixel scale. Returns true when the frame must be
+    /// drawn again.
+    fn poll(&mut self) -> bool {
         let density = self.window.pixel_density();
         while let Some(event) = self.pump.poll_event() {
             match event {
@@ -174,11 +191,21 @@ impl HostWindow {
             }
         }
 
+        let mut redraw = false;
         let display_scale =
             valid_scale(self.window.display_scale()).unwrap_or(self.display_scale);
         if display_scale != self.display_scale {
             self.display_scale = display_scale;
             self.fit_logical_size();
+            self.needs_present = true;
+        }
+        if self.needs_present {
+            let output_width = self.framebuffer_width.saturating_mul(self.pixel_scale);
+            let output_height = self.framebuffer_height.saturating_mul(self.pixel_scale);
+            if self.window.size_in_pixels() == (output_width, output_height) {
+                self.needs_present = false;
+            }
+            redraw = true;
         }
 
         let mouse = self.pump.mouse_state();
@@ -191,6 +218,7 @@ impl HostWindow {
             self.framebuffer_height,
             input::mouse_buttons(&mouse),
         );
+        redraw
     }
 
     fn fit_logical_size(&mut self) {
@@ -202,6 +230,7 @@ impl HostWindow {
         );
         if self.window.size() != (width, height) {
             let _ = self.window.set_size(width, height);
+            let _ = self.window.sync();
         }
     }
 
@@ -435,9 +464,12 @@ fn run(config: Config) -> Result<u8, String> {
                 let _ = ui.service(&mut machine.bus, minute);
                 show_frame(&mut window, &mut pixels, machine.bus.display(), config.scale)?;
                 let win = window.as_mut().expect("show_frame opens the window");
-                win.poll();
+                let redraw = win.poll();
                 if !win.is_open() {
                     return Ok(0);
+                }
+                if redraw {
+                    win.present(&mut pixels, machine.bus.display())?;
                 }
                 win.feed(&mut machine);
             }
@@ -453,9 +485,12 @@ fn run(config: Config) -> Result<u8, String> {
                     )?;
                 }
                 if let Some(win) = window.as_mut() {
-                    win.poll();
+                    let redraw = win.poll();
                     if !win.is_open() {
                         return Ok(0);
+                    }
+                    if redraw {
+                        win.present(&mut pixels, machine.bus.display())?;
                     }
                     win.feed(&mut machine);
                 }
