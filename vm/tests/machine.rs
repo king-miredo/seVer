@@ -360,11 +360,12 @@ fn screen_mode_and_ramp_registers() {
         machine.bus.read32(DISPLAY_RAMP + 3 * 4).unwrap(),
         0x0012_3456
     );
-    machine.bus.write8(FRAMEBUFFER_BASE, 0x13).unwrap();
+    machine.bus.write8(FRAMEBUFFER_BASE, 0x03).unwrap();
     assert_eq!(machine.bus.display().gray_pixel(0, 0), Some(3));
     assert_eq!(machine.bus.display().color_for_gray(3), 0x0012_3456);
 
-    // Switch to color mode: the framebuffer is cleared and resized.
+    // Switch to color mode: the framebuffer is resized and the gray pixel
+    // becomes the color of its ramp entry.
     machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
     assert_eq!(
         machine.bus.read32(DISPLAY_MODE).unwrap(),
@@ -374,7 +375,8 @@ fn screen_mode_and_ramp_registers() {
     assert_eq!(display.mode(), DisplayMode::Color);
     assert_eq!(display.stride(), 16 * 4);
     assert_eq!(display.frame().len(), 16 * 4 * 4);
-    assert!(display.frame().iter().all(|&byte| byte == 0));
+    assert_eq!(display.color_pixel(0, 0), Some(0x0012_3456));
+    assert_eq!(display.color_pixel(1, 0), Some(0));
     assert_eq!(display.gray_pixel(0, 0), None);
 
     machine.bus.write8(FRAMEBUFFER_BASE, 0xaa).unwrap();
@@ -384,7 +386,7 @@ fn screen_mode_and_ramp_registers() {
         .unwrap();
     assert_eq!(machine.bus.read8(FRAMEBUFFER_BASE).unwrap(), 0xaa);
     let display = machine.bus.display();
-    assert_eq!(display.color_pixel(0, 0), Some(0x0000_00aa));
+    assert_eq!(display.color_pixel(0, 0), Some(0x0012_34aa));
     assert_eq!(display.color_pixel(3, 0), Some(0x0011_2233));
     assert_eq!(display.color_pixel(4, 0), Some(0));
     assert_eq!(display.color_pixel(16, 0), None);
@@ -416,12 +418,15 @@ fn screen_mode_and_ramp_registers() {
         Err(BusError::BadAccess { addr: DISPLAY_RAMP + 1 })
     );
 
-    // Switch back to gray: the buffer clears and the ramp is kept.
+    // Switch back to gray: the ramp is kept and color pixels become the
+    // nearest gray level by brightness.
     machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_GRAY).unwrap();
     let display = machine.bus.display();
     assert_eq!(display.mode(), DisplayMode::Gray);
     assert_eq!(display.stride(), 8);
-    assert!(display.frame().iter().all(|&byte| byte == 0));
+    assert_eq!(display.frame().len(), 8 * 4);
+    assert_eq!(display.gray_pixel(0, 0), Some(3));
+    assert_eq!(display.gray_pixel(3, 0), Some(2));
     assert_eq!(
         machine.bus.read32(DISPLAY_RAMP + 3 * 4).unwrap(),
         0x0012_3456
@@ -1309,9 +1314,9 @@ fn draw_colors_follow_mode_and_ramp() {
     assert_eq!(draw_submit(&mut machine, &words), 0);
     assert_eq!(gray(&machine, 3, 2), 9);
 
-    // Switch to color: the screen clears and gray levels use the ramp.
+    // Switch to color: the gray level keeps its ramp color on the screen.
     machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
-    assert_eq!(color(&machine, 3, 2), 0);
+    assert_eq!(color(&machine, 3, 2), 0x0099_9999);
     machine
         .bus
         .write32(DISPLAY_RAMP + 5 * 4, 0x0011_2233)
@@ -1358,13 +1363,13 @@ fn draw_copy_handles_overlap_and_surface_lifecycle() {
     assert_eq!(gray(&machine, 5, 2), 9);
     assert_eq!(gray(&machine, 1, 1), 0);
 
-    // A mode change keeps the handle but clears and reformats the surface.
+    // A mode change keeps the handle and converts the surface content.
     machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
     let mut words = draw_header(0, &[]);
     words.extend(op_bytes(draw::op::COPY, &[2, 1, 4, 2, app, 0, 0]));
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), 0);
-    assert_eq!(color(&machine, 2, 1), 0);
+    assert_eq!(color(&machine, 2, 1), 0x0099_9999);
 
     // Destroy the surface. Stale handles fail. A new surface gets a new handle.
     let (handle, status) = destroy_app_surface(&mut machine, app);

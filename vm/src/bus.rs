@@ -237,11 +237,12 @@ impl Display {
         self.mode
     }
 
-    /// Switch screen mode. A change clears and reformats every surface.
+    /// Switch screen mode. A change converts every surface and keeps its
+    /// content.
     pub fn set_mode(&mut self, mode: DisplayMode) {
         if self.mode != mode {
             self.mode = mode;
-            self.engine.reformat(mode);
+            self.engine.reformat(mode, &self.ramp);
         }
     }
 

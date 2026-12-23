@@ -14,18 +14,22 @@ use crate::font;
 struct Surface {
     width: usize,
     height: usize,
+    mode: DisplayMode,
     pixels: Vec<u8>,
 }
 
 impl Surface {
     fn new(width: usize, height: usize, mode: DisplayMode) -> Self {
-        let mut surface = Self {
+        let stride = match mode {
+            DisplayMode::Gray => gray_stride(width),
+            DisplayMode::Color => color_stride(width),
+        };
+        Self {
             width,
             height,
-            pixels: Vec::new(),
-        };
-        surface.reformat(mode);
-        surface
+            mode,
+            pixels: vec![0; stride * height],
+        }
     }
 
     fn stride(&self, mode: DisplayMode) -> usize {
@@ -35,9 +39,49 @@ impl Surface {
         }
     }
 
-    /// Resize and clear the pixel buffer for `mode`.
-    fn reformat(&mut self, mode: DisplayMode) {
-        self.pixels = vec![0; self.stride(mode) * self.height];
+    /// Change the format to `mode` and keep the content. Gray pixels become
+    /// their ramp color in color mode. Color pixels become the nearest gray
+    /// level by brightness in gray mode.
+    fn reformat(&mut self, mode: DisplayMode, ramp: &[u32; 16]) {
+        if self.mode == mode {
+            return;
+        }
+        let old_mode = self.mode;
+        let new_stride = self.stride(mode);
+        let mut pixels = vec![0u8; new_stride * self.height];
+        for y in 0..self.height {
+            let row = y * new_stride;
+            match (old_mode, mode) {
+                (DisplayMode::Gray, DisplayMode::Color) => {
+                    let old_stride = self.stride(old_mode);
+                    for x in 0..self.width {
+                        let byte = self.pixels[y * old_stride + x / 2];
+                        let level = if x % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+                        let rgb = ramp[usize::from(level)] & 0x00ff_ffff;
+                        let offset = row + x * 4;
+                        pixels[offset..offset + 4].copy_from_slice(&rgb.to_le_bytes());
+                    }
+                }
+                (DisplayMode::Color, DisplayMode::Gray) => {
+                    let old_stride = self.stride(old_mode);
+                    for x in 0..self.width {
+                        let offset = y * old_stride + x * 4;
+                        let rgb = u32::from_le_bytes([
+                            self.pixels[offset],
+                            self.pixels[offset + 1],
+                            self.pixels[offset + 2],
+                            self.pixels[offset + 3],
+                        ]);
+                        let level = rgb_to_level(rgb) & 0x0f;
+                        let shift = (x % 2) * 4;
+                        pixels[row + x / 2] |= level << shift;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.mode = mode;
+        self.pixels = pixels;
     }
 }
 
@@ -107,11 +151,11 @@ impl DrawEngine {
             .expect("screen surface always exists")
     }
 
-    /// Clear and resize every surface for a screen mode change.
-    pub(crate) fn reformat(&mut self, mode: DisplayMode) {
+    /// Convert every surface to `mode` for a screen mode change.
+    pub(crate) fn reformat(&mut self, mode: DisplayMode, ramp: &[u32; 16]) {
         for slot in &mut self.slots {
             if let Some(surface) = slot.surface.as_mut() {
-                surface.reformat(mode);
+                surface.reformat(mode, ramp);
             }
         }
     }

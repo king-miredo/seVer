@@ -15,6 +15,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a text field, a list, a scroll area and a confirm dialog.
+  - `apps/settings/` - settings app: screen mode and palette (two or three color stops) with preview, apply, undo and reset.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -61,7 +62,7 @@ Device map:
 | `0x1000_0100` | Display width in pixels | 32-bit load |
 | `0x1000_0104` | Display height in pixels | 32-bit load |
 | `0x1000_0108` | Present | 32-bit store asks the runner to show a frame; load returns 0 |
-| `0x1000_010C` | Display mode | 32-bit load/store: 0 = gray (default), 1 = color; a change clears and resizes the framebuffer |
+| `0x1000_010C` | Display mode | 32-bit load/store: 0 = gray (default), 1 = color; a change converts the framebuffer and surfaces and keeps their content |
 | `0x1000_0110`–`0x1000_014F` | Display color ramp | 16 entries of 32-bit `0x00RRGGBB`, read/write; maps gray 0–15 to screen color |
 | `0x1000_0200` | Timer `mtime` low | 32-bit load |
 | `0x1000_0204` | Timer `mtime` high | 32-bit load |
@@ -354,15 +355,17 @@ cd programs/demo && cargo build --release && cd ../..
 Keys typed into the demo window appear on the `Type:` line. Arrow keys move
 the box. Move and click the mouse to see the crosshair and button state.
 
-Build the kernel and install the two apps with the app CLI:
+Build the kernel and install the apps with the app CLI:
 
 ```sh
 cd kernel && cargo build --release && cd ..
 ./target/release/sver app build apps/editor
 ./target/release/sver app build apps/files
+./target/release/sver app build apps/settings
 mkdir -p /tmp/sver-share
 ./target/release/sver app install --folder /tmp/sver-share apps/editor
 ./target/release/sver app install --folder /tmp/sver-share apps/files
+./target/release/sver app install --folder /tmp/sver-share apps/settings
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
@@ -378,6 +381,7 @@ Build an app from its folder with cargo alone if needed:
 (cd apps/editor && cargo build --release)
 (cd apps/files && cargo build --release)
 (cd apps/controls && cargo build --release)
+(cd apps/settings && cargo build --release)
 ```
 
 To try the controls demo instead, build and install `apps/controls` into a
@@ -403,8 +407,17 @@ to move focus and Enter or Space to press it; Escape chooses Cancel. The app
 prints each read-back count, name text, selected list item, scroll position and
 dialog answer to the console.
 
-The kernel starts one process per app folder in `/apps` and shows the Editor
-and Files windows. The task bar at the bottom shows one button per open window
+The kernel starts one process per app folder in `/apps` and shows the Editor,
+Files and Settings windows. At boot it reads the volume file `settings` (plain
+text `mode=gray` or `mode=color` and `ramp=rrggbb,rrggbb[,rrggbb]`) and sets
+the screen mode and palette before apps start; a missing or bad file means
+gray mode and a black-to-white palette. Settings shows a screen mode label,
+`Gray` and `Color` buttons, `Dark`, `Mid` and `Light` hex color fields (blank
+`Mid` means two colors), a palette strip, `Preview`, `Apply`, `Undo` and
+`Reset` buttons and a status label. `Preview` shows the palette for 10 seconds
+and then the kernel restores the previous palette. `Apply` sets and saves the
+mode and palette; `Undo` drops unapplied edits; `Reset` puts the defaults into
+the fields without applying them. The task bar at the bottom shows one button per open window
 and the local clock in `HH:MM` form. Click a task bar button to focus and
 raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor uses system controls: a path label,

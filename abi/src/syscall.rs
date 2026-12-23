@@ -85,6 +85,18 @@ pub const CONTROL_SCROLL_GET: u32 = 25;
 /// message_len]`. The answer arrives later as a `WINDOW_EVENT_DIALOG` event.
 /// Returns 0 or an error.
 pub const DIALOG_REQUEST: u32 = 26;
+/// Read the screen mode: `DISPLAY_MODE_GRAY` or `DISPLAY_MODE_COLOR`.
+pub const DISPLAY_GET_MODE: u32 = 27;
+/// Set the screen mode from `a0` (`DISPLAY_MODE_GRAY` or
+/// `DISPLAY_MODE_COLOR`). Returns 0 or an error.
+pub const DISPLAY_SET_MODE: u32 = 28;
+/// Set the 16-entry color ramp from `a0`, a user address with 16
+/// `0x00RRGGBB` words. Cancels any active preview. Returns 0 or an error.
+pub const DISPLAY_SET_RAMP: u32 = 29;
+/// Show the 16-entry color ramp at `a0` as a preview. The kernel restores the
+/// ramp before the preview after `settings::PREVIEW_SECONDS` seconds. Returns
+/// 0 or an error.
+pub const DISPLAY_PREVIEW_RAMP: u32 = 30;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -435,6 +447,34 @@ pub fn control_scroll_set(window: u32, id: u32, content_h: u32) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_scroll_get(window: u32, id: u32) -> u32 {
     call(CONTROL_SCROLL_GET, window, id, 0, 0)
+}
+
+/// Read the screen mode. Returns `DISPLAY_MODE_GRAY`, `DISPLAY_MODE_COLOR` or
+/// an error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_get_mode() -> u32 {
+    call(DISPLAY_GET_MODE, 0, 0, 0, 0)
+}
+
+/// Set the screen mode. `mode` is `DISPLAY_MODE_GRAY` or `DISPLAY_MODE_COLOR`.
+/// Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_set_mode(mode: u32) -> u32 {
+    call(DISPLAY_SET_MODE, mode, 0, 0, 0)
+}
+
+/// Set the 16-entry color ramp and cancel any active preview. Returns 0 or an
+/// error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_set_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
+    call(DISPLAY_SET_RAMP, ramp.as_ptr() as u32, 0, 0, 0)
+}
+
+/// Show a color ramp as a preview. The kernel restores the previous ramp after
+/// `crate::settings::PREVIEW_SECONDS` seconds. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_preview_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
+    call(DISPLAY_PREVIEW_RAMP, ramp.as_ptr() as u32, 0, 0, 0)
 }
 
 /// Show a modal dialog. `kind` is `DIALOG_ALERT` or `DIALOG_CONFIRM`;

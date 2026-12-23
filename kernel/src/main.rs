@@ -23,9 +23,10 @@ use sver_abi::console;
 use sver_abi::syscall::{
     APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR,
     CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT,
-    DIALOG_REQUEST, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER,
-    EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT,
-    FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
+    DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_PREVIEW_RAMP, DISPLAY_SET_MODE, DISPLAY_SET_RAMP,
+    DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE,
+    FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT,
+    WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
@@ -33,6 +34,7 @@ use sver_abi::{
 
 mod apps;
 mod files;
+mod settings;
 mod window;
 
 /// Size of the boot stack in bytes.
@@ -124,6 +126,7 @@ struct State {
     current: usize,
     failed: bool,
     launches: u32,
+    preview: Option<settings::Preview>,
 }
 
 impl State {
@@ -133,6 +136,7 @@ impl State {
             current: 0,
             failed: false,
             launches: 0,
+            preview: None,
         }
     }
 }
@@ -363,6 +367,7 @@ extern "C" fn kernel_main() -> ! {
     }
 
     window::init();
+    settings::load_at_boot();
     match apps::launch_boot_apps() {
         Ok(count) => {
             if count == 0 {
@@ -496,6 +501,7 @@ fn handle_timer(frame: *mut TrapFrame) {
     let current = state.current;
     copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
     arm_timer();
+    settings::check_preview(state);
     window::poll_events();
 
     match next_runnable(state, current) {
@@ -543,6 +549,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             }
             files::close_owned_by(current);
             window::close_owned_by(current);
+            settings::cancel_preview(state);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => finish_processes(state),
@@ -600,6 +607,10 @@ fn handle_syscall(frame: *mut TrapFrame) {
             arg3,
         ),
         APP_ARG => apps::arg_user(current, root_pa(state, current), arg0, arg1),
+        DISPLAY_GET_MODE => settings::get_mode(),
+        DISPLAY_SET_MODE => settings::set_mode(arg0),
+        DISPLAY_SET_RAMP => settings::set_ramp(root_pa(state, current), arg0),
+        DISPLAY_PREVIEW_RAMP => settings::preview_ramp(root_pa(state, current), arg0),
         _ => ERR_BAD_NUMBER,
     };
 

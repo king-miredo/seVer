@@ -70,13 +70,14 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM, file bridge), `files.rs` (host file backend trait), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs` and `vm/tests/files.rs`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
 | `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`, host folder backend in `src/folder.rs`, image backend and `sver image` tools in `src/image.rs`, app new/build/install in `src/app.rs`, debug monitor with breakpoints, registers, memory, syscall trace and UI snapshot and actions in `src/debug.rs`, local wall clock helper in `src/clock.rs`, host UI service (windows, task bar, controls, dialogs, agent snapshot and actions, input, UI channel) in `src/ui.rs`. |
-| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), app manifest/ELF loader and launcher (`apps.rs`), window, control and dialog request forwarder and owner table for the host UI service (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
-| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), UI channel and control contract (`ui.rs`), syscall numbers/errors and helpers. Single source of truth. |
+| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), boot settings and display syscalls with ramp preview revert (`settings.rs`), app manifest/ELF loader and launcher (`apps.rs`), window, control and dialog request forwarder and owner table for the host UI service (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
+| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), UI channel and control contract (`ui.rs`), settings file format and palette ramp builder (`settings.rs`), syscall numbers/errors and helpers. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic handling, window/event wrappers, control wrappers, draw list helper (including clip rectangles) and `abi` re-export. `sdk/template/` is the `sver app new` source template. |
 | `apps/` | - | Built-in apps for the kernel. They use `sver-sdk`; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app keeps `manifest` in its source folder. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
 | `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB in a text area control with a vertical scrollbar, saves with Ctrl+S or its Save button. |
 | `apps/files/` | - | File manager app: a list control of folders and files, buttons and keys to open, go up, create and delete files, and start Editor on a file. |
 | `apps/controls/` | - | Controls demo app: system-drawn labels, buttons with a counter, a confirm dialog, a text field, a list and a clipped scroll area, all with scrollbars and arrow buttons. |
+| `apps/settings/` | - | Settings app: screen mode and palette (two or three color stops), palette strip, Preview (kernel reverts after 10 seconds), Apply, Undo, Reset; saves to the volume file `settings`. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
@@ -99,10 +100,12 @@ cd kernel && cargo build --release && cd ..
 ./target/release/sver app build apps/editor
 ./target/release/sver app build apps/files
 ./target/release/sver app build apps/controls
+./target/release/sver app build apps/settings
 mkdir -p /tmp/sver-share
 ./target/release/sver app install --folder /tmp/sver-share apps/editor
 ./target/release/sver app install --folder /tmp/sver-share apps/files
 ./target/release/sver app install --folder /tmp/sver-share apps/controls
+./target/release/sver app install --folder /tmp/sver-share apps/settings
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver app new /tmp/myapp
 ./target/release/sver app build /tmp/myapp
@@ -128,6 +131,7 @@ Build kernel apps with the app CLI (or from their own folders with cargo):
 ./target/release/sver app build apps/editor
 ./target/release/sver app build apps/files
 ./target/release/sver app build apps/controls
+./target/release/sver app build apps/settings
 ```
 
 The kernel needs a volume with an `apps` folder. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...` and `entry=...`. Keep apps in top-level `apps/`, not under `programs/`: `programs/.cargo/config.toml` merges its rustflags into child crates and forces a flat binary. Without a volume the kernel prints `kernel: apps failed: no volume` and exits 1.

@@ -61,6 +61,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
   - [x] Stage 3: alert and confirm dialogs.
   - [x] Stage 4: agent control snapshot and actions in the debug monitor.
   - [x] Stage 5: move Editor and Files to SDK controls. Editor uses a text area control with a scrollbar; Files uses a list, labels and buttons. The debug monitor has `ui key` and quoted `ui set` escapes.
+- [x] Settings app (`apps/settings`): screen mode, palette from two or three color stops, 10-second preview, apply, undo, reset, saved in the volume file `settings`; the kernel applies it at boot.
 - [ ] Boot to shell and editor from an image.
 - [x] Task bar with open-window buttons and a local clock; windows stay above it.
 
@@ -94,4 +95,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Stage 2 of the host UI service (label, button, text field, text area, list and scroll area controls), stage 3 (alert and confirm dialogs), stage 4 (agent control snapshot and actions in the debug monitor) and stage 5 (Editor and Files on SDK controls) are done. Next: the shell/terminal, settings, and boot to shell and editor from an image.
+Stage 2 of the host UI service (label, button, text field, text area, list and scroll area controls), stage 3 (alert and confirm dialogs), stage 4 (agent control snapshot and actions in the debug monitor), stage 5 (Editor and Files on SDK controls) and the Settings app (screen mode, palette, preview, apply, undo, reset, boot settings) are done. Next: the shell/terminal (design on hold), boot to shell and editor from an image, and checkboxes and radio buttons.

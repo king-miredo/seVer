@@ -101,6 +101,7 @@ pub mod app;
 pub mod draw;
 pub mod file;
 pub mod input;
+pub mod settings;
 pub mod syscall;
 pub mod ui;
 
@@ -368,6 +369,10 @@ mod tests {
         assert_eq!(CONTROL_SCROLL_SET, 24);
         assert_eq!(CONTROL_SCROLL_GET, 25);
         assert_eq!(DIALOG_REQUEST, 26);
+        assert_eq!(DISPLAY_GET_MODE, 27);
+        assert_eq!(DISPLAY_SET_MODE, 28);
+        assert_eq!(DISPLAY_SET_RAMP, 29);
+        assert_eq!(DISPLAY_PREVIEW_RAMP, 30);
         assert_eq!(DIALOG_ALERT, 1);
         assert_eq!(DIALOG_CONFIRM, 2);
         assert_eq!(DIALOG_BUTTON_OK, 1);
