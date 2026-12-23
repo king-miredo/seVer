@@ -15,6 +15,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
+  - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
   - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
   - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
@@ -106,7 +107,13 @@ change (input, menu, dialog, clock or window close). Guest window, control
 and menu bar changes wait for the next present. A present with no changed
 content does not composite or show a frame. When an app calls
 `window_wait_event` with no events ready, the kernel sleeps the app and returns
-to the idle `wfi` loop; the runner wakes the kernel when an event arrives. Both rings are fixed-size arrays in kernel
+to the idle `wfi` loop; the runner wakes the kernel when an event arrives or a
+wait timeout passes. `window_wait_event` takes an optional timeout in
+milliseconds (`a1`, 0 = no limit): it returns 0 for an event and 1 for a
+timeout. Before `wfi` the kernel writes the earliest timeout deadline to the
+UI channel registers `+0x10` (low) and `+0x14` (high), a 64-bit monotonic
+millisecond time, 0 = none; the runner reads it and wakes the guest at that
+time. Both rings are fixed-size arrays in kernel
 RAM with a 4-word header and fixed slots; the layout is in `sver-abi::ui`.
 
 Device rules:
@@ -182,7 +189,9 @@ list record helpers. `sver_abi::syscall` has the user wrappers.
 
 The runner prints console bytes to stdout. It opens a window on the first
 present, so programs that never draw never open a window. Closing the window
-stops the runner with exit code 0. The window is limited to 60 frames per second.
+stops the runner with exit code 0. The window is limited to 60 frames per second
+for now (about 16.7 ms between presents). A later change will use `--max-fps`
+if set, else the display refresh rate from SDL, else 60.
 The runner uses SDL3 and needs the SDL3 development files to build (on Fedora,
 install `SDL3-devel`). The guest screen size and host pixel scale come from the
 volume `settings` file (default 640x360 at scale 1). The runner fits them to
@@ -462,6 +471,20 @@ Build an app from its folder with cargo alone if needed:
 (cd apps/settings && cargo build --release)
 (cd apps/shell && cargo build --release)
 ```
+
+To try the bouncing balls demo, build and install `apps/balls` into a volume:
+
+```sh
+./target/release/sver app build apps/balls
+mkdir -p /tmp/sver-balls
+./target/release/sver app install --folder /tmp/sver-balls apps/balls
+./target/release/sver --folder /tmp/sver-balls --run balls kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The balls bounce inside a 400x240 window. Colors show in color mode; in gray
+mode the balls use gray levels. Click the `x` close box to exit. Each frame
+waits with `window_wait_event` timeout for the next 16 ms frame or an earlier
+event, so the balls keep the same speed on any host.
 
 To try the controls demo instead, build and install `apps/controls` into a
 volume:

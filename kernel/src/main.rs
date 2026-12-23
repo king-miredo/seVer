@@ -36,6 +36,7 @@ use sver_abi::syscall::{
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
 };
+use sver_abi::ui::{UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
 mod apps;
 mod files;
@@ -108,6 +109,9 @@ struct Process {
     wait_handle: u32,
     /// True when the process sleeps in `app_wait` for a child to exit.
     wait_child: bool,
+    /// Monotonic millisecond deadline for a `window_wait_event` timeout, or 0
+    /// when the wait has no time limit.
+    wait_deadline: u64,
     /// Unique process id (never 0).
     id: u32,
     /// Id of the process that started this one with `app_launch`, or 0.
@@ -140,6 +144,7 @@ impl Process {
             waiting: false,
             wait_handle: 0,
             wait_child: false,
+            wait_deadline: 0,
             id: 0,
             parent_id: 0,
             live_children: 0,
@@ -389,10 +394,31 @@ extern "C" fn enter_idle() -> ! {
 
 fn idle_loop() -> ! {
     loop {
+        publish_wake_deadline();
         unsafe {
             asm!("wfi", options(nomem, nostack));
         }
     }
+}
+
+/// Publish the earliest `window_wait_event` timeout deadline to the runner,
+/// or 0 when no sleeping process has a deadline. The runner reads this
+/// register in its idle loop and wakes the guest at that time.
+fn publish_wake_deadline() {
+    let state = unsafe { &*STATE.0.get() };
+    let mut earliest = 0u64;
+    for process in &state.processes {
+        if process.active
+            && process.waiting
+            && !process.wait_child
+            && process.wait_deadline != 0
+            && (earliest == 0 || process.wait_deadline < earliest)
+        {
+            earliest = process.wait_deadline;
+        }
+    }
+    write32(UI_WAKE_MILLIS_HI, (earliest >> 32) as u32);
+    write32(UI_WAKE_MILLIS_LO, earliest as u32);
 }
 
 #[unsafe(no_mangle)]
@@ -540,16 +566,26 @@ fn handle_timer(frame: *mut TrapFrame) {
     }
 }
 
-/// Make a waiting process runnable again when its window has an event.
+/// Make a waiting process runnable again when its window has an event or its
+/// wait timeout passed. A ready event returns 0 from `window_wait_event`; a
+/// timeout returns 1. An event wins when both are ready at the same time.
 fn wake_waiting(state: &mut State) {
+    let now = settings::now_millis();
     for index in 0..MAX_PROCS {
         let process = &mut state.processes[index];
-        if process.active
-            && process.waiting
-            && !process.wait_child
-            && window::has_event(index, process.wait_handle)
-        {
-            process.waiting = false;
+        if process.active && process.waiting && !process.wait_child {
+            let result = if window::has_event(index, process.wait_handle) {
+                Some(0u32)
+            } else if process.wait_deadline != 0 && now >= process.wait_deadline {
+                Some(1u32)
+            } else {
+                None
+            };
+            if let Some(value) = result {
+                process.waiting = false;
+                process.wait_deadline = 0;
+                process.frame.regs[10] = value;
+            }
         }
     }
 }
@@ -591,6 +627,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             state.processes[current].active = false;
             state.processes[current].waiting = false;
             state.processes[current].wait_child = false;
+            state.processes[current].wait_deadline = 0;
             mem::free_user_pages(&mut state.processes[current].user_pages);
             files::close_owned_by(current);
             window::close_owned_by(current);
@@ -620,6 +657,11 @@ fn handle_syscall(frame: *mut TrapFrame) {
                 state.processes[current].waiting = true;
                 state.processes[current].wait_child = false;
                 state.processes[current].wait_handle = arg0;
+                state.processes[current].wait_deadline = if arg1 == 0 {
+                    0
+                } else {
+                    settings::now_millis().saturating_add(u64::from(arg1))
+                };
                 unsafe {
                     (*frame).regs[10] = 0;
                 }
@@ -683,6 +725,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             apps::WaitResult::Blocked => {
                 state.processes[current].waiting = true;
                 state.processes[current].wait_child = true;
+                state.processes[current].wait_deadline = 0;
                 unsafe {
                     (*frame).regs[10] = 0;
                 }

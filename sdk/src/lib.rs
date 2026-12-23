@@ -391,6 +391,18 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Sleep until the window has at least one event, or until `timeout_ms`
+        /// milliseconds pass. Returns `Ok(true)` when an event is ready and
+        /// `Ok(false)` on timeout. A timeout of 0 waits with no time limit.
+        pub fn wait_event_timeout(&self, timeout_ms: u32) -> Result<bool, u32> {
+            let result = syscall::window_wait_event_timeout(self.handle, timeout_ms);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result == 0)
+            }
+        }
+
         /// Pop the next event. Returns `Ok(None)` when no event is ready.
         pub fn next_event(&self) -> Result<Option<Event>, u32> {
             let mut record = [0u32; 4];

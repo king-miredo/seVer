@@ -65,6 +65,17 @@ fn time_until_next_minute() -> Duration {
     Duration::from_secs(remaining) + Duration::from_millis(10)
 }
 
+/// How long the runner sleeps in its idle loop: the shorter of the next local
+/// minute and the guest's earliest wake deadline. `wake` is the monotonic
+/// millisecond deadline from the kernel, or 0 when no process waits with a
+/// timeout.
+fn idle_wait(now: u64, wake: u64, minute: Duration) -> Duration {
+    if wake == 0 {
+        return minute;
+    }
+    Duration::from_millis(wake.saturating_sub(now)).min(minute)
+}
+
 /// The host window. The guest framebuffer is shown with an integer host pixel
 /// scale (`--scale N`) while a high-pixel-density window keeps the pixels crisp
 /// on scaled displays.
@@ -636,11 +647,18 @@ fn run(config: Config) -> Result<u8, String> {
                         let win = window.as_mut().expect("window is open");
                         win.present(&mut pixels, machine.bus.display())?;
                     }
-                    if ui::guest_events_pending(&machine.bus) {
+                    // Refresh the guest clock before it runs again, then wake
+                    // it for host events or a passed wait deadline.
+                    let now = clock::monotonic_millis();
+                    machine.bus.set_monotonic_millis(now);
+                    let wake = machine.bus.ui_wake_millis();
+                    if ui::guest_events_pending(&machine.bus)
+                        || (wake != 0 && now >= wake)
+                    {
                         machine.bus.raise_timer_interrupt();
                         break;
                     }
-                    let timeout = time_until_next_minute();
+                    let timeout = idle_wait(now, wake, time_until_next_minute());
                     match window.as_mut() {
                         Some(win) => {
                             win.wait_event(timeout);
@@ -694,6 +712,25 @@ mod tests {
         assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(1)), None);
         assert_eq!(clock_wait(1_000_000, 1000, Duration::from_millis(5)), None);
         assert_eq!(clock_wait(1_000_000, 0, Duration::from_millis(1)), None);
+    }
+
+    #[test]
+    fn idle_wait_picks_the_earlier_of_minute_and_guest_deadline() {
+        let minute = Duration::from_secs(30);
+        // No guest deadline: wait for the minute.
+        assert_eq!(idle_wait(1000, 0, minute), minute);
+        // Guest deadline sooner than the minute.
+        assert_eq!(
+            idle_wait(1000, 1016, minute),
+            Duration::from_millis(16)
+        );
+        // Minute sooner than the guest deadline.
+        assert_eq!(
+            idle_wait(1000, 1000 + 60_000, minute),
+            minute
+        );
+        // Deadline already passed: no wait (the caller wakes the guest first).
+        assert_eq!(idle_wait(1016, 1000, minute), Duration::ZERO);
     }
 
     #[test]

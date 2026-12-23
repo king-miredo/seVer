@@ -9,7 +9,7 @@ use sver_vm::{
     WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI,
     WALL_CLOCK_SECONDS_LO, cause,
 };
-use sver_vm::ui::UI_DOORBELL;
+use sver_vm::ui::{UI_DOORBELL, UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
 struct SharedConsole(Rc<RefCell<Vec<u8>>>);
 
@@ -508,6 +508,23 @@ fn ui_doorbell_wakes_without_a_frame() {
         machine.bus.write32(UI_DOORBELL, 2),
         Err(BusError::BadAccess { addr: UI_DOORBELL })
     );
+}
+
+#[test]
+fn ui_wake_deadline_is_a_64_bit_word_pair() {
+    let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 16, 4);
+    assert_eq!(machine.bus.ui_wake_millis(), 0);
+    assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_LO).unwrap(), 0);
+    assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_HI).unwrap(), 0);
+    let deadline = 0x0000_0001_0000_0002u64;
+    machine.bus.write32(UI_WAKE_MILLIS_LO, deadline as u32).unwrap();
+    machine.bus.write32(UI_WAKE_MILLIS_HI, (deadline >> 32) as u32).unwrap();
+    assert_eq!(machine.bus.ui_wake_millis(), deadline);
+    assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_LO).unwrap(), 2);
+    assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_HI).unwrap(), 1);
+    // Only 32-bit access is allowed.
+    assert!(machine.bus.write8(UI_WAKE_MILLIS_LO, 0).is_err());
+    assert!(machine.bus.read16(UI_WAKE_MILLIS_HI).is_err());
 }
 
 #[test]

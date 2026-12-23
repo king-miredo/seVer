@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-23)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run. A 64-bit monotonic host millisecond clock is readable by apps through `clock_millis` (40).
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run. A 64-bit monotonic host millisecond clock is readable by apps through `clock_millis` (40), and `window_wait_event` (32) takes an optional millisecond timeout so an app waits for an event or a time. The runner wakes the guest at the earliest timeout deadline given by the kernel.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The C desktop app example (`programs/c/hello-app/`) builds, installs and runs under the kernel with built-in controls. Verified under Xvfb: the Count and Reset buttons update the label, and the close button exits the app.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
@@ -77,7 +77,8 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [ ] Text info API: one query call, name in and text out; `NO INFO` for unknown names; the kernel answers guest data and forwards host data to the runner; existing binary syscalls stay.
 - [ ] Window placement: cascade for internal windows; the runner recreates the host window on a live size or scale change to fix the startup jump and center the window (check on Wayland).
 - [ ] Host fullscreen: F11 toggle and `--fullscreen` runner option; not saved in the `settings` file.
-- [ ] Animation demo: colored balls bouncing, driven by the millisecond clock.
+- [x] Animation demo app (`apps/balls`, manifest name `Bouncing Balls`): 8 colored balls bounce in a 400x240 window, drawn with fill ops. A frame loop reads `clock_millis` for the real elapsed time, moves the balls in fixed-point arithmetic, and waits with `window_wait_event` timeout for the next 16 ms frame or an earlier event. The host frame cap stays at about 60 fps for now. Verified under Xvfb: the app runs, frames advance and the close event exits it.
+- [ ] Host frame rate cap (`--max-fps`): for now the runner limits frames to about 60 per second (`FRAME_INTERVAL`, and fixed clockspeed chunks). Later, in order: use `--max-fps` if set; else ask SDL for the display refresh rate; else use 60. SDL can fail to report a refresh rate on some displays or virtual hosts, so the 60 fallback stays. A 120 Hz screen needs this change to get more than about 60 frames per second.
 - [ ] Sample game: Breakout with fill, line and text ops for the score, driven by the millisecond clock; no full-screen bitmap.
 - [ ] Resource monitor app: first user of the text info API and the millisecond clock.
 
@@ -120,4 +121,4 @@ Needs the host millisecond clock first.
 
 ## Next step
 
-Next: the text info API, window placement and host fullscreen, then the animation demo, the Breakout sample and the resource monitor. After that: the Tab focus order policy and the Pi Zero performance measurement tooling.
+Next: the text info API, window placement and host fullscreen, then the Breakout sample and the resource monitor. After that: the host frame rate cap change (`--max-fps`, then SDL display refresh, then 60), the Tab focus order policy and the Pi Zero performance measurement tooling.

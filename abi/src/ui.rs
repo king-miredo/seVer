@@ -30,8 +30,15 @@ pub const UI_DOORBELL: u32 = UI_BASE + 8;
 /// only). The host reads the table to show the app launcher menu. The table
 /// starts with a count word and then `APP_ENTRY_BYTES` bytes per app.
 pub const UI_APP_TABLE: u32 = UI_BASE + 12;
+/// Read/write: the earliest guest wake deadline from `window_wait_event`
+/// timeout, low word. 0 means no deadline. The kernel writes it before the
+/// guest stops in `wfi`; the runner reads it to pick the idle wait time. The
+/// two words hold a 64-bit monotonic millisecond time (supervisor only).
+pub const UI_WAKE_MILLIS_LO: u32 = UI_BASE + 16;
+/// Read/write: high word of the earliest guest wake deadline.
+pub const UI_WAKE_MILLIS_HI: u32 = UI_BASE + 20;
 /// End of the UI channel register block.
-pub const UI_REGS_END: u32 = UI_BASE + 16;
+pub const UI_REGS_END: u32 = UI_BASE + 24;
 
 /// Words in a ring header.
 pub const RING_HEADER_WORDS: usize = 4;
@@ -278,7 +285,9 @@ mod tests {
         assert_eq!(UI_EVENT_RING, UI_BASE + 4);
         assert_eq!(UI_DOORBELL, UI_BASE + 8);
         assert_eq!(UI_APP_TABLE, UI_BASE + 12);
-        assert_eq!(UI_REGS_END, UI_BASE + 16);
+        assert_eq!(UI_WAKE_MILLIS_LO, UI_BASE + 16);
+        assert_eq!(UI_WAKE_MILLIS_HI, UI_BASE + 20);
+        assert_eq!(UI_REGS_END, UI_BASE + 24);
     }
 
     #[test]

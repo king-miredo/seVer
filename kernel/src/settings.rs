@@ -37,10 +37,14 @@ fn wall_seconds() -> u64 {
     u64::from(read32(WALL_CLOCK_SECONDS_LO)) | (u64::from(read32(WALL_CLOCK_SECONDS_HI)) << 32)
 }
 
+/// Read the monotonic host millisecond count.
+pub(crate) fn now_millis() -> u64 {
+    u64::from(read32(WALL_CLOCK_MILLIS_LO)) | (u64::from(read32(WALL_CLOCK_MILLIS_HI)) << 32)
+}
+
 /// Write the monotonic host millisecond count to `ptr`. The buffer is 8 bytes.
 pub(crate) fn clock_millis(root_pa: u32, ptr: u32) -> u32 {
-    let millis = u64::from(read32(WALL_CLOCK_MILLIS_LO))
-        | (u64::from(read32(WALL_CLOCK_MILLIS_HI)) << 32);
+    let millis = now_millis();
     let bytes = millis.to_le_bytes();
     if !copy_bytes_to_user(root_pa, bytes.as_ptr(), ptr, 8) {
         return ERR_BAD_BUFFER;

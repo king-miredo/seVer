@@ -19,7 +19,10 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
     ERR_TOO_SMALL,
 };
-use sver_abi::ui::{UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING};
+use sver_abi::ui::{
+    UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING, UI_WAKE_MILLIS_HI,
+    UI_WAKE_MILLIS_LO,
+};
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MAX_SCALE, DISPLAY_MAX_SIDE, DISPLAY_MODE,
     DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,
@@ -431,6 +434,7 @@ pub struct Bus {
     ui_request_ring: u32,
     ui_event_ring: u32,
     ui_app_table: u32,
+    ui_wake_millis: u64,
     host_display_width: u32,
     host_display_height: u32,
     boot_width: u32,
@@ -487,12 +491,19 @@ impl Bus {
             ui_request_ring: 0,
             ui_event_ring: 0,
             ui_app_table: 0,
+            ui_wake_millis: 0,
             host_display_width: 0,
             host_display_height: 0,
             boot_width: 0,
             boot_height: 0,
             boot_scale: 0,
         }
+    }
+
+    /// The earliest guest wake deadline written by the kernel before `wfi`,
+    /// in monotonic host milliseconds. 0 means no deadline.
+    pub fn ui_wake_millis(&self) -> u64 {
+        self.ui_wake_millis
     }
 
     /// Set the usable host screen size in host physical pixels for the fit
@@ -817,6 +828,8 @@ impl Bus {
             UI_EVENT_RING => Ok(self.ui_event_ring),
             UI_DOORBELL => Ok(0),
             UI_APP_TABLE => Ok(self.ui_app_table),
+            UI_WAKE_MILLIS_LO => Ok(self.ui_wake_millis as u32),
+            UI_WAKE_MILLIS_HI => Ok((self.ui_wake_millis >> 32) as u32),
             _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),
             HOST_DISPLAY_WIDTH => Ok(self.host_display_width),
             HOST_DISPLAY_HEIGHT => Ok(self.host_display_height),
@@ -1024,6 +1037,14 @@ impl Bus {
             }
             UI_APP_TABLE => {
                 self.ui_app_table = value;
+                Ok(())
+            }
+            UI_WAKE_MILLIS_LO => {
+                self.ui_wake_millis = (self.ui_wake_millis & 0xffff_ffff_0000_0000) | u64::from(value);
+                Ok(())
+            }
+            UI_WAKE_MILLIS_HI => {
+                self.ui_wake_millis = (self.ui_wake_millis & 0x0000_0000_ffff_ffff) | (u64::from(value) << 32);
                 Ok(())
             }
             UI_DOORBELL => {

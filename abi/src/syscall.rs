@@ -103,9 +103,12 @@ pub const DISPLAY_PREVIEW_RAMP: u32 = 30;
 /// `a2` (up to `ui::MENUBAR_BYTES_MAX`). A zero length clears the menu bar.
 /// The host adds or removes the menu bar height. Returns 0 or an error.
 pub const MENUBAR_SET: u32 = 31;
-/// Wait until window `a0` has an event. Returns 0 when at least one event is
-/// ready to read with `WINDOW_GET_EVENT`, or an error. While the queue is
-/// empty the calling process sleeps and the kernel returns to its idle loop.
+/// Wait until window `a0` has an event or `a1` milliseconds pass. `a1` 0 waits
+/// with no time limit. Returns 0 when at least one event is ready to read
+/// with `WINDOW_GET_EVENT`, 1 when the time passed with no event, or an
+/// error. While the queue is empty the calling process sleeps and the kernel
+/// returns to its idle loop. The timeout is at least `a1` ms; a late wake is
+/// possible. An event that arrives at the same time as the timeout returns 0.
 pub const WINDOW_WAIT_EVENT: u32 = 32;
 /// Set check box or radio `a1` in window `a0` on (`a2` = 1) or off (`a2` = 0).
 /// Turning a radio on turns off the other radios in its group. No event is
@@ -318,6 +321,14 @@ pub fn window_get_event(handle: u32, out: &mut [u32; 4]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn window_wait_event(handle: u32) -> u32 {
     call(WINDOW_WAIT_EVENT, handle, 0, 0, 0)
+}
+
+/// Sleep until window `handle` has at least one event or `timeout_ms`
+/// milliseconds pass. Returns 0 when an event is ready, 1 when the time
+/// passed with no event, or a negative syscall error.
+#[cfg(target_arch = "riscv32")]
+pub fn window_wait_event_timeout(handle: u32, timeout_ms: u32) -> u32 {
+    call(WINDOW_WAIT_EVENT, handle, timeout_ms, 0, 0)
 }
 
 /// Open an existing file. `write` is false for read mode and true for write
