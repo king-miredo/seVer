@@ -552,6 +552,7 @@ fn run(config: Config) -> Result<u8, String> {
     };
     let mut pace_start = Instant::now();
     let mut pace_steps: u64 = 0;
+    machine.bus.set_monotonic_millis(clock::monotonic_millis());
 
     loop {
         if total_steps >= config.max_steps {
@@ -566,6 +567,7 @@ fn run(config: Config) -> Result<u8, String> {
         let (seconds, offset_minutes) = clock::now();
         let minute = ui::local_minute(seconds, offset_minutes);
         machine.bus.set_wall_time(seconds, offset_minutes);
+        machine.bus.set_monotonic_millis(clock::monotonic_millis());
         let result = machine
             .run(budget)
             .map_err(|trap| format!("trap: {trap}"))?;
@@ -626,6 +628,7 @@ fn run(config: Config) -> Result<u8, String> {
                     let (seconds, offset_minutes) = clock::now();
                     let minute = ui::local_minute(seconds, offset_minutes);
                     machine.bus.set_wall_time(seconds, offset_minutes);
+                    machine.bus.set_monotonic_millis(clock::monotonic_millis());
                     let changed = ui.service(&mut machine.bus, minute);
                     if changed {
                         show_frame(&mut window, &mut pixels, machine.bus.display())?;

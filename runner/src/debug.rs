@@ -434,6 +434,9 @@ impl Monitor {
         self.machine
             .bus
             .set_wall_time(seconds, offset_minutes);
+        self.machine
+            .bus
+            .set_monotonic_millis(crate::clock::monotonic_millis());
     }
 
     fn run_chunks(&mut self) -> Result<Stop, String> {

@@ -6,7 +6,8 @@ use sver_vm::{
     DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
     DebugEvent, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RAM_SIZE_ADDR, RunResult, TIMER_MTIMECMP_HI,
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
-    WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
+    WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI,
+    WALL_CLOCK_SECONDS_LO, cause,
 };
 use sver_vm::ui::UI_DOORBELL;
 
@@ -1946,18 +1947,25 @@ fn wall_clock_registers_are_read_only_and_32_bit() {
     assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0);
     assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(), 0);
     assert_eq!(machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(), 0);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 0);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 0);
 
     machine
         .bus
         .set_wall_time(0x1234_5678_9abc_def0, -300);
+    machine.bus.set_monotonic_millis(0x0000_0001_0000_0002);
     assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0x9abc_def0);
     assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(), 0x1234_5678);
     assert_eq!(machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(), (-300_i32) as u32);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 2);
+    assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 1);
 
     for addr in [
         WALL_CLOCK_SECONDS_LO,
         WALL_CLOCK_SECONDS_HI,
         WALL_CLOCK_OFFSET_MIN,
+        WALL_CLOCK_MILLIS_LO,
+        WALL_CLOCK_MILLIS_HI,
     ] {
         assert_eq!(
             machine.bus.write32(addr, 1),

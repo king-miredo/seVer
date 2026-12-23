@@ -77,6 +77,8 @@ Device map:
 | `0x1000_0600` | Wall clock seconds low | 32-bit load: seconds since 1970, low word |
 | `0x1000_0604` | Wall clock seconds high | 32-bit load: seconds since 1970, high word |
 | `0x1000_0608` | Wall clock local UTC offset | 32-bit load: signed minutes, for example -300 for UTC-5 |
+| `0x1000_060C` | Millisecond clock low | 32-bit load: monotonic host milliseconds, low word |
+| `0x1000_0610` | Millisecond clock high | 32-bit load: monotonic host milliseconds, high word |
 | `0x1000_0700` | UI channel registers | 32-bit registers, see below |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
@@ -87,7 +89,13 @@ interrupt pending, the VM stops and the runner waits on SDL events. The runner
 runs the VM again when the guest has events to handle, and makes the timer
 interrupt pending for that wake. The RAM size register and the
 wall-clock registers are read-only and supervisor-only. The runner sets them from the host clock before each run
-chunk. Values start at 0. Other widths and writes fault.
+chunk. Values start at 0. Other widths and writes fault. The millisecond
+registers hold a 64-bit monotonic host millisecond count. It starts at 0 when
+the runner starts, does not follow the wall clock, and keeps counting while the
+guest waits in `wfi`. Apps read it with the `clock_millis` syscall (40): `a0`
+points to an 8-byte user buffer; the kernel writes the count as little-endian
+`u64` there and returns 0 or `ERR_BAD_BUFFER`. `sver-sdk` has a `clock_millis()`
+wrapper that returns `Result<u64, u32>`.
 
 The UI channel at `0x1000_0700` links the kernel and the host UI service.
 `+0x00` holds the physical address of the request ring, `+0x04` the address

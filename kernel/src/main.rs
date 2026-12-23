@@ -24,7 +24,7 @@ use core::cell::UnsafeCell;
 use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, APP_WAIT, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
+    APP_ARG, APP_LAUNCH, APP_WAIT, CLOCK_MILLIS, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
     CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET,
     CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_PREVIEW_RAMP,
@@ -701,6 +701,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
         DISPLAY_GET_SIZE => settings::get_size(),
         DISPLAY_GET_SCALE => settings::get_scale(),
         DISPLAY_SET_GEOMETRY => settings::set_geometry(arg0, arg1, arg2),
+        CLOCK_MILLIS => settings::clock_millis(root_pa(state, current), arg0),
         _ => ERR_BAD_NUMBER,
     };
 

@@ -103,8 +103,12 @@ pub const WALL_CLOCK_SECONDS_LO: u32 = WALL_CLOCK_BASE;
 pub const WALL_CLOCK_SECONDS_HI: u32 = WALL_CLOCK_BASE + 4;
 /// Read-only signed local UTC offset in minutes.
 pub const WALL_CLOCK_OFFSET_MIN: u32 = WALL_CLOCK_BASE + 8;
+/// Read-only low 32 bits of the monotonic host millisecond count.
+pub const WALL_CLOCK_MILLIS_LO: u32 = WALL_CLOCK_BASE + 12;
+/// Read-only high 32 bits of the monotonic host millisecond count.
+pub const WALL_CLOCK_MILLIS_HI: u32 = WALL_CLOCK_BASE + 16;
 /// End of the wall-clock register block.
-pub const WALL_CLOCK_REGS_END: u32 = WALL_CLOCK_BASE + 12;
+pub const WALL_CLOCK_REGS_END: u32 = WALL_CLOCK_BASE + 20;
 
 /// Host display info registers start here. Read-only, supervisor only, 32-bit
 /// access only. The runner fills them before the first instruction.
@@ -358,7 +362,9 @@ mod tests {
         assert!(file::FILE_REGS_END <= WALL_CLOCK_BASE);
         assert_eq!(WALL_CLOCK_SECONDS_HI, WALL_CLOCK_BASE + 4);
         assert_eq!(WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_BASE + 8);
-        assert_eq!(WALL_CLOCK_REGS_END, WALL_CLOCK_BASE + 12);
+        assert_eq!(WALL_CLOCK_MILLIS_LO, WALL_CLOCK_BASE + 12);
+        assert_eq!(WALL_CLOCK_MILLIS_HI, WALL_CLOCK_BASE + 16);
+        assert_eq!(WALL_CLOCK_REGS_END, WALL_CLOCK_BASE + 20);
         assert_eq!(RAM_SIZE_ADDR, 0x1000_0008);
         assert!(RAM_SIZE_ADDR < DISPLAY_BASE);
     }
@@ -413,6 +419,7 @@ mod tests {
         assert_eq!(DISPLAY_GET_SIZE, 37);
         assert_eq!(DISPLAY_GET_SCALE, 38);
         assert_eq!(DISPLAY_SET_GEOMETRY, 39);
+        assert_eq!(CLOCK_MILLIS, 40);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);

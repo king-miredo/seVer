@@ -1,6 +1,15 @@
-//! Host wall clock for the VM wall-clock device.
+//! Host wall clock and monotonic millisecond count for the VM clock device.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Monotonic host milliseconds since the first call (the runner start).
+pub fn monotonic_millis() -> u64 {
+    let start = START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as u64
+}
 
 /// Seconds since 1970 and the local UTC offset in minutes.
 pub fn now() -> (u64, i32) {

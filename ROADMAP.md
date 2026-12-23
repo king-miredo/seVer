@@ -4,9 +4,9 @@ This file tracks status and milestones. Design decisions are in `DESIGN.md`.
 
 Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
-## Current status (2026-12-22)
+## Current status (2026-12-23)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run. A 64-bit monotonic host millisecond clock is readable by apps through `clock_millis` (40).
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The C desktop app example (`programs/c/hello-app/`) builds, installs and runs under the kernel with built-in controls. Verified under Xvfb: the Count and Reset buttons update the label, and the close button exits the app.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
@@ -73,7 +73,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Boot to the shell when the shell exists: the volume file `boot` lists `shell` like any app; without a `boot` file the desktop stays empty.
 - [x] Shell app (`apps/shell`): output text area and command field; built-ins `help`, `ls [dir]`, `cd [dir]`, `cat <file>`, `edit <file>`, `files`, `run <app> [arg]`, `rm <file>`, `echo <text>`, `clear` and `exit`; paths resolve against a current folder; `edit`, `files` and `run` wait for the app to exit with the `app_wait` syscall (36) and print a nonzero exit code.
 - [x] Task bar with open-window buttons and a local clock; windows stay above it.
-- [ ] Host millisecond clock: a 64-bit monotonic host millisecond tick in the VM, read-only supervisor registers, guest helpers in `sver-abi` and `sver-sdk`. Needed for animation, games, the resource monitor and audio.
+- [x] Host millisecond clock: 64-bit monotonic host millisecond count in the VM at `0x1000_060C` and `0x1000_0610` (read-only, supervisor, 32-bit), set by the runner before each VM chunk in normal runs and the debugger; `clock_millis` (40) writes 8 little-endian bytes to a user buffer; wrappers in `sver-abi` and `sver-sdk`. The count does not follow the wall clock and keeps counting while the guest waits in `wfi`.
 - [ ] Text info API: one query call, name in and text out; `NO INFO` for unknown names; the kernel answers guest data and forwards host data to the runner; existing binary syscalls stay.
 - [ ] Window placement: cascade for internal windows; the runner recreates the host window on a live size or scale change to fix the startup jump and center the window (check on Wayland).
 - [ ] Host fullscreen: F11 toggle and `--fullscreen` runner option; not saved in the `settings` file.
@@ -120,4 +120,4 @@ Needs the host millisecond clock first.
 
 ## Next step
 
-Next: the host millisecond clock, then the text info API, window placement and host fullscreen, then the animation demo, the Breakout sample and the resource monitor. After that: the Tab focus order policy and the Pi Zero performance measurement tooling.
+Next: the text info API, window placement and host fullscreen, then the animation demo, the Breakout sample and the resource monitor. After that: the Tab focus order policy and the Pi Zero performance measurement tooling.

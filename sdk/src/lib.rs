@@ -204,6 +204,11 @@ mod imp {
         }
     }
 
+    /// Read the monotonic host millisecond count.
+    pub fn clock_millis() -> Result<u64, u32> {
+        syscall::clock_millis()
+    }
+
     /// A window event decoded from the kernel record.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Event {

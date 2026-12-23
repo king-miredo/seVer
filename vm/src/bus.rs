@@ -26,8 +26,9 @@ use sver_abi::{
     DISPLAY_REGS_END, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH, FRAMEBUFFER_BASE, HALT_ADDR,
     HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
     HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE, TIMER_MTIMECMP_HI,
-    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_OFFSET_MIN,
-    WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
+    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_MILLIS_HI,
+    WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI,
+    WALL_CLOCK_SECONDS_LO,
 };
 
 use crate::engine::DrawEngine;
@@ -410,6 +411,7 @@ pub struct Bus {
     timer: Timer,
     wall_clock: u64,
     utc_offset_minutes: i32,
+    monotonic_millis: u64,
     draw_list_addr: u32,
     draw_list_len: u32,
     draw_status: u32,
@@ -466,6 +468,7 @@ impl Bus {
             timer: Timer::new(),
             wall_clock: 0,
             utc_offset_minutes: 0,
+            monotonic_millis: 0,
             draw_list_addr: 0,
             draw_list_len: 0,
             draw_status: draw_status::OK,
@@ -617,6 +620,12 @@ impl Bus {
     pub fn set_wall_time(&mut self, seconds: u64, offset_minutes: i32) {
         self.wall_clock = seconds;
         self.utc_offset_minutes = offset_minutes.clamp(-1439, 1439);
+    }
+
+    /// Set the monotonic host millisecond count. The count does not follow
+    /// the wall clock.
+    pub fn set_monotonic_millis(&mut self, millis: u64) {
+        self.monotonic_millis = millis;
     }
 
     /// Add one keyboard event word to the input queue. Event 0 and events
@@ -801,6 +810,8 @@ impl Bus {
             WALL_CLOCK_SECONDS_LO => Ok(self.wall_clock as u32),
             WALL_CLOCK_SECONDS_HI => Ok((self.wall_clock >> 32) as u32),
             WALL_CLOCK_OFFSET_MIN => Ok(self.utc_offset_minutes as u32),
+            WALL_CLOCK_MILLIS_LO => Ok(self.monotonic_millis as u32),
+            WALL_CLOCK_MILLIS_HI => Ok((self.monotonic_millis >> 32) as u32),
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
             UI_REQUEST_RING => Ok(self.ui_request_ring),
             UI_EVENT_RING => Ok(self.ui_event_ring),

@@ -135,6 +135,10 @@ pub const DISPLAY_GET_SCALE: u32 = 38;
 /// Returns 0, `ERR_BAD_COMMAND` for bad values, or `ERR_NO_FIT` when the size
 /// does not fit the host screen at scale 1; then nothing changes.
 pub const DISPLAY_SET_GEOMETRY: u32 = 39;
+/// Read the monotonic host millisecond count. `a0` points to an 8-byte user
+/// buffer; the kernel writes the 64-bit little-endian count there and returns
+/// 0, or `ERR_BAD_BUFFER` when the buffer is not writable.
+pub const CLOCK_MILLIS: u32 = 40;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -581,6 +585,18 @@ pub fn display_get_scale() -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn display_set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     call(DISPLAY_SET_GEOMETRY, width, height, scale, 0)
+}
+
+/// Read the monotonic host millisecond count.
+#[cfg(target_arch = "riscv32")]
+pub fn clock_millis() -> Result<u64, u32> {
+    let mut bytes = [0u8; 8];
+    let result = call(CLOCK_MILLIS, bytes.as_mut_ptr() as u32, 8, 0, 0);
+    if is_error(result) {
+        Err(result)
+    } else {
+        Ok(u64::from_le_bytes(bytes))
+    }
 }
 
 /// Set the menu bar of `window` from the definition bytes. An empty slice

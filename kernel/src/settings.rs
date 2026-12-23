@@ -13,10 +13,10 @@ use sver_abi::{
     DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT,
     DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH,
     HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
-    WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
+    WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
 
-use crate::{STATE, State, copy_user_bytes, read32, write32};
+use crate::{STATE, State, copy_bytes_to_user, copy_user_bytes, read32, write32};
 
 struct Buf(UnsafeCell<[u8; SETTINGS_MAX]>);
 
@@ -35,6 +35,17 @@ pub(crate) struct Preview {
 
 fn wall_seconds() -> u64 {
     u64::from(read32(WALL_CLOCK_SECONDS_LO)) | (u64::from(read32(WALL_CLOCK_SECONDS_HI)) << 32)
+}
+
+/// Write the monotonic host millisecond count to `ptr`. The buffer is 8 bytes.
+pub(crate) fn clock_millis(root_pa: u32, ptr: u32) -> u32 {
+    let millis = u64::from(read32(WALL_CLOCK_MILLIS_LO))
+        | (u64::from(read32(WALL_CLOCK_MILLIS_HI)) << 32);
+    let bytes = millis.to_le_bytes();
+    if !copy_bytes_to_user(root_pa, bytes.as_ptr(), ptr, 8) {
+        return ERR_BAD_BUFFER;
+    }
+    0
 }
 
 fn read_ramp() -> [u32; DISPLAY_RAMP_ENTRIES] {
