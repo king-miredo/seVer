@@ -6,7 +6,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Current status (2026-12-22)
 
-- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes (136 passed, 2 ignored doctest examples). The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, and starts named apps after boot with repeatable `--run <app>`.
+- Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, supports integer pixel scaling with `--scale N` (default 1), attaches a host folder or image with `--folder <dir>` or `--image <file>`, and starts named apps after boot with repeatable `--run <app>`.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
 - The draw engine runs draw lists with clip lists, engine-owned surfaces, all seven ops, GNU Unifont JP 8x16/16x16 text (including Japanese), and integer scales for text and blits. Keyboard and mouse input reach the VM.
@@ -104,4 +104,4 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ## Next step
 
-Stage 2 of the host UI service (label, button, text field, text area, list and scroll area controls), stage 3 (alert and confirm dialogs), stage 4 (agent control snapshot and actions in the debug monitor), stage 5 (Editor and Files on SDK controls) and the Settings app (screen mode, palette, preview, apply, undo, reset, boot settings) are done. The task bar `Apps` menu, host menu layer, kernel idle desktop and `--run <app>` start option are done. The shell app (`apps/shell`) and the `app_wait` syscall are done. Next: the Tab focus order policy, Settings resolution and scale fields, the Pi Zero performance measurement tooling, and fixed clockspeed mode.
+Next: the Tab focus order policy, Settings resolution and scale fields when those features exist, the Pi Zero performance measurement tooling, and fixed clockspeed mode.

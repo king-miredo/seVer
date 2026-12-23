@@ -19,7 +19,8 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 
 ## Asking vs acting
 
-- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. Wait for a yes if it touches more than one file.
+- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. A multi-file bug fix does not need a wait unless it changes the ABI, memory map, ISA or user-visible design.
+- **ABI and visible changes:** the ABI is not stable. The user is present while you work. Lay out the change, its effects and a go/no-go choice right away, then wait for the answer. This covers ABI, memory-map, ISA and user-visible design changes.
 - **New feature or design choice:** post options and tradeoffs. Wait for a yes.
 - **One-file fix with no design choice:** the list can be one or two lines. Do not wait after posting it.
 
@@ -30,14 +31,12 @@ If unsure, ask. A wrong guess costs more than a question.
 - Commit routinely: one commit per finished, verified unit of work. Do not mix unrelated changes.
 - Never push. The user is the only one who pushes.
 - Commit author: `miredo <miredo@local>`.
-- End every commit message with:
+- End every commit message with your agent's product name. If your agent has no product name, use its name. For Buffy on Freebuff, use:
 
   ```
-  🤖 Generated with Codebuff
-  Co-Authored-By: Codebuff <noreply@codebuff.com>
+  🤖 Generated with Freebuff
+  Co-Authored-By: Buffy <noreply@freebuff.com>
   ```
-
-- (only do that if you *are* a Codebuff agent; if you are a different agent, replace "Codebuff" with your own info)
 - Do not commit code that fails its checks.
 - For uncommitted user edits, ask whether to include them in the commit. The agent typically does all commits, so uncommitted user edits are not surprising.
 
@@ -50,18 +49,29 @@ If unsure, ask. A wrong guess costs more than a question.
 - Do not mark a **Proposed** item as **Decided** without the user's agreement.
 - Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
 - Do not silently widen the scope of a task. Ask.
+- Keep temporary output in the untracked `tmp/` folder.
 
 ## Definition of done
 
 - It builds.
 - Relevant tests pass for the change (`cargo test`, or the focused test).
-- Docs match the code: `DESIGN.md` for decisions, `ROADMAP.md` for status, `README.md` for usage and commands.
+- Docs match the code. Each fact has one owner as listed under "Doc ownership".
+- For guest, boot or UI changes, do a short Xvfb boot check and say what you saw. If you did not check it, say so.
 - The change is committed.
 - Final message says: what changed, what you checked, what you did not check. Start with the change, not "Done".
 
 ## Writing style for docs
 
 Write for agents: short sentences, plain words, active voice. Use one idea per sentence. Use the glossary terms below. Prefer short bullets and tables over long paragraphs. State rules as direct instructions. List facts and numbers exactly. Do not use vague words like "soon" or "nice" without a concrete meaning.
+
+## Doc ownership
+
+Each fact has one owner. Do not copy the same fact into several docs.
+
+- `DESIGN.md`: decisions and current limits. No status notes or "done" lists.
+- `ROADMAP.md`: status and milestones only.
+- `README.md`: usage, commands and the device map.
+- `AGENTS.md`: working rules, repo map and commands for agents.
 
 ## Repo map
 
@@ -84,6 +94,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
 | `programs/demo/` | - | Draw-engine and input demo: text, Japanese glyphs, shapes, scaled sprites, key/mouse echo. |
 | `programs/c/` | - | Small C runtime and `programs/c/hello/` example. |
+| `scripts/` | - | Helper scripts for local checks and images. Temporary output goes in `tmp/`. |
 | `DESIGN.md` | - | Current decisions. |
 | `ROADMAP.md` | - | Milestones and current status. |
 | `seVer-design-doc` | - | Original notes and working history. |
@@ -119,6 +130,8 @@ mkdir -p /tmp/sver-share
 ./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver image export /tmp/sver.img /tmp/sver-export
 ./target/release/sver image compact /tmp/sver.img
+./scripts/build-all-image.sh                # build the kernel, all apps and tmp/sver-all.img
+./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
 make -C programs/c/hello                     # C example -> hello.bin
 ./target/release/sver programs/c/hello/hello.bin
 ```
