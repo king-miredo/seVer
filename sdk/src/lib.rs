@@ -31,8 +31,8 @@ mod imp {
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
-        WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS,
-        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
+        WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -223,6 +223,9 @@ mod imp {
         /// A dialog was answered. `button` is one of `DIALOG_BUTTON_OK`,
         /// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`.
         Dialog { button: u32 },
+        /// A menu bar item was chosen. `id` is the item ID from the menu bar
+        /// definition.
+        Menu { id: u32 },
     }
 
     /// A handle to one app window.
@@ -252,6 +255,14 @@ mod imp {
 
         pub fn present(&self) -> Result<(), u32> {
             let result = syscall::window_present(self.handle);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Set the window menu bar from a packed definition block. An empty
+        /// slice clears the menu bar. The host adds a 16px bar under the title
+        /// bar; the app draw surface and control coordinates do not move.
+        pub fn set_menubar(&self, definition: &[u8]) -> Result<(), u32> {
+            let result = syscall::menubar_set(self.handle, definition);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
@@ -370,6 +381,7 @@ mod imp {
                     data: record[2],
                 },
                 WINDOW_EVENT_DIALOG => Event::Dialog { button: record[1] },
+                WINDOW_EVENT_MENU => Event::Menu { id: record[1] },
                 _ => return Ok(None),
             };
             Ok(Some(event))

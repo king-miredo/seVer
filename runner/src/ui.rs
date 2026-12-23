@@ -12,16 +12,18 @@ use sver_vm::draw::{
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
     DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_NO_SPACE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
-    WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS,
-    WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
+    WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET, APP_TABLE_MAX,
     CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX,
-    EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
-    REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
-    TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING, UI_REQUEST_RING, app_table_entry_offset,
-    control_kind, event_slot_offset, request, request_slot_offset, system_event,
+    EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEMS_MAX,
+    MENUBAR_ITEM_TEXT_MAX, MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS,
+    REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN,
+    RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING,
+    UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset, request,
+    request_slot_offset, system_event,
 };
 use sver_vm::input::{
     event_character, event_code, event_flags, key_code, key_flag, mouse_button,
@@ -31,6 +33,8 @@ use sver_vm::Bus;
 const MAX_WINDOWS: usize = 8;
 const TITLE_MAX: usize = 31;
 const TITLE_BAR_H: u32 = 16;
+const MENUBAR_H: u32 = 16;
+const MENUBAR_TITLE_PAD: u32 = 4;
 const BORDER: u32 = 1;
 const TASKBAR_H: u32 = 16;
 const TASKBAR_PAD: i32 = 4;
@@ -133,6 +137,64 @@ impl Control {
     }
 }
 
+/// One item in a window menu bar menu.
+#[derive(Clone, Copy)]
+struct MenubarItem {
+    id: u32,
+    label: [u8; MENUBAR_ITEM_TEXT_MAX],
+    label_len: u8,
+}
+
+impl MenubarItem {
+    const fn empty() -> Self {
+        Self {
+            id: 0,
+            label: [0; MENUBAR_ITEM_TEXT_MAX],
+            label_len: 0,
+        }
+    }
+}
+
+/// One menu in a window menu bar.
+#[derive(Clone, Copy)]
+struct MenubarMenu {
+    title: [u8; MENUBAR_TITLE_MAX],
+    title_len: u8,
+    items: [MenubarItem; MENUBAR_ITEMS_MAX],
+    item_count: u8,
+}
+
+impl MenubarMenu {
+    const fn empty() -> Self {
+        Self {
+            title: [0; MENUBAR_TITLE_MAX],
+            title_len: 0,
+            items: [MenubarItem::empty(); MENUBAR_ITEMS_MAX],
+            item_count: 0,
+        }
+    }
+}
+
+/// The menu bar of one window.
+#[derive(Clone, Copy)]
+struct Menubar {
+    menus: [MenubarMenu; MENUBAR_MENUS_MAX],
+    count: u8,
+}
+
+impl Menubar {
+    const fn empty() -> Self {
+        Self {
+            menus: [MenubarMenu::empty(); MENUBAR_MENUS_MAX],
+            count: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Window {
     open: bool,
@@ -150,6 +212,7 @@ struct Window {
     order: u32,
     controls: [Control; CONTROL_MAX],
     focus_control: u32,
+    menubar: Menubar,
 }
 
 impl Window {
@@ -170,7 +233,64 @@ impl Window {
             order: 0,
             controls: [Control::empty(); CONTROL_MAX],
             focus_control: 0,
+            menubar: Menubar::empty(),
         }
+    }
+
+    fn has_menubar(&self) -> bool {
+        !self.menubar.is_empty()
+    }
+
+    fn menubar_top(&self) -> i32 {
+        self.y + TITLE_BAR_H as i32
+    }
+
+    fn client_top(&self) -> i32 {
+        self.menubar_top() + if self.has_menubar() { MENUBAR_H as i32 } else { 0 }
+    }
+
+    /// Position, width and visible title byte length of menu bar title `index`.
+    /// Titles that do not fit in the window width are clipped.
+    fn menubar_title_rect(&self, index: usize) -> Option<(i32, u32, usize)> {
+        if index >= self.menubar.count as usize {
+            return None;
+        }
+        let mut x = self.x + BORDER as i32;
+        let right = x + self.client_w as i32;
+        for menu_index in 0..=index {
+            let title_len = self.menubar.menus[menu_index].title_len as usize;
+            let remaining = right - x;
+            if remaining <= 2 * MENUBAR_TITLE_PAD as i32 {
+                return None;
+            }
+            let max_chars =
+                ((remaining - 2 * MENUBAR_TITLE_PAD as i32) / 8) as usize;
+            let len = title_len.min(max_chars);
+            if len == 0 {
+                return None;
+            }
+            let w = len as u32 * 8 + 2 * MENUBAR_TITLE_PAD;
+            if menu_index == index {
+                return Some((x, w, len));
+            }
+            x += w as i32;
+        }
+        None
+    }
+
+    fn menubar_title_at(&self, mx: i32, my: i32) -> Option<usize> {
+        let bar_y = self.menubar_top();
+        if !self.has_menubar() || my < bar_y || my >= bar_y + MENUBAR_H as i32 {
+            return None;
+        }
+        for index in 0..self.menubar.count as usize {
+            if let Some((x, w, _)) = self.menubar_title_rect(index) {
+                if mx >= x && mx < x + w as i32 {
+                    return Some(index);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -184,6 +304,14 @@ struct AppEntry {
 #[derive(Clone, Copy)]
 enum MenuAction {
     LaunchApp(usize),
+    WindowItem { window: u32, id: u32 },
+}
+
+/// Where an open host popup menu came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSource {
+    Apps,
+    Window { window: u32, menu: usize },
 }
 
 /// One item in an open host menu. `action` is `None` for a disabled item.
@@ -193,7 +321,6 @@ struct MenuItem {
 }
 
 /// One open host popup menu. Menus are drawn above windows and the task bar.
-/// Future menubars can open the same kind of menu under a menubar item.
 struct Menu {
     x: i32,
     y: i32,
@@ -201,6 +328,66 @@ struct Menu {
     h: u32,
     items: Vec<MenuItem>,
     hover: Option<usize>,
+    source: MenuSource,
+}
+
+fn read_le_u32(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let bytes = data.get(*pos..*pos + 4)?;
+    *pos += 4;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Parse a `MENUBAR_SET` definition block. An empty block clears the bar.
+fn parse_menubar(data: &[u8]) -> Option<Menubar> {
+    let mut bar = Menubar::empty();
+    if data.is_empty() {
+        return Some(bar);
+    }
+    if data.len() > MENUBAR_BYTES_MAX {
+        return None;
+    }
+    let mut pos = 0usize;
+    let menu_count = read_le_u32(data, &mut pos)? as usize;
+    if menu_count == 0 || menu_count > MENUBAR_MENUS_MAX {
+        return None;
+    }
+    for menu_index in 0..menu_count {
+        let title_len = read_le_u32(data, &mut pos)? as usize;
+        if title_len == 0 || title_len > MENUBAR_TITLE_MAX {
+            return None;
+        }
+        let title = data.get(pos..pos + title_len)?;
+        pos += title_len;
+        let item_count = read_le_u32(data, &mut pos)? as usize;
+        if item_count == 0 || item_count > MENUBAR_ITEMS_MAX {
+            return None;
+        }
+        let menu = &mut bar.menus[menu_index];
+        menu.title[..title_len].copy_from_slice(title);
+        menu.title_len = title_len as u8;
+        menu.item_count = item_count as u8;
+        for item_index in 0..item_count {
+            let id = read_le_u32(data, &mut pos)?;
+            if id == 0 {
+                return None;
+            }
+            let label_len = read_le_u32(data, &mut pos)? as usize;
+            if label_len == 0 || label_len > MENUBAR_ITEM_TEXT_MAX {
+                return None;
+            }
+            let label = data.get(pos..pos + label_len)?;
+            pos += label_len;
+            let item = &mut menu.items[item_index];
+            item.id = id;
+            item.label[..label_len].copy_from_slice(label);
+            item.label_len = label_len as u8;
+        }
+    }
+    if pos != data.len() {
+        return None;
+    }
+    bar.count = menu_count as u8;
+    Some(bar)
 }
 
 /// Result of writing a request reply into the request ring header.
@@ -392,7 +579,7 @@ impl UiService {
                     name,
                     value,
                     x: window.x + BORDER as i32 + control.x,
-                    y: window.y + TITLE_BAR_H as i32 + control.y,
+                    y: window.client_top() + control.y,
                     w: control.w,
                     h: control.h,
                     focus: window.focus_control == control.id,
@@ -871,6 +1058,44 @@ impl UiService {
                     self.present_requested = true;
                 }
                 Reply::none()
+            }
+            request::MENUBAR_SET => {
+                let len = words[3] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let mut value = 0u32;
+                if len <= MENUBAR_BYTES_MAX {
+                    if let Some(index) = self.find_window(handle) {
+                        let mut data = vec![0u8; len];
+                        if len > 0 {
+                            ram_read_bytes(bus, stage_pa, &mut data);
+                        }
+                        if let Some(bar) = parse_menubar(&data) {
+                            let usable_h =
+                                bus.display().height().saturating_sub(TASKBAR_H) as i32;
+                            let bar_h = if bar.is_empty() { 0 } else { MENUBAR_H };
+                            let new_h = self.windows[index].client_h + TITLE_BAR_H + BORDER + bar_h;
+                            if new_h as i32 <= usable_h {
+                                self.windows[index].y = self.windows[index]
+                                    .y
+                                    .min((usable_h - new_h as i32).max(0));
+                                self.windows[index].h = new_h;
+                                self.windows[index].menubar = bar;
+                                if matches!(
+                                    self.menu.as_ref().map(|menu| menu.source),
+                                    Some(MenuSource::Window { window, .. }) if window == handle
+                                ) {
+                                    self.menu = None;
+                                }
+                                self.dirty = true;
+                                value = 1;
+                            }
+                        }
+                    }
+                }
+                Reply {
+                    token: 0,
+                    value,
+                }
             }
             request::CONTROL_SET => {
                 let arg0 = words[3];
@@ -1392,6 +1617,12 @@ impl UiService {
         if self.scroll_drag == handle {
             self.scroll_drag = 0;
         }
+        if matches!(
+            self.menu.as_ref().map(|menu| menu.source),
+            Some(MenuSource::Window { window, .. }) if window == handle
+        ) {
+            self.menu = None;
+        }
         self.dirty = true;
     }
 
@@ -1859,7 +2090,7 @@ impl UiService {
             return None;
         }
         let client_x = window.x + BORDER as i32;
-        let client_y = window.y + TITLE_BAR_H as i32;
+        let client_y = window.client_top();
         if mx < client_x
             || mx >= client_x + window.client_w as i32
             || my < client_y
@@ -1951,6 +2182,24 @@ impl UiService {
         if self.menu.is_some() {
             self.update_menu_hover(mx, my);
         }
+        // Moving onto another title of the open window menu bar switches the
+        // open menu, as on common desktops.
+        if let Some(MenuSource::Window {
+            window: open_window,
+            menu: open_menu,
+        }) = self.menu.as_ref().map(|menu| menu.source)
+        {
+            if let Some((index, menu_index)) = self.menubar_hit(mx, my) {
+                if self.windows[index].handle == open_window && menu_index != open_menu {
+                    self.open_window_menu(index, menu_index);
+                }
+            }
+        }
+        let title_click = if left && !self.prev_left {
+            self.menubar_hit(mx, my)
+        } else {
+            None
+        };
 
         let dialog_click = if left && !self.prev_left {
             self.dialog_hit(mx, my)
@@ -1960,17 +2209,31 @@ impl UiService {
         let mut menu_click_handled = false;
         if self.menu.is_some() && left && !self.prev_left {
             menu_click_handled = true;
-            let item = self.menu_item_at(mx, my);
-            let action = item.and_then(|index| {
-                self.menu
-                    .as_ref()
-                    .and_then(|menu| menu.items.get(index))
-                    .and_then(|item| item.action)
-            });
-            self.menu = None;
-            self.dirty = true;
-            if let Some(action) = action {
-                self.invoke_menu_action(action, bus, event_addr);
+            if let Some((window_index, menu_index)) = title_click {
+                let same = matches!(
+                    self.menu.as_ref().map(|menu| menu.source),
+                    Some(MenuSource::Window { window, menu })
+                        if window == self.windows[window_index].handle && menu == menu_index
+                );
+                if same {
+                    self.menu = None;
+                    self.dirty = true;
+                } else {
+                    self.open_window_menu(window_index, menu_index);
+                }
+            } else {
+                let item = self.menu_item_at(mx, my);
+                let action = item.and_then(|index| {
+                    self.menu
+                        .as_ref()
+                        .and_then(|menu| menu.items.get(index))
+                        .and_then(|item| item.action)
+                });
+                self.menu = None;
+                self.dirty = true;
+                if let Some(action) = action {
+                    self.invoke_menu_action(action, bus, event_addr);
+                }
             }
         } else if let Some((dialog_index, hit_button)) = dialog_click {
             let owner = self.dialogs[dialog_index].window;
@@ -1989,6 +2252,8 @@ impl UiService {
                 } else if let Some(index) = self.taskbar_button_at(mx, my) {
                     self.focus_window(index);
                 }
+            } else if let Some((window_index, menu_index)) = title_click {
+                self.open_window_menu(window_index, menu_index);
             } else if let Some(index) = self.top_window_at(mx, my) {
                 let window = self.windows[index];
                 let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
@@ -2016,7 +2281,7 @@ impl UiService {
                     self.focus_window(index);
                     self.mouse_capture = window.handle;
                     let client_x = mx - (window.x + BORDER as i32);
-                    let client_y = my - (window.y + TITLE_BAR_H as i32);
+                    let client_y = my - window.client_top();
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
                         match control.kind {
@@ -2296,7 +2561,7 @@ impl UiService {
             let offset = self.scroll_drag_offset;
             if let Some(index) = self.find_window(handle) {
                 let window = self.windows[index];
-                let client_y = my - (window.y + TITLE_BAR_H as i32);
+                let client_y = my - window.client_top();
                 if let Some(slot) = find_control(&window, control_id) {
                     let control = window.controls[slot];
                     if control.kind == control_kind::LIST {
@@ -2391,7 +2656,7 @@ impl UiService {
                 let window = &mut self.windows[index];
                 let handle = window.handle;
                 let client_x = mx - (window.x + BORDER as i32);
-                let client_y = my - (window.y + TITLE_BAR_H as i32);
+                let client_y = my - window.client_top();
                 push_event(
                     bus,
                     event_addr,
@@ -2575,6 +2840,81 @@ impl UiService {
         true
     }
 
+    /// Title under a screen point in a window menu bar. Dialogs block it.
+    fn menubar_hit(&self, mx: i32, my: i32) -> Option<(usize, usize)> {
+        let index = self.top_window_at(mx, my)?;
+        let window = &self.windows[index];
+        if self.dialog_index_for_window(window.handle).is_some() {
+            return None;
+        }
+        let menu = window.menubar_title_at(mx, my)?;
+        Some((index, menu))
+    }
+
+    /// Open the popup for window menu bar title `menu_index`.
+    fn open_window_menu(&mut self, index: usize, menu_index: usize) {
+        let window = &self.windows[index];
+        let Some(menu) = window.menubar.menus.get(menu_index) else {
+            return;
+        };
+        if menu_index >= window.menubar.count as usize {
+            return;
+        }
+        let Some((title_x, _, _)) = window.menubar_title_rect(menu_index) else {
+            return;
+        };
+        let handle = window.handle;
+        let window_top = window.y;
+        let menu_y = window.client_top();
+        let item_count = menu.item_count as usize;
+        let mut items = Vec::with_capacity(item_count);
+        let mut max_label = 0usize;
+        for item_index in 0..item_count {
+            let item = menu.items[item_index];
+            let label = item.label[..item.label_len as usize].to_vec();
+            max_label = max_label.max(label.len());
+            items.push(MenuItem {
+                label,
+                action: Some(MenuAction::WindowItem {
+                    window: handle,
+                    id: item.id,
+                }),
+            });
+        }
+        if items.is_empty() {
+            return;
+        }
+        let w = (max_label as u32 * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
+        let x = title_x
+            .min((self.screen_width - w as i32).max(0))
+            .max(0);
+        let taskbar_y = self.screen_height - TASKBAR_H as i32;
+        let max_rows = ((taskbar_y - menu_y).max(0) as u32 / MENU_ROW_H).max(1) as usize;
+        if items.len() > max_rows {
+            items.truncate(max_rows);
+        }
+        let h = items.len() as u32 * MENU_ROW_H + 2;
+        let y = if menu_y + h as i32 <= taskbar_y {
+            menu_y
+        } else {
+            (window_top - h as i32).max(0)
+        };
+        self.focus_window(index);
+        self.menu = Some(Menu {
+            x,
+            y,
+            w,
+            h,
+            items,
+            hover: None,
+            source: MenuSource::Window {
+                window: handle,
+                menu: menu_index,
+            },
+        });
+        self.dirty = true;
+    }
+
     /// Open the task bar Apps menu above the Apps button.
     fn open_apps_menu(&mut self) {
         let mut items = Vec::new();
@@ -2613,6 +2953,7 @@ impl UiService {
             h,
             items,
             hover: None,
+            source: MenuSource::Apps,
         });
         self.dirty = true;
     }
@@ -2651,6 +2992,14 @@ impl UiService {
                     event_addr,
                     0,
                     [system_event::APP_LAUNCH, index as u32, 0, 0],
+                );
+            }
+            MenuAction::WindowItem { window, id } => {
+                push_event(
+                    bus,
+                    event_addr,
+                    window,
+                    [WINDOW_EVENT_MENU, id, 0, 0],
                 );
             }
         }
@@ -2805,12 +3154,17 @@ impl UiService {
                 cursor -= 1;
             }
         }
+        let open_menubar = self.menu.as_ref().and_then(|menu| match menu.source {
+            MenuSource::Window { window, menu } => Some((window, menu)),
+            MenuSource::Apps => None,
+        });
         for &index in &order[..count] {
             let window = &self.windows[index];
             draw_window(
                 &mut list,
                 window,
                 self.focused == window.handle,
+                open_menubar,
                 &self.lists,
                 &self.scrolls,
                 &self.text_areas,
@@ -2834,7 +3188,10 @@ impl UiService {
         let width = self.screen_width;
         let bar_y = self.screen_height - TASKBAR_H as i32;
         list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
-        let apps_open = self.menu.is_some();
+        let apps_open = matches!(
+            self.menu.as_ref().map(|menu| menu.source),
+            Some(MenuSource::Apps)
+        );
         let apps_background = draw::gray(if apps_open { 15 } else { 7 });
         let apps_foreground = draw::gray(if apps_open { 0 } else { 14 });
         list.fill(
@@ -3407,6 +3764,7 @@ fn draw_window(
     list: &mut List,
     window: &Window,
     focused: bool,
+    open_menubar: Option<(u32, usize)>,
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
     text_areas: &[TextAreaState],
@@ -3436,8 +3794,34 @@ fn draw_window(
     list.fill(close_x, window.y, TITLE_BAR_H, TITLE_BAR_H, draw::gray(12));
     list.text(close_x + 4, window.y, draw::gray(0), b"x");
 
+    if window.has_menubar() {
+        let bar_y = window.menubar_top();
+        list.fill(
+            window.x + BORDER as i32,
+            bar_y,
+            window.client_w,
+            MENUBAR_H,
+            draw::gray(if focused { 13 } else { 7 }),
+        );
+        for index in 0..window.menubar.count as usize {
+            if let Some((x, w, len)) = window.menubar_title_rect(index) {
+                let open = open_menubar == Some((window.handle, index));
+                if open {
+                    list.fill(x, bar_y, w, MENUBAR_H, draw::gray(15));
+                }
+                let title = &window.menubar.menus[index].title[..len];
+                list.text(
+                    x + MENUBAR_TITLE_PAD as i32,
+                    bar_y,
+                    draw::gray(0),
+                    title,
+                );
+            }
+        }
+    }
+
     let client_x = window.x + BORDER as i32;
-    let client_y = window.y + TITLE_BAR_H as i32;
+    let client_y = window.client_top();
     list.copy(
         client_x,
         client_y,
@@ -3464,7 +3848,7 @@ fn draw_control(
     text_areas: &[TextAreaState],
 ) {
     let x = window.x + BORDER as i32 + control.x;
-    let y = window.y + TITLE_BAR_H as i32 + control.y;
+    let y = window.client_top() + control.y;
     let text_y = y + (control.h.saturating_sub(16) / 2) as i32;
     match control.kind {
         control_kind::LABEL => {
@@ -3888,6 +4272,29 @@ mod tests {
         assert_eq!(local_minute(0, -300), 19 * 60);
         assert_eq!(format_clock(9 * 60 + 5), *b"09:05");
         assert_eq!(format_clock(23 * 60 + 59), *b"23:59");
+    }
+
+    #[test]
+    fn menubar_parse_accepts_valid_blocks_and_rejects_bad_ones() {
+        let mut def = Vec::new();
+        def.extend_from_slice(&1u32.to_le_bytes());
+        def.extend_from_slice(&4u32.to_le_bytes());
+        def.extend_from_slice(b"File");
+        def.extend_from_slice(&1u32.to_le_bytes());
+        def.extend_from_slice(&7u32.to_le_bytes());
+        def.extend_from_slice(&4u32.to_le_bytes());
+        def.extend_from_slice(b"Open");
+        let bar = parse_menubar(&def).unwrap();
+        assert_eq!(bar.count, 1);
+        assert_eq!(&bar.menus[0].title[..4], b"File");
+        assert_eq!(bar.menus[0].items[0].id, 7);
+        assert_eq!(&bar.menus[0].items[0].label[..4], b"Open");
+        assert!(parse_menubar(&[]).unwrap().is_empty());
+        // Zero menus, truncated data and trailing bytes are rejected.
+        assert!(parse_menubar(&0u32.to_le_bytes()).is_none());
+        assert!(parse_menubar(&def[..def.len() - 1]).is_none());
+        def.push(0);
+        assert!(parse_menubar(&def).is_none());
     }
 
     #[test]
@@ -6229,5 +6636,156 @@ mod tests {
             system_event::APP_LAUNCH
         );
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
+    }
+
+    #[test]
+    fn service_menubar_sets_height_draws_and_sends_item() {
+        use sver_vm::Machine;
+        use sver_vm::input::key_event;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 4;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = u32::from_le_bytes(*b"Test");
+        write_request(&mut machine, request_addr, 0, &create);
+        assert!(ui.service(&mut machine.bus, 0));
+        let handle = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+        assert_ne!(handle, 0);
+
+        write_stage_text(&mut machine, stage_addr, b"Hi");
+        let mut set_label = [0u32; REQUEST_WORDS];
+        set_label[0] = request::CONTROL_SET;
+        set_label[1] = 1;
+        set_label[2] = handle;
+        set_label[3] = (2 << 16) | control_kind::LABEL;
+        set_label[4] = 1;
+        set_label[5] = (4 << 16) | 8;
+        set_label[6] = (16 << 16) | 80;
+        set_label[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_label);
+        assert!(!ui.service(&mut machine.bus, 0));
+
+        let mut def = Vec::new();
+        let add_menu = |def: &mut Vec<u8>, title: &[u8], items: &[(u32, &[u8])]| {
+            def.extend_from_slice(&(title.len() as u32).to_le_bytes());
+            def.extend_from_slice(title);
+            def.extend_from_slice(&(items.len() as u32).to_le_bytes());
+            for &(id, label) in items {
+                def.extend_from_slice(&id.to_le_bytes());
+                def.extend_from_slice(&(label.len() as u32).to_le_bytes());
+                def.extend_from_slice(label);
+            }
+        };
+        def.extend_from_slice(&2u32.to_le_bytes());
+        add_menu(&mut def, b"File", &[(1u32, &b"Save"[..]), (2u32, &b"Close"[..])]);
+        add_menu(&mut def, b"Edit", &[(3u32, &b"Copy"[..])]);
+        write_stage_text(&mut machine, stage_addr, &def);
+        let mut menubar = [0u32; REQUEST_WORDS];
+        menubar[0] = request::MENUBAR_SET;
+        menubar[1] = 1;
+        menubar[2] = handle;
+        menubar[3] = def.len() as u32;
+        menubar[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &menubar);
+        assert!(!ui.service(&mut machine.bus, 0));
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        assert_eq!(ui.windows[0].h, 133);
+        let snapshot = ui.snapshot();
+        assert_eq!(snapshot[0].h, 133);
+        assert_eq!(snapshot[0].controls[0].y, 76);
+
+        let mut present = [0u32; REQUEST_WORDS];
+        present[0] = request::WINDOW_PRESENT;
+        present[1] = 1;
+        present[2] = handle;
+        write_request(&mut machine, request_addr, 3, &present);
+        assert!(ui.service(&mut machine.bus, 0));
+        // The title bar ends at y=56; the menu bar fills y=56..72 at x=41.
+        assert_eq!(machine.bus.display().gray_pixel(42, 60), Some(13));
+
+        let click = |machine: &mut Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, 0);
+            machine.bus.set_mouse(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        click(&mut machine, &mut ui, 50, 62);
+        let menu = ui.menu.as_ref().unwrap();
+        assert_eq!(menu.source, MenuSource::Window { window: handle, menu: 0 });
+        assert_eq!(menu.items[0].label, b"Save");
+        assert_eq!(machine.bus.display().gray_pixel(42, 60), Some(15));
+
+        // Click Save in the popup. It sends WINDOW_EVENT_MENU with id 1.
+        let item_x = menu.x as u32 + 10;
+        let item_y = menu.y as u32 + 1 + 8;
+        click(&mut machine, &mut ui, item_x, item_y);
+        assert!(ui.menu.is_none());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_MENU);
+        assert_eq!(&event[..5], &[handle, WINDOW_EVENT_MENU, 1, 0, 0]);
+
+        // Moving to Edit while File is open switches the popup.
+        click(&mut machine, &mut ui, 50, 62);
+        assert_eq!(
+            ui.menu.as_ref().unwrap().source,
+            MenuSource::Window { window: handle, menu: 0 }
+        );
+        machine.bus.set_mouse(90, 62, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        let menu = ui.menu.as_ref().unwrap();
+        assert_eq!(menu.source, MenuSource::Window { window: handle, menu: 1 });
+        assert_eq!(menu.items[0].label, b"Copy");
+        let item_x = menu.x as u32 + 10;
+        let item_y = menu.y as u32 + 1 + 8;
+        click(&mut machine, &mut ui, item_x, item_y);
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_MENU);
+        assert_eq!(&event[..5], &[handle, WINDOW_EVENT_MENU, 3, 0, 0]);
+
+        // Escape closes the open menu.
+        click(&mut machine, &mut ui, 50, 62);
+        machine
+            .bus
+            .push_key_event(key_event(0, key_code::ESCAPE, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.menu.is_none());
+
+        // Clearing the menu bar removes its height and closes its popup.
+        click(&mut machine, &mut ui, 50, 62);
+        assert!(ui.menu.is_some());
+        let mut clear = [0u32; REQUEST_WORDS];
+        clear[0] = request::MENUBAR_SET;
+        clear[1] = 1;
+        clear[2] = handle;
+        clear[3] = 0;
+        write_request(&mut machine, request_addr, 4, &clear);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        assert!(ui.menu.is_none());
+        assert_eq!(ui.windows[0].h, 117);
+        assert_eq!(ui.snapshot()[0].controls[0].y, 60);
     }
 }

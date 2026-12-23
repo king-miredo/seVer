@@ -28,8 +28,8 @@ use sver_abi::syscall::{
     CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_PREVIEW_RAMP, DISPLAY_SET_MODE, DISPLAY_SET_RAMP,
     DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE,
-    FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT,
-    WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
+    FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET, WINDOW_CREATE,
+    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, YIELD,
 };
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
@@ -583,6 +583,9 @@ fn handle_syscall(frame: *mut TrapFrame) {
             arg2,
             arg3,
         ),
+        MENUBAR_SET => {
+            window::menubar_set(current, root_pa(state, current), arg0, arg1, arg2)
+        }
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_WRITE => files::write(current, root_pa(state, current), arg0, arg1, arg2),

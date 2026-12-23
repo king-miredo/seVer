@@ -76,6 +76,17 @@ pub const CONTROL_ID_MAX: u32 = 65535;
 /// Largest number of items in one list control.
 pub const LIST_ITEMS_MAX: usize = 256;
 
+/// Largest menu title length in a window menu bar, in bytes.
+pub const MENUBAR_TITLE_MAX: usize = 31;
+/// Largest item label length in a window menu bar, in bytes.
+pub const MENUBAR_ITEM_TEXT_MAX: usize = 31;
+/// Largest number of menus in one window menu bar.
+pub const MENUBAR_MENUS_MAX: usize = 8;
+/// Largest number of items in one window menu.
+pub const MENUBAR_ITEMS_MAX: usize = 16;
+/// Largest menu bar definition block in bytes.
+pub const MENUBAR_BYTES_MAX: usize = 8192;
+
 /// Control kinds for control requests.
 pub mod control_kind {
     /// Static text. The control text is drawn at the control rectangle.
@@ -187,6 +198,16 @@ pub mod request {
     /// bytes followed by the message bytes in kernel RAM. The host replies 1
     /// when it opened the dialog and 0 when it rejected it.
     pub const DIALOG_REQUEST: u32 = 13;
+    /// Set the menu bar of `handle`. `arg0` is the definition byte length and
+    /// data word `REQUEST_HEADER_WORDS` is the guest physical address of the
+    /// definition bytes in kernel RAM. A zero length clears the menu bar.
+    /// The definition is little-endian:
+    /// `u32 menu_count`, then for each menu `u32 title_len, title bytes,
+    /// u32 item_count`, then for each item `u32 item_id, u32 label_len,
+    /// label bytes`. Counts, lengths and IDs must be non-zero and within the
+    /// `MENUBAR_*` limits. The host replies 1 when it stored the menu bar and
+    /// 0 when it rejected it.
+    pub const MENUBAR_SET: u32 = 14;
 }
 
 /// Byte offset of the slots after the ring header.

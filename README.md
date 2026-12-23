@@ -88,8 +88,8 @@ The UI channel at `0x1000_0700` links the kernel and the host UI service.
 of the event ring (both read/write, supervisor-only), and `+0x08` is a
 doorbell: a 32-bit store of 1 wakes the host UI service. The doorbell does
 not show a frame. The host shows a frame on `window_present` or on a host
-change (input, menu, dialog, clock or window close). Guest window and control
-changes wait for the next present. Both rings are fixed-size arrays in kernel
+change (input, menu, dialog, clock or window close). Guest window, control
+and menu bar changes wait for the next present. Both rings are fixed-size arrays in kernel
 RAM with a 4-word header and fixed slots; the layout is in `sver-abi::ui`.
 
 Device rules:
@@ -429,10 +429,12 @@ mode and palette; `Undo` drops unapplied edits; `Reset` puts the defaults into
 the fields without applying them. The task bar at the bottom has an `Apps`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
-click the `x` close box to close it. Editor uses system controls: a path label,
-a multi-line text area, a status label and a `Save` button. Click the text
-area and type ASCII text, use Enter for a new line, Backspace/Delete, arrow
-keys, Home/End, PageUp/PageDown, and Ctrl+S or `Save` to save. The text area
+click the `x` close box to close it. Editor has a `File` menu bar with `Save` and `Close`. Click `File` to open
+it, click an item to run it, or press Escape to close it. Editor uses system
+controls: a path label, a multi-line text area, a status label and a `Save`
+button. Click the text area and type ASCII text, use Enter for a new line,
+Backspace/Delete, arrow keys, Home/End, PageUp/PageDown, and Ctrl+S, `Save`
+or `File` > `Save` to save. `File` > `Close` closes the editor. The text area
 shows a scrollbar when the text is longer than the view: use its arrow
 buttons, drag the thumb or click the track to scroll. It opens its launch
 argument or `notes.txt`. Files uses system controls: a path label, a

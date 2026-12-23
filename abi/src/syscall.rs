@@ -97,6 +97,10 @@ pub const DISPLAY_SET_RAMP: u32 = 29;
 /// ramp before the preview after `settings::PREVIEW_SECONDS` seconds. Returns
 /// 0 or an error.
 pub const DISPLAY_PREVIEW_RAMP: u32 = 30;
+/// Set the menu bar of window `a0` from the definition bytes at `a1`, length
+/// `a2` (up to `ui::MENUBAR_BYTES_MAX`). A zero length clears the menu bar.
+/// The host adds or removes the menu bar height. Returns 0 or an error.
+pub const MENUBAR_SET: u32 = 31;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -161,6 +165,9 @@ pub const WINDOW_EVENT_SCROLL: u32 = 7;
 /// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`) and
 /// words 2 and 3 are 0.
 pub const WINDOW_EVENT_DIALOG: u32 = 8;
+/// A menu bar item was chosen. Word 1 is the item ID given in the menu bar
+/// definition; words 2 and 3 are 0.
+pub const WINDOW_EVENT_MENU: u32 = 9;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -475,6 +482,19 @@ pub fn display_set_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn display_preview_ramp(ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES]) -> u32 {
     call(DISPLAY_PREVIEW_RAMP, ramp.as_ptr() as u32, 0, 0, 0)
+}
+
+/// Set the menu bar of `window` from the definition bytes. An empty slice
+/// clears the menu bar. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn menubar_set(window: u32, data: &[u8]) -> u32 {
+    call(
+        MENUBAR_SET,
+        window,
+        data.as_ptr() as u32,
+        data.len() as u32,
+        0,
+    )
 }
 
 /// Show a modal dialog. `kind` is `DIALOG_ALERT` or `DIALOG_CONFIRM`;

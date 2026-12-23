@@ -1,7 +1,8 @@
 //! Text editor app.
 //!
 //! Opens the launch argument path (or `notes.txt`), edits up to 8 KiB of text
-//! in a system text area control, and saves with Ctrl+S or the Save button.
+//! in a system text area control, and saves with Ctrl+S, the Save button or
+//! the File menu.
 
 #![no_std]
 #![no_main]
@@ -23,6 +24,8 @@ const PATH_ID: u32 = 1;
 const STATUS_ID: u32 = 2;
 const SAVE_ID: u32 = 3;
 const TEXT_ID: u32 = 4;
+const MENU_SAVE: u32 = 1;
+const MENU_CLOSE: u32 = 2;
 
 struct Editor {
     path: [u8; PATH_MAX],
@@ -179,6 +182,32 @@ impl Editor {
 static EDITOR: StaticCell<Editor> = StaticCell::new(Editor::new());
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
+fn push_u32(buf: &mut [u8], len: &mut usize, value: u32) {
+    buf[*len..*len + 4].copy_from_slice(&value.to_le_bytes());
+    *len += 4;
+}
+
+fn push_bytes(buf: &mut [u8], len: &mut usize, bytes: &[u8]) {
+    buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+    *len += bytes.len();
+}
+
+/// Build the Editor menu bar definition: File -> Save, Close.
+fn build_menubar(buf: &mut [u8]) -> usize {
+    let mut len = 0usize;
+    push_u32(buf, &mut len, 1);
+    push_u32(buf, &mut len, 4);
+    push_bytes(buf, &mut len, b"File");
+    push_u32(buf, &mut len, 2);
+    push_u32(buf, &mut len, MENU_SAVE);
+    push_u32(buf, &mut len, 4);
+    push_bytes(buf, &mut len, b"Save");
+    push_u32(buf, &mut len, MENU_CLOSE);
+    push_u32(buf, &mut len, 5);
+    push_bytes(buf, &mut len, b"Close");
+    len
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sver_main() -> ! {
     let editor = unsafe { &mut *EDITOR.get() };
@@ -188,6 +217,9 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
+    let mut menubar = [0u8; 128];
+    let menubar_len = build_menubar(&mut menubar);
+    let _ = window.set_menubar(&menubar[..menubar_len]);
     let _ = window.control_set(LABEL, PATH_ID, 8, 4, 384, 16, b"");
     let _ = window.control_set(TEXT_AREA, TEXT_ID, 4, 24, 392, 188, b"");
     let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 320, 16, b"");
@@ -229,6 +261,14 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Key(word))) => {
                     if editor.handle_key(word) {
                         editor.show_status(&window);
+                    }
+                }
+                Ok(Some(Event::Menu { id })) => {
+                    if id == MENU_SAVE {
+                        editor.save();
+                        editor.show_status(&window);
+                    } else if id == MENU_CLOSE {
+                        syscall::exit(0);
                     }
                 }
                 Ok(Some(_)) => {}

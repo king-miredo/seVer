@@ -16,7 +16,7 @@ use sver_abi::syscall::{
 };
 use sver_abi::ui::{
     CONTROL_ID_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
-    TEXT_AREA_TEXT_MAX,
+    MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
     UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event,
@@ -776,6 +776,35 @@ pub fn control_scroll_get(owner: usize, handle: u32, id: u32) -> u32 {
         0,
     );
     post_and_wait(&words)
+}
+
+/// Set the menu bar of the window owned by `owner` from the user bytes at
+/// `ptr`, length `len`. A zero length clears the menu bar. Returns 0 or an
+/// error.
+pub fn menubar_set(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    ptr: u32,
+    len: u32,
+) -> u32 {
+    if len as usize > MENUBAR_BYTES_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    let mut words = request_header(request::MENUBAR_SET, owner, handle, len, 0, 0, 0);
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
 }
 
 /// Ask the host UI service to show a modal dialog for the window owned by
