@@ -16,6 +16,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
   - `apps/settings/` - settings app: screen mode and palette (two or three color stops) with preview, apply, undo and reset.
+  - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -381,10 +382,12 @@ cd kernel && cargo build --release && cd ..
 ./target/release/sver app build apps/editor
 ./target/release/sver app build apps/files
 ./target/release/sver app build apps/settings
+./target/release/sver app build apps/shell
 mkdir -p /tmp/sver-share
 ./target/release/sver app install --folder /tmp/sver-share apps/editor
 ./target/release/sver app install --folder /tmp/sver-share apps/files
 ./target/release/sver app install --folder /tmp/sver-share apps/settings
+./target/release/sver app install --folder /tmp/sver-share apps/shell
 ./target/release/sver --folder /tmp/sver-share --run editor kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
@@ -401,6 +404,7 @@ Build an app from its folder with cargo alone if needed:
 (cd apps/files && cargo build --release)
 (cd apps/controls && cargo build --release)
 (cd apps/settings && cargo build --release)
+(cd apps/shell && cargo build --release)
 ```
 
 To try the controls demo instead, build and install `apps/controls` into a
@@ -463,9 +467,16 @@ argument or `notes.txt`. Files uses system controls: a path label, a
 list, `Open`, `Up`, `New` and `Delete` buttons and a status label. Up/Down or
 a click selects, Enter or `Open` opens a folder or a file in Editor,
 Backspace or `Up` goes up, `n` or `New` creates `new.txt` (or `newN.txt`), and
-Delete or `Delete` deletes a file. When all windows are closed, the desktop
-stays open with the task bar, and the `Apps` menu can start apps again. A
-failed app launch prints `kernel: app launch failed`.
+Delete or `Delete` deletes a file. Shell uses a text area for output and a text field for the command line.
+Click the command field, type a command and press Enter. The prompt shows
+the current folder (`/>` at the root). Commands: `help`, `ls [dir]`,
+`cd [dir]`, `cat <file>`, `edit <file>`, `files`, `run <app> [arg]`,
+`rm <file>`, `echo <text>`, `clear` and `exit`. Paths resolve against the
+current folder; `.` and `..` work. `edit`, `files` and `run` start the app,
+wait until it exits, and print `app exited with code N` when the code is not
+0. The output shows the last 15 lines. When all windows are closed, the
+desktop stays open with the task bar, and the `Apps` menu can start apps
+again. A failed app launch prints `kernel: app launch failed`.
 
 On a HiDPI screen, add `--scale 2` (or another scale from 1 to 8) before the
 volume option:
@@ -505,4 +516,5 @@ Make an image volume with the test apps and run the kernel on it:
 
 To boot the image straight to Editor, put a file named `boot` in the folder
 with the line `editor`, then import the folder into the image. The kernel
-starts the listed apps at boot.
+starts the listed apps at boot. Use `shell` instead of `editor` to boot to
+the shell; without a `boot` file the desktop stays empty.

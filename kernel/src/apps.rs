@@ -558,7 +558,7 @@ fn load_elf_stream(slot: usize, handle: u32, file_size: u32) -> Result<u32, AppE
     Ok(entry)
 }
 
-fn load_app(slot: usize, id: &[u8], arg: &[u8]) -> Result<(), AppError> {
+fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), AppError> {
     if !valid_id(id) || arg.len() > APP_ARG_MAX {
         return Err(AppError::BadPath);
     }
@@ -592,12 +592,29 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8]) -> Result<(), AppError> {
     process.arg[..arg.len()].copy_from_slice(arg);
     process.arg_len = arg.len() as u32;
     let state = unsafe { &mut *STATE.0.get() };
+    let id = state.next_id;
+    state.next_id = if state.next_id == u32::MAX {
+        1
+    } else {
+        state.next_id + 1
+    };
+    process.id = id;
+    process.parent_id = parent_id;
     state.processes[slot] = process;
     state.launches = state.launches.wrapping_add(1);
+    if parent_id != 0 {
+        for index in 0..crate::MAX_PROCS {
+            let parent = &mut state.processes[index];
+            if parent.active && parent.id == parent_id {
+                parent.live_children += 1;
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
-fn launch_app(id: &[u8], arg: &[u8]) -> Result<usize, AppError> {
+fn launch_app(id: &[u8], arg: &[u8], parent_id: u32) -> Result<usize, AppError> {
     if !valid_id(id) || arg.len() > APP_ARG_MAX {
         return Err(AppError::BadPath);
     }
@@ -608,7 +625,7 @@ fn launch_app(id: &[u8], arg: &[u8]) -> Result<usize, AppError> {
             None => return Err(AppError::NoSpace),
         }
     };
-    load_app(slot, id, arg)?;
+    load_app(slot, id, arg, parent_id)?;
     Ok(slot)
 }
 
@@ -746,7 +763,7 @@ pub fn launch_index(index: u32) {
     }
     let mut id = [0u8; APP_ID_MAX];
     id[..id_len].copy_from_slice(&entry.id[..id_len]);
-    if launch_app(&id[..id_len], b"").is_err() {
+    if launch_app(&id[..id_len], b"", 0).is_err() {
         crate::console::write_str("kernel: app launch failed\n");
     }
 }
@@ -771,9 +788,70 @@ pub fn launch_user(
     if arg_len > 0 && !crate::copy_user_bytes(root_pa, arg_ptr, arg_len, arg.as_mut_ptr()) {
         return ERR_BAD_BUFFER;
     }
-    match launch_app(&id[..id_len as usize], &arg[..arg_len as usize]) {
+    let parent_id = {
+        let state = unsafe { &*STATE.0.get() };
+        state.processes[_owner].id
+    };
+    match launch_app(&id[..id_len as usize], &arg[..arg_len as usize], parent_id) {
         Ok(_) => 0,
         Err(error) => error.code(),
+    }
+}
+
+/// Result of `app_wait`: a value to return now, or the caller must block.
+pub enum WaitResult {
+    Ready(u32),
+    Blocked,
+}
+
+fn pop_exit(process: &mut Process) -> u32 {
+    let code = process.exit_codes[process.exit_head as usize];
+    process.exit_head = (process.exit_head + 1) % crate::MAX_PROCS as u32;
+    process.exit_count -= 1;
+    code
+}
+
+/// `app_wait` syscall: collect a child exit code, report an error when the
+/// caller has no child, or report that the caller must sleep.
+pub fn wait_user(owner: usize) -> WaitResult {
+    let state = unsafe { &mut *STATE.0.get() };
+    let process = &mut state.processes[owner];
+    if process.exit_count > 0 {
+        return WaitResult::Ready(pop_exit(process));
+    }
+    if process.live_children == 0 {
+        return WaitResult::Ready(ERR_NOT_FOUND);
+    }
+    WaitResult::Blocked
+}
+
+/// Record that a child of process `parent_id` exited with `code`. A parent
+/// that sleeps in `app_wait` gets the code as the syscall return value.
+pub fn child_exited(parent_id: u32, code: u32) {
+    if parent_id == 0 {
+        return;
+    }
+    let state = unsafe { &mut *STATE.0.get() };
+    for index in 0..crate::MAX_PROCS {
+        let parent = &mut state.processes[index];
+        if !parent.active || parent.id != parent_id {
+            continue;
+        }
+        if parent.live_children > 0 {
+            parent.live_children -= 1;
+        }
+        if (parent.exit_count as usize) < crate::MAX_PROCS {
+            let slot = (parent.exit_head as usize + parent.exit_count as usize) % crate::MAX_PROCS;
+            parent.exit_codes[slot] = code;
+            parent.exit_count += 1;
+            if parent.waiting && parent.wait_child {
+                let value = pop_exit(parent);
+                parent.waiting = false;
+                parent.wait_child = false;
+                parent.frame.regs[10] = value;
+            }
+        }
+        break;
     }
 }
 

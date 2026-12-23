@@ -355,6 +355,7 @@ mod tests {
         assert_eq!(CONTROL_SET_CHECKED, 33);
         assert_eq!(CONTROL_GET_CHECKED, 34);
         assert_eq!(CONTROL_SET_GROUP, 35);
+        assert_eq!(APP_WAIT, 36);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);

@@ -24,7 +24,7 @@ use core::cell::UnsafeCell;
 use sver_abi::app::APP_ARG_MAX;
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
+    APP_ARG, APP_LAUNCH, APP_WAIT, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
     CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET,
     CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_PREVIEW_RAMP, DISPLAY_SET_MODE, DISPLAY_SET_RAMP,
@@ -104,6 +104,18 @@ struct Process {
     active: bool,
     waiting: bool,
     wait_handle: u32,
+    /// True when the process sleeps in `app_wait` for a child to exit.
+    wait_child: bool,
+    /// Unique process id (never 0).
+    id: u32,
+    /// Id of the process that started this one with `app_launch`, or 0.
+    parent_id: u32,
+    /// Children started by this process that are still active.
+    live_children: u32,
+    /// Exit codes of children that exited before this process collected them.
+    exit_codes: [u32; MAX_PROCS],
+    exit_head: u32,
+    exit_count: u32,
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
@@ -117,6 +129,13 @@ impl Process {
             active: false,
             waiting: false,
             wait_handle: 0,
+            wait_child: false,
+            id: 0,
+            parent_id: 0,
+            live_children: 0,
+            exit_codes: [0; MAX_PROCS],
+            exit_head: 0,
+            exit_count: 0,
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
@@ -127,6 +146,7 @@ impl Process {
 struct State {
     processes: [Process; MAX_PROCS],
     current: usize,
+    next_id: u32,
     launches: u32,
     preview: Option<settings::Preview>,
 }
@@ -136,6 +156,7 @@ impl State {
         Self {
             processes: [Process::new(); MAX_PROCS],
             current: 0,
+            next_id: 1,
             launches: 0,
             preview: None,
         }
@@ -530,6 +551,7 @@ fn wake_waiting(state: &mut State) {
         let process = &mut state.processes[index];
         if process.active
             && process.waiting
+            && !process.wait_child
             && window::has_event(index, process.wait_handle)
         {
             process.waiting = false;
@@ -569,10 +591,14 @@ fn handle_syscall(frame: *mut TrapFrame) {
             return;
         }
         EXIT => {
+            let parent_id = state.processes[current].parent_id;
             state.processes[current].active = false;
+            state.processes[current].waiting = false;
+            state.processes[current].wait_child = false;
             files::close_owned_by(current);
             window::close_owned_by(current);
             settings::cancel_preview(state);
+            apps::child_exited(parent_id, arg0);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => enter_idle(),
@@ -595,6 +621,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
                 result
             } else {
                 state.processes[current].waiting = true;
+                state.processes[current].wait_child = false;
                 state.processes[current].wait_handle = arg0;
                 unsafe {
                     (*frame).regs[10] = 0;
@@ -654,6 +681,22 @@ fn handle_syscall(frame: *mut TrapFrame) {
             arg3,
         ),
         APP_ARG => apps::arg_user(current, root_pa(state, current), arg0, arg1),
+        APP_WAIT => match apps::wait_user(current) {
+            apps::WaitResult::Ready(value) => value,
+            apps::WaitResult::Blocked => {
+                state.processes[current].waiting = true;
+                state.processes[current].wait_child = true;
+                unsafe {
+                    (*frame).regs[10] = 0;
+                }
+                copy_frame(core::ptr::addr_of_mut!(state.processes[current].frame), frame);
+                match next_runnable(state, current) {
+                    Some(next) => switch_to(state, frame, next),
+                    None => enter_idle(),
+                }
+                return;
+            }
+        },
         DISPLAY_GET_MODE => settings::get_mode(),
         DISPLAY_SET_MODE => settings::set_mode(arg0),
         DISPLAY_SET_RAMP => settings::set_ramp(root_pa(state, current), arg0),

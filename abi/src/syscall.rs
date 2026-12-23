@@ -115,6 +115,11 @@ pub const CONTROL_GET_CHECKED: u32 = 34;
 /// Set the radio group of radio `a1` in window `a0` to `a2`. Radios in one
 /// window with the same group number form one group. Returns 0 or an error.
 pub const CONTROL_SET_GROUP: u32 = 35;
+/// Wait for a child process started by the caller with `APP_LAUNCH` to exit.
+/// Returns the child exit code, or `ERR_NOT_FOUND` when the caller has no
+/// live child and no child exit to collect. While a child runs, the caller
+/// sleeps and the kernel returns to its idle loop.
+pub const APP_WAIT: u32 = 36;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -496,6 +501,14 @@ pub fn control_get_checked(window: u32, id: u32) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_set_group(window: u32, id: u32, group: u32) -> u32 {
     call(CONTROL_SET_GROUP, window, id, group, 0)
+}
+
+/// Wait for a child process started by the caller to exit. Returns the child
+/// exit code, `ERR_NOT_FOUND` when there is no child to wait for, or another
+/// error.
+#[cfg(target_arch = "riscv32")]
+pub fn app_wait() -> u32 {
+    call(APP_WAIT, 0, 0, 0, 0)
 }
 
 /// Read the screen mode. Returns `DISPLAY_MODE_GRAY`, `DISPLAY_MODE_COLOR` or

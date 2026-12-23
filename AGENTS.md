@@ -70,7 +70,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM, file bridge), `files.rs` (host file backend trait), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs` and `vm/tests/files.rs`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
 | `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs`, host folder backend in `src/folder.rs`, image backend and `sver image` tools in `src/image.rs`, app new/build/install in `src/app.rs`, debug monitor with breakpoints, registers, memory, syscall trace and UI snapshot and actions in `src/debug.rs`, local wall clock helper in `src/clock.rs`, host UI service (windows, task bar, Apps menu, in-window menu bars, controls, dialogs, agent snapshot and actions, input, UI channel) in `src/ui.rs`. |
-| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), boot settings and display syscalls with ramp preview revert (`settings.rs`), app table scan, boot file, manifest/ELF loader and launcher (`apps.rs`), supervisor idle loop (`wfi` stops the VM until the runner has host work), process wait state for `window_wait_event`, window, control, menu bar and dialog request forwarder, app launch event queue and owner table for the host UI service (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
+| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 4 process slots with per-process Sv32 page tables and 128 KiB user areas, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), boot settings and display syscalls with ramp preview revert (`settings.rs`), app table scan, boot file, manifest/ELF loader and launcher (`apps.rs`), supervisor idle loop (`wfi` stops the VM until the runner has host work), process wait state for `window_wait_event` and `app_wait`, parent/child links and child exit codes, window, control, menu bar and dialog request forwarder, app launch event queue and owner table for the host UI service (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
 | `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map constants, host file bridge constants (`file.rs`), app constants (`app.rs`), UI channel and control contract (`ui.rs`), settings file format and palette ramp builder (`settings.rs`), syscall numbers/errors and helpers. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic handling, window/event wrappers, control wrappers, draw list helper (including clip rectangles) and `abi` re-export. `sdk/template/` is the `sver app new` source template. |
 | `apps/` | - | Built-in apps for the kernel. They use `sver-sdk`; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app keeps `manifest` in its source folder. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
@@ -78,6 +78,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 | `apps/files/` | - | File manager app: a list control of folders and files, buttons and keys to open, go up, create and delete files, and start Editor on a file. |
 | `apps/controls/` | - | Controls demo app: system-drawn labels, buttons with a counter, a confirm dialog, a text field, a check box, two radio groups, a list and a clipped scroll area, all with scrollbars and arrow buttons. |
 | `apps/settings/` | - | Settings app: screen mode (Gray/Color radio pair) and palette (two or three color stops), palette strip, fixed RGB color swatches, Preview (kernel reverts after 10 seconds), Apply, Undo, Reset; saves to the volume file `settings`. |
+| `apps/shell/` | - | Shell app: a text area for the last 15 lines of output and a text field for the command line; built-ins `help`, `ls`, `cd`, `cat`, `edit`, `files`, `run`, `rm`, `echo`, `clear`, `exit`; resolves paths against a current folder; `edit`, `files` and `run` wait for the app to exit with `app_wait`. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
 | `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
 | `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
@@ -101,11 +102,13 @@ cd kernel && cargo build --release && cd ..
 ./target/release/sver app build apps/files
 ./target/release/sver app build apps/controls
 ./target/release/sver app build apps/settings
+./target/release/sver app build apps/shell
 mkdir -p /tmp/sver-share
 ./target/release/sver app install --folder /tmp/sver-share apps/editor
 ./target/release/sver app install --folder /tmp/sver-share apps/files
 ./target/release/sver app install --folder /tmp/sver-share apps/controls
 ./target/release/sver app install --folder /tmp/sver-share apps/settings
+./target/release/sver app install --folder /tmp/sver-share apps/shell
 ./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver --folder /tmp/sver-share --run editor kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver app new /tmp/myapp
@@ -133,6 +136,7 @@ Build kernel apps with the app CLI (or from their own folders with cargo):
 ./target/release/sver app build apps/files
 ./target/release/sver app build apps/controls
 ./target/release/sver app build apps/settings
+./target/release/sver app build apps/shell
 ```
 
 The kernel needs a volume with an `apps` folder to show apps in the task bar `Apps` menu. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...` and `entry=...`. Keep apps in top-level `apps/`, not under `programs/`: `programs/.cargo/config.toml` merges its rustflags into child crates and forces a flat binary. Boot starts the apps listed in the volume file `boot` (one app id per line, blank and `#` lines ignored); without that file or `--run` it shows an empty desktop with the task bar. Without a volume, the desktop has no apps. Bad app folders are skipped.
