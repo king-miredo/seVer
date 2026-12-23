@@ -73,6 +73,13 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Boot to the shell when the shell exists: the volume file `boot` lists `shell` like any app; without a `boot` file the desktop stays empty.
 - [x] Shell app (`apps/shell`): output text area and command field; built-ins `help`, `ls [dir]`, `cd [dir]`, `cat <file>`, `edit <file>`, `files`, `run <app> [arg]`, `rm <file>`, `echo <text>`, `clear` and `exit`; paths resolve against a current folder; `edit`, `files` and `run` wait for the app to exit with the `app_wait` syscall (36) and print a nonzero exit code.
 - [x] Task bar with open-window buttons and a local clock; windows stay above it.
+- [ ] Host millisecond clock: a 64-bit monotonic host millisecond tick in the VM, read-only supervisor registers, guest helpers in `sver-abi` and `sver-sdk`. Needed for animation, games, the resource monitor and audio.
+- [ ] Text info API: one query call, name in and text out; `NO INFO` for unknown names; the kernel answers guest data and forwards host data to the runner; existing binary syscalls stay.
+- [ ] Window placement: cascade for internal windows; the runner recreates the host window on a live size or scale change to fix the startup jump and center the window (check on Wayland).
+- [ ] Host fullscreen: F11 toggle and `--fullscreen` runner option; not saved in the `settings` file.
+- [ ] Animation demo: colored balls bouncing, driven by the millisecond clock.
+- [ ] Sample game: Breakout with fill, line and text ops for the score, driven by the millisecond clock; no full-screen bitmap.
+- [ ] Resource monitor app: first user of the text info API and the millisecond clock.
 
 ### 6. Clipboard and host folder - not started
 
@@ -81,8 +88,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 ### 7. Sound - not started
 
-- [ ] 3 square-wave voices plus 1 noise voice, mono. Frequency, volume, duration registers.
-- [ ] Global mixer, volume and mute in settings. WAV output for tests.
+Needs the host millisecond clock first.
+
+- [ ] Sound chip in the VM: 4 voices, 3 pulse and 1 noise, mono, 16-bit signed mix. Pulse duty has 16 steps from 1/32 to 1/2. Noise pitch is repitchable; its duty sets quantization 0 to 7 (1 to 8 bits). VADSR envelope per voice in milliseconds; V scales volume.
+- [ ] Output ownership: the last raised window that plays sound keeps the output; raising a window that does not play sound does not take it away.
+- [ ] Beep API on its own mixer voice; it does not claim the output.
+- [ ] Host mixer through SDL audio, volume and mute in settings. WAV output for tests.
 
 ### 8. Pi Zero - not started
 
@@ -100,11 +111,13 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 
 - [x] Fixed clockspeed mode: run the VM at a set clock rate so guest time and host time stay in step and speed compares across hosts.
 - [ ] Networking through the host: socket API, RSS/Atom feed reader as first app.
-- [ ] PCM/sampler audio.
+- [ ] Graphics editor app.
+- [ ] Tracker app (after sound).
+- [ ] Sampler audio: 4 sample voices on the same mixer.
 - [ ] Drag and drop from the host, "open with seVer".
 - [ ] UDP and HTTP helpers.
 - [ ] Bare metal.
 
 ## Next step
 
-Next: the Tab focus order policy and the Pi Zero performance measurement tooling.
+Next: the host millisecond clock, then the text info API, window placement and host fullscreen, then the animation demo, the Breakout sample and the resource monitor. After that: the Tab focus order policy and the Pi Zero performance measurement tooling.

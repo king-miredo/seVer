@@ -39,6 +39,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ### Display
 
 - **Arbitrary resolution, no UI scale inside seVer.** The framebuffer is the actual canvas in framebuffer pixels. One framebuffer pixel is one seVer pixel: there is no UI scale inside the OS. 640x360 is the minimum target, not a fixed canvas. A larger framebuffer gives more room; it does not make the UI bigger. The runner may show each framebuffer pixel as an N×N block of host physical pixels (pixel scale 1 to 8), so the window is readable on a HiDPI screen. The width, height and scale are saved in the volume `settings` file (default 640x360 at scale 1); `--size` and `--scale` on the command line override the file for one run. The runner fits the result to the host screen: if width × scale or height × scale is larger than the usable host screen area in host physical pixels, the scale falls to the largest integer that fits (at least 1). If the size does not fit at scale 1 at boot, the run falls back to 640x360 at scale 1 and leaves the file unchanged. The size and scale can also change at once while running (see `display_set_geometry`); a live request that does not fit at scale 1 changes nothing. Guest coordinates, input and the draw engine stay in framebuffer pixels. A draw list can still scale text and images by an integer factor.
+- **Host fullscreen (decided, not built yet):** fullscreen is a host window state, not a guest state. The runner toggles it with F11 and can start in it with the runner option `--fullscreen`. It is not saved in the `settings` file for now. In fullscreen the window uses the whole host display.
 - **Safe zone: 632x320 (79x20 Unifont cells).** The desktop and its chrome fit inside it.
 - **Chrome layout (current):** treat the whole display area as the safe zone. The task bar spans the bottom edge and windows stay above it.
 - **Chrome: 16px title row plus 16px task bar, always visible.** The smallest guaranteed app content is 632x288 (79x18 cells). That size works.
@@ -108,6 +109,8 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 ### Windows and multitasking
 
 - **Windows are floating.** Drag by title bar, resize, close, click to focus. No tiling.
+- **New window placement:** the host UI service places a new window in a cascade: 190 pixels right and 64 pixels down from 40,40 for each open window, clamped to stay above the task bar. A closed window leaves its gap. The guest does not choose the position.
+- **Host window position:** the runner cannot choose the position of its host window on Wayland; the host does. Proposed: the runner recreates the host window on a live size or scale change so the host can place it again and it centers. Centering is not guaranteed on every host.
 - **Multitasking: several apps visible at once.** Preemptive round-robin. Each process has its own address space.
 
 ### Files
@@ -134,9 +137,22 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 ### Sound
 
-- **First version: 3 square-wave voices plus 1 noise voice, mono.** Registers for frequency, volume and duration. Not a copy of a real chip.
-- The Master System chip was a reference and was rejected as a literal target: it has no good low bass tone without periodic-noise tricks.
-- **No PCM stream in the first version.** A sampler comes later.
+- **Four voices, mono: 3 pulse voices and 1 noise voice.** A 16-bit signed mono mix goes to the host audio device through SDL audio. Registers for frequency, volume and envelope. Not a copy of a real chip.
+- **Pulse duty:** each pulse voice has 16 duty steps, from 1/32 to 1/2.
+- **Noise:** the noise voice is repitchable. Its `duty` setting is the quantization level: 0 to 7 gives 1 to 8 bits. Level 0 is 1-bit noise; level 7 is near full quality.
+- **VADSR envelope:** attack is the time from 0 to V, decay the time from V to S, release the time from S to 0. Times are in milliseconds. V scales the volume, so a change to V on a playing note changes its level at once. The host mixer turns the envelope times into samples.
+- **Timing:** audio uses the millisecond clock, not `mtime`. The host mixer runs between VM chunks.
+- **Output ownership:** the last raised window that plays sound keeps the output. Raising a window that does not play sound does not take it away. When another window that plays sound is raised, it takes the output and the old owner's voices stop.
+- **Beep API:** a short tone for notifications. A beep does not claim the output and does not change who owns it. Beeps use their own voice in the mixer.
+- **The Master System chip was a reference** and was rejected as a literal target: it has no good low bass tone without periodic-noise tricks.
+- **No PCM stream in the first version.** A sampler with 4 sample voices on the same mixer comes later.
+
+### Text info API
+
+- **One text query call for host and guest facts.** Apps that need a fact now and then (host screen size, display geometry, clock, RAM use, process count) ask for it by name and get text back. This replaces new binary syscalls for such facts.
+- **No new syscall per fact.** A name goes in and text comes out. The kernel answers guest data and forwards host data to the runner. An unknown name gives the text `NO INFO`.
+- **Existing syscalls stay.** `display_get_size` (37), `display_get_scale` (38) and the other binary calls remain.
+- **Syscall number and name list:** set in `sver-abi` with the first user (the resource monitor). Not all names exist at first.
 
 ### Clipboard and data in and out
 
@@ -171,6 +187,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **SDK:** `sdk/` is the `sver-sdk` crate for `no_std` RV32 apps. It provides startup and panic handling, window and event wrappers, draw list helpers and raw `sver-abi` access. It is the home for system control wrappers later. Apps do not copy `apps/ui.rs`.
 - **App project:** a source folder has `manifest`, `Cargo.toml`, `.cargo/config.toml`, `app.ld` and `src/main.rs`. The manifest lives in the source root. The folder name is the app id. A template app depends on `sver-sdk` by local path. `sver app new` uses the SDK path compiled into `sver`, with `--sdk <path>` as an override. A published SDK crate can come later.
 - **CLI:** `sver app new <dir>` writes the template. `sver app build [dir]` builds the ELF and writes `dist/apps/<id>/manifest` plus the entry ELF named by the manifest. `sver app install --folder <dir> [app-dir]` and `sver app install --image <file> [app-dir]` copy a built app into a volume `apps/<id>/` folder. Build output `dist/` is itself a valid folder volume.
+- **Sample apps (planned):** an animation demo with colored balls bouncing, a Breakout game with rectangles and text for the score (no full-screen bitmap, so the 128 KiB user area is enough), and a resource monitor as the first user of the text info API. All three use the millisecond clock.
 - **Built-in apps (current):** `apps/editor`, `apps/files`, `apps/controls`, `apps/settings` and `apps/shell` are `no_std` Rust binaries built with `sver-sdk`. They link with `apps/app.ld` as ELF32 at `0x4000_0000`. Build each from its own folder with cargo. They stay at top level in `apps/`, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates.
 - **Debugger:** `sver debug [run options] <program>` starts paused and accepts text commands: breakpoints, continue, step, registers, memory, syscall trace and agent control commands. Breakpoints use virtual instruction addresses. Memory view reads physical RAM. The monitor core is separate from the terminal front end, so a local socket and GDB can use it later.
 - **SeVer debug commands (current plan):** `b <addr>`, `b` (list), `bd <addr>`, `c`, `s`, `r`, `x <addr> [words]`, `trace syscalls on|off`, `ui`, `ui focus <handle> <id>`, `ui press <handle> <id>`, `ui set <handle> <id> <text>` (quoted text accepts the snapshot escapes), `ui key <handle> <key>`, `ui select <handle> <id> <index>`, `ui answer <handle> <button>`, `help` and `q`.
@@ -192,7 +209,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Staged move (decided).** Stage 1: the host owns windows, chrome, task bar, compositing and input; the kernel becomes a forwarder; Editor and Files keep drawing their content as before. Stage 2: control syscalls and the host control tree for label, button, check box, radio button, text field, text area, list and scroll area. Stage 3: dialogs. Stage 4: agent snapshot and action commands in the debug monitor. Stage 5: Editor and Files move to controls. Status is in `ROADMAP.md`.
 - **Accessibility and agent access (decided).** The system control tree is the single source for agents and assistive use. A text control channel in the runner has a terminal monitor (`sver debug`) and, later, a local socket with one client. It shares the debugger core. The monitor `ui` command prints a snapshot: one line per window with handle, title, screen rectangle and focus; one line per open dialog with title, message, screen rectangle, focused button and button names; one line per control with id, role (`label`, `button`, `checkbox`, `radio`, `text_field`, `text_area`, `list` or `scroll_area`), name (label or placeholder), value (text field or text area text, selected list item, or `1`/`0` for a check box or radio), screen rectangle, focus and enabled state, plus the selected index and items for a list, the content height and scroll position for a scroll area, and the total line count and first visible line for a text area (`lines=N top=N`). `enabled` is always `yes` until controls have a disabled state. The `ui focus`, `ui press`, `ui set`, `ui key`, `ui select` and `ui answer` commands focus a control, press a button (Enter on a text field or list), toggle a check box or select a radio button, replace a text field or text area value, send a key to the window's focused control, select a list item, or answer an open dialog with ok, yes, no or cancel. Quoted `ui set` text uses the snapshot escapes (`\\`, `\"`, `\n`, `\r`, `\t`, `\xNN`) so snapshot output can be set back. `ui key` takes one character or a key name (`enter`, `tab`, `up`, `pageup` and so on), with `shift+`, `ctrl+` and `alt+` prefixes, and sends one press event through the normal input path. Actions use the same state changes and app events as real input (`WINDOW_EVENT_PRESS`, `CHANGE`, `SELECT`, `DIALOG` or `KEY`) and also focus the window and control they act on. A select of the current item sends no event, like real input. Events wait in the guest event ring until the guest runs. Draw lists are not the accessibility path. Screenshots can follow for vision agents.
 - **Guest text console.** Guest console output exists now. A host-to-guest input side is a separate later ABI change; the shell is an app window and does not need it.
-- **Order.** Item 1: SDK core, app CLI and debugger core. Then the host UI service stages in the "Staged move" rule, boot apps from the volume `boot` file, and the shell app. Later: the Tab focus order policy, Pi Zero performance measurement tooling, fixed clockspeed mode, layout containers, socket front end, guest console input, screenshots and possibly GDB. Status is in `ROADMAP.md`.
+- **Order.** Item 1: SDK core, app CLI and debugger core. Then the host UI service stages in the "Staged move" rule, boot apps from the volume `boot` file, and the shell app. Next: the host millisecond clock, the text info API, cascade window placement and host fullscreen (F11 and `--fullscreen`). Then: the animation demo, the Breakout sample and the resource monitor. Later: the Tab focus order policy, Pi Zero performance measurement tooling, fixed clockspeed mode, layout containers, socket front end, guest console input, screenshots and possibly GDB. Status is in `ROADMAP.md`.
 
 ### Memory protection and multitasking
 
@@ -302,6 +319,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
   | `+0x0C` | `MOUSE_BUTTONS` | read-only | Bit 0 left, bit 1 right, bit 2 middle. |
 
   A keyboard event word has: bits 0–15 = Unicode code point (0 for special keys); bits 16–23 = special key code (1 up, 2 down, 3 left, 4 right, 5 escape, 6 enter, 7 backspace, 8 tab, 9 delete, 10 home, 11 end, 12 page up, 13 page down, 14 insert, 15–26 F1–F12); bits 24–31 = flags (bit 0 released, bit 1 shift, bit 2 ctrl, bit 3 alt). Event word 0 means no event. The queue holds 256 events; new events are dropped when it is full. The runner maps keys with a US layout and clamps the mouse position to the display.
+- **Millisecond clock (decided, not built; address set in `sver-abi` when built)**: a 64-bit monotonic millisecond count from the host clock, read-only and supervisor-only. The runner sets it before each run chunk. Apps use it for animation, games, the resource monitor and audio timing. `mtime` stays an instruction count.
 - **Wall clock**: read-only 32-bit registers at `0x1000_0600`: seconds since 1970 low (`+0x00`) and high (`+0x04`), and signed local UTC offset in minutes (`+0x08`). Supervisor-only. The runner sets them from the host clock before each run chunk. Values start at 0. Other widths and writes fault.
 - **Host display registers**: `0x1000_0800` usable host screen width and `+0x04` usable host screen height in host physical pixels (0 = unknown), `+0x08` boot width, `+0x0C` boot height and `+0x10` boot pixel scale overrides from the command line (0 = not given). Read-only, supervisor only, 32-bit access only. The runner sets them before the first instruction: the boot overrides from `--size` and `--scale`, and the usable area from SDL. On a scaled desktop the runner converts the usable bounds to host physical pixels with the window display scale (on Wayland, SDL reports the display content scale as 1.0). The kernel uses them for the fit rule.
 - **UI channel registers**: 32-bit access only, at `0x1000_0700`: `+0x00` request ring physical address (read/write, supervisor only), `+0x04` event ring physical address (read/write, supervisor only), `+0x08` doorbell (write-only: write 1 wakes the host UI service and returns the VM as a UI wake event, not a frame; a read returns 0), `+0x0C` app table physical address (read/write, supervisor only). Other values or writes at the wrong width fault. Ring and app table layout are in `sver-abi::ui`.
@@ -348,7 +366,10 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 
 - One global mixer in the system. Volume and mute in settings.
 - The runner can write output to a WAV file for tests instead of a device.
-- **Later: a sampler.** An app loads PCM samples into its own audio memory area, and seVer resamples them on playback, like classic sampler chips.
+- **Chip registers** live in MMIO in the device window. The exact addresses are set in `sver-abi` when the chip is built.
+- **Envelope:** A, D and R times are in milliseconds. V scales the volume. The mixer applies the envelope per output sample.
+- **Beep:** a separate voice in the mixer, above the four normal voices. Any app can call it. It does not claim the output.
+- **Later: a sampler with 4 sample voices.** Chips share the same mixer. An app loads PCM samples into its own audio memory area, and seVer resamples them on playback, like classic sampler chips.
   - Each app has its own audio memory area. Process isolation keeps one app out of another app's samples.
   - A sample has a rate, a base pitch and a loop flag. Voices play samples at a chosen note, with volume and optional looping.
   - Resampling is done by the system mixer, so the app's sample rate does not need to match the output rate.
