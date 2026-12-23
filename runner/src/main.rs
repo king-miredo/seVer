@@ -473,7 +473,7 @@ fn run(config: Config) -> Result<u8, String> {
                 }
                 win.feed(&mut machine);
             }
-            RunResult::StepLimit { steps } => {
+            RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 total_steps += steps;
                 let changed = ui.service(&mut machine.bus, minute);
                 if changed {

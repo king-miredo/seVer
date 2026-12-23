@@ -235,6 +235,8 @@ pub struct UiService {
     prev_buttons: u32,
     mouse_capture: u32,
     dirty: bool,
+    /// The host UI asked for a frame to be shown after the next service pass.
+    present_requested: bool,
     clock_minute: u32,
     created: u32,
     screen_width: i32,
@@ -451,7 +453,7 @@ impl UiService {
             Ok(addr) if addr != 0 => addr,
             _ => return Err("UI channel is not ready".to_string()),
         };
-        match action {
+        let result = match action {
             UiAction::Focus { window, control } => {
                 let (index, slot) = self.find_action_control(window, control)?;
                 self.focus_control_slot(index, slot);
@@ -602,7 +604,11 @@ impl UiService {
                 self.answer_dialog(bus, event_addr, dialog_index, button);
                 Ok(())
             }
+        };
+        if result.is_ok() {
+            self.present_requested = true;
         }
+        result
     }
 
     /// Find the open window `handle` and its control slot for `control`.
@@ -661,6 +667,7 @@ impl UiService {
             prev_buttons: 0,
             mouse_capture: 0,
             dirty: false,
+            present_requested: false,
             clock_minute: u32::MAX,
             created: 0,
             screen_width: 0,
@@ -680,8 +687,9 @@ impl UiService {
     }
 
     /// Handle guest requests, poll input when active, and redraw the screen if
-    /// it changed. Returns true when the screen was redrawn and the runner
-    /// should show the frame.
+    /// it changed. Returns true when the host should show the new frame. Guest
+    /// window and control changes are drawn but stay hidden until a present
+    /// request or a host change.
     pub fn service(&mut self, bus: &mut Bus, clock_minute: u32) -> bool {
         self.screen_width = bus.display().width() as i32;
         self.screen_height = bus.display().height() as i32;
@@ -693,29 +701,39 @@ impl UiService {
             Ok(addr) if addr != 0 => addr,
             _ => return false,
         };
-        if !self.active {
-            self.active = true;
-            self.dirty = true;
-        }
-        self.drain_requests(bus, request_addr, event_addr);
-        self.refresh_app_table(bus);
-        self.launch_pending_runs(bus, event_addr);
-        if self.active {
-            self.poll_input(bus, event_addr);
-        }
+        let mut show = false;
         if self.clock_minute != clock_minute {
             self.clock_minute = clock_minute;
             if self.active {
                 self.dirty = true;
+                show = true;
             }
         }
+        if !self.active {
+            self.active = true;
+            self.dirty = true;
+            show = true;
+        }
+        self.drain_requests(bus, request_addr, event_addr);
+        self.refresh_app_table(bus);
+        self.launch_pending_runs(bus, event_addr);
         if self.dirty {
             self.composite(bus, clock_minute);
             self.dirty = false;
-            true
-        } else {
-            false
         }
+        if self.present_requested {
+            self.present_requested = false;
+            show = true;
+        }
+        if self.active {
+            self.poll_input(bus, event_addr);
+            if self.dirty {
+                self.composite(bus, clock_minute);
+                self.dirty = false;
+                show = true;
+            }
+        }
+        show
     }
 
     /// Read the kernel app table when its address first appears or changes.
@@ -742,6 +760,7 @@ impl UiService {
             self.apps.push(AppEntry { id, name });
         }
         self.dirty = true;
+        self.present_requested = true;
     }
 
     /// Find an app by exact id, then by id or display name without case.
@@ -841,6 +860,7 @@ impl UiService {
             request::WINDOW_CLOSE => {
                 if let Some(index) = self.find_window(handle) {
                     self.close_window(bus, index);
+                    self.present_requested = true;
                 }
                 let _ = event_addr;
                 Reply::none()
@@ -848,6 +868,7 @@ impl UiService {
             request::WINDOW_PRESENT => {
                 if self.find_window(handle).is_some() {
                     self.dirty = true;
+                    self.present_requested = true;
                 }
                 Reply::none()
             }
@@ -1284,6 +1305,7 @@ impl UiService {
                             focus: 0,
                         });
                         self.focus_window(index);
+                        self.present_requested = true;
                         value = 1;
                     }
                 }
@@ -5115,7 +5137,7 @@ mod tests {
         set_label[6] = (16 << 16) | 80;
         set_label[REQUEST_HEADER_WORDS] = stage_addr;
         write_request(&mut machine, request_addr, 1, &set_label);
-        assert!(ui.service(&mut machine.bus, 0));
+        assert!(!ui.service(&mut machine.bus, 0));
         assert_eq!(
             machine
                 .bus
@@ -5135,7 +5157,7 @@ mod tests {
         set_button[6] = (20 << 16) | 80;
         set_button[REQUEST_HEADER_WORDS] = stage_addr;
         write_request(&mut machine, request_addr, 2, &set_button);
-        assert!(ui.service(&mut machine.bus, 0));
+        assert!(!ui.service(&mut machine.bus, 0));
         // Window is at (40, 40); the button starts at client (8, 32).
         assert_eq!(machine.bus.display().gray_pixel(49, 88), Some(8));
         assert_eq!(machine.bus.display().gray_pixel(50, 89), Some(12));
@@ -5224,6 +5246,14 @@ mod tests {
                 .unwrap(),
             ERR_BAD_COMMAND
         );
+
+        // A present request shows the current screen at once.
+        let mut present = [0u32; REQUEST_WORDS];
+        present[0] = request::WINDOW_PRESENT;
+        present[1] = 1;
+        present[2] = handle;
+        write_request(&mut machine, request_addr, 8, &present);
+        assert!(ui.service(&mut machine.bus, 0));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub enum RunResult {
     Halted { code: u8, steps: u64 },
     /// A store to the present register made a new frame ready.
     Presented { steps: u64 },
+    /// A store to the UI doorbell asked the host to service the UI channel.
+    UiWake { steps: u64 },
     /// The step budget for this call ran out.
     StepLimit { steps: u64 },
     /// A debug breakpoint matched the virtual PC before this instruction.
@@ -155,6 +157,9 @@ impl Machine {
                     if self.bus.take_frame() {
                         return Ok(RunResult::Presented { steps });
                     }
+                    if self.bus.take_ui_wake() {
+                        return Ok(RunResult::UiWake { steps });
+                    }
                 }
                 Err(exception) => {
                     steps += 1;
@@ -216,6 +221,9 @@ impl Machine {
                     self.bus.tick();
                     if self.bus.take_frame() {
                         return Ok(RunResult::Presented { steps });
+                    }
+                    if self.bus.take_ui_wake() {
+                        return Ok(RunResult::UiWake { steps });
                     }
                 }
                 Err(exception) => {

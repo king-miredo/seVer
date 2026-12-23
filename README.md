@@ -86,9 +86,11 @@ chunk. Values start at 0. Other widths and writes fault.
 The UI channel at `0x1000_0700` links the kernel and the host UI service.
 `+0x00` holds the physical address of the request ring, `+0x04` the address
 of the event ring (both read/write, supervisor-only), and `+0x08` is a
-doorbell: a 32-bit store of 1 wakes the host UI service. Both rings are
-fixed-size arrays in kernel RAM with a 4-word header and fixed slots; the
-layout is in `sver-abi::ui`.
+doorbell: a 32-bit store of 1 wakes the host UI service. The doorbell does
+not show a frame. The host shows a frame on `window_present` or on a host
+change (input, menu, dialog, clock or window close). Guest window and control
+changes wait for the next present. Both rings are fixed-size arrays in kernel
+RAM with a 4-word header and fixed slots; the layout is in `sver-abi::ui`.
 
 Device rules:
 

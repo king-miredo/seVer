@@ -361,6 +361,7 @@ pub struct Bus {
     halted: Option<u8>,
     display: Display,
     frame_pending: bool,
+    ui_wake_pending: bool,
     timer: Timer,
     wall_clock: u64,
     utc_offset_minutes: i32,
@@ -411,6 +412,7 @@ impl Bus {
             halted: None,
             display: Display::new(width, height),
             frame_pending: false,
+            ui_wake_pending: false,
             timer: Timer::new(),
             wall_clock: 0,
             utc_offset_minutes: 0,
@@ -513,6 +515,12 @@ impl Bus {
     /// True once after a store to `DISPLAY_PRESENT`.
     pub fn take_frame(&mut self) -> bool {
         std::mem::take(&mut self.frame_pending)
+    }
+
+    /// True once after a store to `UI_DOORBELL`. The host must service the UI
+    /// channel, but no frame is shown unless the UI service asks for one.
+    pub fn take_ui_wake(&mut self) -> bool {
+        std::mem::take(&mut self.ui_wake_pending)
     }
 
     /// Advance the timer by one tick. The VM calls this after each instruction.
@@ -900,7 +908,7 @@ impl Bus {
                 if value != 1 {
                     return Err(BusError::BadAccess { addr });
                 }
-                self.frame_pending = true;
+                self.ui_wake_pending = true;
                 Ok(())
             }
             _ if Self::in_ui_regs(addr) => Err(BusError::BadAccess { addr }),

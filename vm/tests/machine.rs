@@ -8,6 +8,7 @@ use sver_vm::{
     TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
     WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
 };
+use sver_vm::ui::UI_DOORBELL;
 
 struct SharedConsole(Rc<RefCell<Vec<u8>>>);
 
@@ -479,6 +480,40 @@ fn present_needs_a_word_store() {
         })
     );
     assert_eq!(machine.bus.display().presents(), 1);
+}
+
+#[test]
+fn ui_doorbell_wakes_without_a_frame() {
+    let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 16, 4);
+    machine.bus.write32(UI_DOORBELL, 1).unwrap();
+    assert!(!machine.bus.take_frame());
+    assert!(machine.bus.take_ui_wake());
+    assert!(!machine.bus.take_ui_wake());
+    assert_eq!(machine.bus.read32(UI_DOORBELL).unwrap(), 0);
+    assert_eq!(
+        machine.bus.write32(UI_DOORBELL, 2),
+        Err(BusError::BadAccess { addr: UI_DOORBELL })
+    );
+}
+
+#[test]
+fn ui_doorbell_stops_run_without_a_frame() {
+    let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 16, 4);
+    let program = [
+        u_type(0x1000_0000, 6, LUI),       // x6 = 0x1000_0000
+        i_type(0x708, 6, 0, 6, ADDI),      // x6 = UI_DOORBELL
+        i_type(1, 0, 0, 3, ADDI),          // x3 = 1
+        s_type(0, 3, 6, 2, STORE),         // sw x3, 0(x6): ring doorbell
+        i_type(7, 0, 0, 4, ADDI),          // x4 = 7
+        j_type(0, 0, JAL),                 // spin until the step limit
+    ];
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(100).unwrap();
+    assert_eq!(result, RunResult::UiWake { steps: 4 });
+    assert!(!machine.bus.take_frame());
+    let result = machine.run(100).unwrap();
+    assert_eq!(result, RunResult::StepLimit { steps: 100 });
+    assert_eq!(machine.cpu.reg(4), 7);
 }
 
 #[test]

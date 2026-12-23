@@ -405,11 +405,22 @@ impl Monitor {
             self.pixel_scale,
         )?;
         let win = self.window.as_mut().expect("show_frame opens the window");
-        win.poll();
+        let redraw = win.poll();
         if !win.is_open() {
             return Ok(false);
         }
-        win.feed(&mut self.machine);
+        if redraw {
+            crate::show_frame(
+                &mut self.window,
+                &mut self.pixels,
+                self.machine.bus.display(),
+                self.pixel_scale,
+            )?;
+        }
+        self.window
+            .as_mut()
+            .expect("show_frame keeps the window open")
+            .feed(&mut self.machine);
         Ok(true)
     }
 
@@ -464,7 +475,7 @@ impl Monitor {
                         return Ok(Stop::WindowClosed);
                     }
                 }
-                RunResult::StepLimit { steps } => {
+                RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                     self.total_steps += steps;
                     if self.service_ui() && !self.show_frame()? {
                         return Ok(Stop::WindowClosed);
@@ -509,7 +520,7 @@ impl Monitor {
                     Ok(StepOutcome::Paused)
                 }
             }
-            RunResult::StepLimit { steps } => {
+            RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 self.total_steps += steps;
                 if self.service_ui() && !self.show_frame()? {
                     Ok(StepOutcome::WindowClosed)
