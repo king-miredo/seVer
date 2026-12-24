@@ -1,9 +1,10 @@
 //! Bouncing balls demo app.
 //!
 //! Draws colored balls that bounce off the window edges. The millisecond clock
-//! drives the motion, and each frame waits for an event or the next 16 ms
-//! frame with the `window_wait_event` timeout. Physics uses the real elapsed
-//! time, so the balls move at the same speed on a fast or slow host.
+//! drives the motion. Each frame waits on the host frame clock (`frame_ms`) for
+//! the next draw window or an earlier event, then draws and presents. Physics
+//! uses the real elapsed time, so the balls move at the same speed on a fast or
+//! slow host.
 
 #![no_std]
 #![no_main]
@@ -16,7 +17,6 @@ entry!();
 
 const WIN_W: i32 = 400;
 const WIN_H: i32 = 240;
-const FRAME_MS: u64 = 16;
 const MAX_DT_MS: u64 = 100;
 const BALLS: usize = 8;
 /// Fractional bits for ball positions and speeds. One pixel is `1 << 16`, and
@@ -151,9 +151,16 @@ pub extern "C" fn sver_main() -> ! {
         Ok(now) => now,
         Err(_) => syscall::exit(1),
     };
-    let mut next_frame = last + FRAME_MS;
 
     loop {
+        let wait = match syscall::frame_ms() {
+            Ok(wait) => wait,
+            Err(_) => syscall::exit(1),
+        };
+        if wait > 0 && window.wait_event_timeout(wait).is_err() {
+            syscall::exit(1);
+        }
+
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
@@ -180,23 +187,6 @@ pub extern "C" fn sver_main() -> ! {
         }
         if list.submit().is_err() || window.present().is_err() {
             syscall::exit(1);
-        }
-
-        let now = match syscall::clock_millis() {
-            Ok(now) => now,
-            Err(_) => syscall::exit(1),
-        };
-        let wait = next_frame.saturating_sub(now);
-        if wait > 0 && window.wait_event_timeout(wait as u32).is_err() {
-            syscall::exit(1);
-        }
-
-        let now = match syscall::clock_millis() {
-            Ok(now) => now,
-            Err(_) => syscall::exit(1),
-        };
-        while next_frame <= now {
-            next_frame += FRAME_MS;
         }
     }
 }

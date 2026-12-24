@@ -2,7 +2,9 @@
 //!
 //! Bricks, the paddle, the ball and the score use fill, line and text draw
 //! ops, with no full-screen bitmap. The millisecond clock drives motion in
-//! fixed-point steps. The game opens on the game over screen with all bricks
+//! fixed-point steps, and each frame waits on the host frame clock (`frame_ms`)
+//! for the next draw window or an earlier event. The game opens on the game
+//! over screen with all bricks
 //! in place. Move the paddle with Left/Right, A/D or the mouse. Space or Enter
 //! starts a new game from the start screen or after a win or a loss.
 
@@ -21,7 +23,6 @@ entry!();
 const WIN_W: i32 = 400;
 const WIN_H: i32 = 280;
 const HUD_H: i32 = 24;
-const FRAME_MS: u64 = 16;
 const MAX_DT_MS: u64 = 32;
 /// Fractional bits for positions and speeds. One pixel is `1 << Q`, and a
 /// speed is in pixels per millisecond scaled by the same factor.
@@ -404,9 +405,16 @@ pub extern "C" fn sver_main() -> ! {
         Ok(now) => now,
         Err(_) => syscall::exit(1),
     };
-    let mut next_frame = last + FRAME_MS;
 
     loop {
+        let wait = match syscall::frame_ms() {
+            Ok(wait) => wait,
+            Err(_) => syscall::exit(1),
+        };
+        if wait > 0 && window.wait_event_timeout(wait).is_err() {
+            syscall::exit(1);
+        }
+
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
@@ -431,23 +439,6 @@ pub extern "C" fn sver_main() -> ! {
         draw(&mut list, handle, &game);
         if list.submit().is_err() || window.present().is_err() {
             syscall::exit(1);
-        }
-
-        let now = match syscall::clock_millis() {
-            Ok(now) => now,
-            Err(_) => syscall::exit(1),
-        };
-        let wait = next_frame.saturating_sub(now);
-        if wait > 0 && window.wait_event_timeout(wait as u32).is_err() {
-            syscall::exit(1);
-        }
-
-        let now = match syscall::clock_millis() {
-            Ok(now) => now,
-            Err(_) => syscall::exit(1),
-        };
-        while next_frame <= now {
-            next_frame += FRAME_MS;
         }
     }
 }

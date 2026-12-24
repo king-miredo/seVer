@@ -46,7 +46,9 @@ that makes a note stale.
   1024x768 screen, or start a second server such as `:102` with `xfwm4` for
   window-manager tests.
 - `wayland` can get in the way: run with `env -u WAYLAND_DISPLAY DISPLAY=:99`.
-- Close a test window with `xdotool windowquit`, not `windowclose`.
+- Close a test window with `xdotool windowquit`, not `windowclose`. It needs a
+  window manager (start `xfwm4` on the Xvfb display); on a bare Xvfb display
+  `windowquit` did not close the window.
 - Screenshots and logs from earlier checks are in `tmp/`.
 
 ## Numbers and measurement
@@ -67,10 +69,16 @@ that makes a note stale.
 - The UI request header is `[opcode, owner, handle, arg0, arg1, arg2, arg3, 0]`.
   `owner` is the kernel process slot index, not the app id. Header word 7 is
   spare now and is planned for the app table index.
-- UI request opcodes go through `CLIP_GET` (20) at `1f21621`. New planned opcodes
-  start at 21. Syscall numbers go through `clip_get` (43); planned calls start
-  at 44. Errors are down to `ERR_NO_FIT` (`0xFFFF_FFF5`); `ERR_DENIED`
-  (`0xFFFF_FFF4`) is planned.
+- UI request opcodes go through `FRAME_MS` (22). Planned opcodes start at 23.
+  Syscall numbers go through `frame_ms` (44); planned calls start at 45. Errors
+  are down to `ERR_NO_FIT` (`0xFFFF_FFF5`); `ERR_DENIED` (`0xFFFF_FFF4`) is
+  planned.
+- The display clock lives in `UiService` (`runner/src/ui.rs`, `FramePace`).
+  Show deadlines sit on a fixed grid from when it starts. `frame_ms` returns
+  the whole milliseconds to the next draw window (deadline minus
+  `FRAME_MARGIN_MS` = 2 ms) and skips a window that is open now. This rule was
+  chosen with the user on 2026-12-23; do not switch to a machine-wide present
+  flag. `--clockspeed` chunk size is one frame of the same clock.
 - The host file bridge is MMIO at `0x1000_0500` and has no process or app
   identity today. The planned `FILE_APP` register goes at `0x1000_0520`.
 - `MANIFEST_MAX` is 512 bytes and the manifest only has `name` and `entry` at

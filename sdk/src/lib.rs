@@ -212,6 +212,12 @@ mod imp {
         syscall::clock_millis()
     }
 
+    /// Read the whole milliseconds until the next frame draw window opens,
+    /// or 0 when it opens within the next millisecond.
+    pub fn frame_ms() -> Result<u32, u32> {
+        syscall::frame_ms()
+    }
+
     /// A window event decoded from the kernel record.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Event {

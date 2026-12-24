@@ -100,7 +100,14 @@ the runner starts, does not follow the wall clock, and keeps counting while the
 guest waits in `wfi`. Apps read it with the `clock_millis` syscall (40): `a0`
 points to an 8-byte user buffer; the kernel writes the count as little-endian
 `u64` there and returns 0 or `ERR_BAD_BUFFER`. `sver-sdk` has a `clock_millis()`
-wrapper that returns `Result<u64, u32>`.
+wrapper that returns `Result<u64, u32>`. Apps that draw frames call the
+`frame_ms` syscall (44) to get the whole milliseconds until the next host
+frame draw window opens, or 0 when it opens within the next millisecond. A
+window is the 2 ms before a frame deadline; an open window is skipped, so the
+call returns the time to the next deadline's window. The app waits with
+`window_wait_event` timeout set to that value, handles events, draws and
+presents. `sver-sdk` has a `frame_ms()` wrapper that returns
+`Result<u32, u32>`.
 
 The UI channel at `0x1000_0700` links the kernel and the host UI service.
 `+0x00` holds the physical address of the request ring, `+0x04` the address
@@ -533,8 +540,9 @@ mkdir -p /tmp/sver-balls
 
 The balls bounce inside a 400x240 window. Colors show in color mode; in gray
 mode the balls use gray levels. Click the `x` close box to exit. Each frame
-waits with `window_wait_event` timeout for the next 16 ms frame or an earlier
-event, so the balls keep the same speed on any host. Repeat `--run balls` or
+asks `frame_ms` (44) for the time to the next host frame draw window and waits
+with `window_wait_event` timeout for that window or an earlier event, so the
+balls keep the same speed on any host. Repeat `--run balls` or
 pick the app again in the `Apps` menu to run several copies; their frames
 share the same screen update slots.
 

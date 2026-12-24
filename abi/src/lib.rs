@@ -430,6 +430,7 @@ mod tests {
         assert_eq!(DISPLAY_SET_GEOMETRY, 39);
         assert_eq!(CLOCK_MILLIS, 40);
         assert_eq!(INFO_TEXT, 41);
+        assert_eq!(FRAME_MS, 44);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);

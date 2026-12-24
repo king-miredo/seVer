@@ -716,6 +716,13 @@ pub fn clip_set(root_pa: u32, ptr: u32, len: u32) -> u32 {
     }
 }
 
+/// Ask the host for the time to the next frame draw window. Returns the
+/// whole milliseconds until it opens, or an error.
+pub fn frame_ms() -> u32 {
+    let words = request_header(request::FRAME_MS, 0, 0, 0, 0, 0, 0);
+    post_and_wait(&words)
+}
+
 /// Read text from the host clipboard into the user buffer at `ptr`, length
 /// `len`. Returns the byte count or an error.
 pub fn clip_get(root_pa: u32, ptr: u32, len: u32) -> u32 {

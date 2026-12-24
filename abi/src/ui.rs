@@ -279,7 +279,18 @@ pub mod request {
     /// writes the text there and replies with its byte count, `ERR_TOO_SMALL`
     /// when the text does not fit, or `ERR_IO` on failure.
     pub const CLIP_GET: u32 = 20;
+    /// Ask the host for the time to the next frame draw window. A window is
+    /// the `FRAME_MARGIN_MS` milliseconds before a frame deadline. The host
+    /// replies with the whole milliseconds until the next window that has not
+    /// opened yet, or 0 when it opens within the next millisecond. If the
+    /// current window is open, the host skips it and replies for the next
+    /// one. No arguments.
+    pub const FRAME_MS: u32 = 22;
 }
+
+/// Time before a frame deadline at which the draw window opens, in
+/// milliseconds.
+pub const FRAME_MARGIN_MS: u32 = 2;
 
 /// Byte offset of the slots after the ring header.
 pub const RING_SLOTS_OFFSET: u32 = (RING_HEADER_WORDS * 4) as u32;
@@ -314,6 +325,8 @@ mod tests {
         assert_eq!(request::INFO_TEXT, 18);
         assert_eq!(request::CLIP_SET, 19);
         assert_eq!(request::CLIP_GET, 20);
+        assert_eq!(request::FRAME_MS, 22);
+        assert_eq!(FRAME_MARGIN_MS, 2);
     }
 
     #[test]

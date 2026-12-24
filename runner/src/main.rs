@@ -71,65 +71,11 @@ fn host_frame_interval(max_fps: Option<u32>) -> Duration {
     frame_interval(max_fps, refresh_rate)
 }
 
-/// Screen update pacing. The runner shows at most one frame per interval and
-/// combines all pending window changes into that frame.
-struct FramePace {
-    interval: Duration,
-    next: Option<Instant>,
-    due: bool,
-}
-
-impl FramePace {
-    fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            next: None,
-            due: false,
-        }
-    }
-
-    /// Mark that the screen changed and a frame should be shown.
-    fn request(&mut self) {
-        self.due = true;
-    }
-
-    /// Time until a due frame should be shown, or `None` when no frame is due.
-    fn wait(&self, now: Instant) -> Option<Duration> {
-        if !self.due {
-            return None;
-        }
-        Some(
-            self.next
-                .map_or(Duration::ZERO, |next| next.saturating_duration_since(now)),
-        )
-    }
-
-    /// True when the due frame should be shown now. Schedules the next slot
-    /// without a catch-up burst when the runner fell behind.
-    fn due_now(&mut self, now: Instant) -> bool {
-        if !self.due {
-            return false;
-        }
-        if let Some(next) = self.next {
-            if now < next {
-                return false;
-            }
-        }
-        self.due = false;
-        let slot = self.next.map_or(now, |next| next + self.interval);
-        self.next = Some(if slot <= now {
-            now + self.interval
-        } else {
-            slot
-        });
-        true
-    }
-}
-
-/// Largest VM chunk in fixed clockspeed mode, so the host checks input and
-/// redraws about 60 times per second.
-fn clock_chunk(clockspeed: u64) -> u64 {
-    (clockspeed / 60).max(1)
+/// Largest VM chunk in fixed clockspeed mode: one frame of the display clock,
+/// so guest time and frame shows use the same clock.
+fn clock_chunk(clockspeed: u64, interval: Duration) -> u64 {
+    let steps = u128::from(clockspeed) * interval.as_nanos() / 1_000_000_000;
+    (steps.min(u128::from(u64::MAX)) as u64).max(1)
 }
 
 /// Time the guest still waits before its next chunk when it is ahead of the
@@ -808,6 +754,8 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     machine.bus.set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     ui.set_start_apps(config.run_apps.clone());
+    let frame_interval = host_frame_interval(config.max_fps);
+    ui.set_frame_interval(frame_interval);
     // Clipboard calls need the host video subsystem. When no display is
     // available, the clipboard stays off and the calls return ERR_IO.
     if let Ok(sdl) = sdl3::init() {
@@ -823,12 +771,11 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     let mut pixels: Vec<u32> = Vec::new();
     let mut total_steps: u64 = 0;
     let max_chunk = match config.clockspeed {
-        Some(rate) => RUN_CHUNK.min(clock_chunk(rate)),
+        Some(rate) => RUN_CHUNK.min(clock_chunk(rate, frame_interval)),
         None => RUN_CHUNK,
     };
     let mut pace_start = Instant::now();
     let mut pace_steps: u64 = 0;
-    let mut frames = FramePace::new(host_frame_interval(config.max_fps));
     machine.bus.set_monotonic_millis(clock::monotonic_millis());
 
     loop {
@@ -859,16 +806,16 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 stats.add_steps(steps);
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
-                frames.request();
+                ui.request_frame();
                 show_due_frame(
                     &mut window,
                     &mut pixels,
                     machine.bus.display(),
-                    &mut frames,
+                    &mut ui,
                     config.fullscreen,
                     stats,
                 )?;
-                if !poll_window(&mut window, &mut machine, &mut frames) {
+                if !poll_window(&mut window, &mut machine, &mut ui) {
                     return Ok(0);
                 }
             }
@@ -877,17 +824,17 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 stats.add_steps(steps);
                 pace_steps += steps;
                 if ui.service(&mut machine.bus, minute) {
-                    frames.request();
+                    ui.request_frame();
                 }
                 show_due_frame(
                     &mut window,
                     &mut pixels,
                     machine.bus.display(),
-                    &mut frames,
+                    &mut ui,
                     config.fullscreen,
                     stats,
                 )?;
-                if !poll_window(&mut window, &mut machine, &mut frames) {
+                if !poll_window(&mut window, &mut machine, &mut ui) {
                     return Ok(0);
                 }
             }
@@ -900,7 +847,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 // The guest stopped in `wfi`. Service the host UI and wait for
                 // host work. Run the guest again when it has events to handle.
                 loop {
-                    if !poll_window(&mut window, &mut machine, &mut frames) {
+                    if !poll_window(&mut window, &mut machine, &mut ui) {
                         return Ok(0);
                     }
                     let (seconds, offset_minutes) = clock::now();
@@ -908,13 +855,13 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     machine.bus.set_wall_time(seconds, offset_minutes);
                     machine.bus.set_monotonic_millis(clock::monotonic_millis());
                     if ui.service(&mut machine.bus, minute) {
-                        frames.request();
+                        ui.request_frame();
                     }
                     show_due_frame(
                         &mut window,
                         &mut pixels,
                         machine.bus.display(),
-                        &mut frames,
+                        &mut ui,
                         config.fullscreen,
                         stats,
                     )?;
@@ -927,7 +874,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                         machine.bus.raise_timer_interrupt();
                         break;
                     }
-                    let frame_wait = frames.wait(Instant::now());
+                    let frame_wait = ui.frame_wait(Instant::now());
                     let timeout = idle_wait(now, wake, time_until_next_minute(), frame_wait);
                     match window.as_mut() {
                         Some(win) => {
@@ -952,11 +899,11 @@ fn show_due_frame(
     window: &mut Option<HostWindow>,
     pixels: &mut Vec<u32>,
     display: &Display,
-    frames: &mut FramePace,
+    ui: &mut ui::UiService,
     fullscreen: bool,
     stats: &mut Stats,
 ) -> Result<(), String> {
-    if frames.due_now(Instant::now()) {
+    if ui.frame_due(Instant::now()) {
         show_frame(window, pixels, display, fullscreen, Some(stats))?;
     }
     Ok(())
@@ -980,7 +927,7 @@ fn poll_host_window(window: &mut HostWindow, machine: &mut Machine) -> bool {
 fn poll_window(
     window: &mut Option<HostWindow>,
     machine: &mut Machine,
-    frames: &mut FramePace,
+    ui: &mut ui::UiService,
 ) -> bool {
     if let Some(win) = window.as_mut() {
         let redraw = poll_host_window(win, machine);
@@ -988,7 +935,7 @@ fn poll_window(
             return false;
         }
         if redraw {
-            frames.request();
+            ui.request_frame();
         }
         win.feed(machine);
     }
@@ -1029,8 +976,14 @@ mod tests {
 
     #[test]
     fn clock_pacing_caps_chunks_and_waits_for_the_set_rate() {
-        assert_eq!(clock_chunk(1_000_000), 16_666);
-        assert_eq!(clock_chunk(30), 1);
+        let at_60 = Duration::from_nanos(1_000_000_000 / 60);
+        assert_eq!(clock_chunk(1_000_000, at_60), 16_666);
+        assert_eq!(clock_chunk(30, at_60), 1);
+        // One frame of the display clock at 30 Hz is twice as long.
+        assert_eq!(
+            clock_chunk(1_000_000, Duration::from_nanos(1_000_000_000 / 30)),
+            33_333
+        );
         // 1 MHz: 1000 steps take 1 ms.
         assert_eq!(
             clock_wait(1_000_000, 1000, Duration::from_micros(250)),
@@ -1098,38 +1051,6 @@ mod tests {
         assert_eq!(
             frame_interval(None, Some(5000.0)),
             Duration::from_nanos(1_000_000_000 / u64::from(cli::MAX_FPS))
-        );
-    }
-
-    #[test]
-    fn frame_pace_shows_once_per_slot_and_skips_missed_slots() {
-        let interval = Duration::from_millis(10);
-        let start = Instant::now();
-        let mut pace = FramePace::new(interval);
-        assert_eq!(pace.wait(start), None);
-        assert!(!pace.due_now(start));
-        pace.request();
-        assert_eq!(pace.wait(start), Some(Duration::ZERO));
-        assert!(pace.due_now(start));
-        assert!(!pace.due_now(start));
-        pace.request();
-        assert_eq!(
-            pace.wait(start + Duration::from_millis(4)),
-            Some(Duration::from_millis(6))
-        );
-        assert!(!pace.due_now(start + Duration::from_millis(4)));
-        // A second request before the slot merges into the same show.
-        pace.request();
-        assert!(pace.due_now(start + Duration::from_millis(10)));
-        assert!(!pace.due_now(start + Duration::from_millis(10)));
-        // A late show starts a new slot from now, with no catch-up burst.
-        pace.request();
-        assert!(pace.due_now(start + Duration::from_millis(45)));
-        pace.request();
-        assert!(!pace.due_now(start + Duration::from_millis(46)));
-        assert_eq!(
-            pace.wait(start + Duration::from_millis(46)),
-            Some(Duration::from_millis(9))
         );
     }
 

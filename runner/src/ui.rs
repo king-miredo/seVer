@@ -6,6 +6,8 @@
 //! window events into the guest's event ring. The guest kernel keeps only the
 //! app-facing syscalls and ownership checks.
 
+use std::time::{Duration, Instant};
+
 use sver_vm::clip;
 use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
 use sver_vm::info;
@@ -19,7 +21,7 @@ use sver_vm::syscall::{
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
     APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
-    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX,
+    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FRAME_MARGIN_MS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX,
     MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX,
     REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ,
     RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
@@ -432,6 +434,82 @@ pub trait HostClipboard {
     fn set_text(&mut self, text: &str) -> Result<(), ()>;
 }
 
+/// The display clock. Show deadlines sit on a fixed grid: one per frame
+/// interval, counted from when the clock starts. A present before a deadline
+/// is held to it; a late show advances to the next grid slot without a burst.
+/// The draw window for a deadline is the `FRAME_MARGIN_MS` milliseconds before
+/// it.
+struct FramePace {
+    interval: Duration,
+    next: Instant,
+    due: bool,
+}
+
+impl FramePace {
+    fn new(interval: Duration) -> Self {
+        Self::with_start(interval, Instant::now())
+    }
+
+    fn with_start(interval: Duration, start: Instant) -> Self {
+        let interval = if interval.is_zero() {
+            Duration::from_nanos(1_000_000_000 / 60)
+        } else {
+            interval
+        };
+        Self {
+            interval,
+            next: start + interval,
+            due: false,
+        }
+    }
+
+    fn request(&mut self) {
+        self.due = true;
+    }
+
+    /// Time until the due frame should be shown, or `None` when no frame is
+    /// due.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        if !self.due {
+            return None;
+        }
+        Some(self.next.saturating_duration_since(now))
+    }
+
+    /// True when the due frame should be shown now.
+    fn due_now(&mut self, now: Instant) -> bool {
+        if !self.due || now < self.next {
+            return false;
+        }
+        self.due = false;
+        self.next = self.grid_after(now);
+        true
+    }
+
+    /// First deadline on the grid strictly after `time`.
+    fn grid_after(&self, time: Instant) -> Instant {
+        if self.next > time {
+            return self.next;
+        }
+        let elapsed = time.duration_since(self.next);
+        let intervals = elapsed.as_nanos() / self.interval.as_nanos() + 1;
+        let intervals = u32::try_from(intervals).unwrap_or(u32::MAX);
+        self.next
+            .checked_add(self.interval.saturating_mul(intervals))
+            .unwrap_or(time + self.interval)
+    }
+
+    /// Whole milliseconds to the start of the next draw window that has not
+    /// opened yet. A window that is open now is skipped.
+    fn ms_to_window(&self, now: Instant) -> u32 {
+        let margin = Duration::from_millis(u64::from(FRAME_MARGIN_MS));
+        let deadline = self.grid_after(now + margin);
+        let start = deadline.checked_sub(margin).unwrap_or(now);
+        let remaining = start.saturating_duration_since(now);
+        remaining.as_millis().min(u128::from(u32::MAX)) as u32
+    }
+}
+
 pub struct UiService {
     windows: [Window; MAX_WINDOWS],
     lists: Vec<ListItems>,
@@ -462,6 +540,8 @@ pub struct UiService {
     content_revision: u64,
     /// The host UI asked for a frame to be shown after the next service pass.
     present_requested: bool,
+    /// The display clock.
+    frames: FramePace,
     clock_minute: u32,
     created: u32,
     screen_width: i32,
@@ -976,6 +1056,7 @@ impl UiService {
             unshown: false,
             content_revision: 0,
             present_requested: false,
+            frames: FramePace::new(Duration::from_nanos(1_000_000_000 / 60)),
             clock_minute: u32::MAX,
             created: 0,
             screen_width: 0,
@@ -992,6 +1073,27 @@ impl UiService {
     /// Set app names or ids to start when the kernel app table becomes ready.
     pub fn set_start_apps(&mut self, apps: Vec<String>) {
         self.pending_runs = apps;
+    }
+
+    /// Set the frame interval of the display clock and restart its grid.
+    pub fn set_frame_interval(&mut self, interval: Duration) {
+        self.frames = FramePace::new(interval);
+    }
+
+    /// Mark that the screen changed and a frame should be shown at the next
+    /// deadline.
+    pub fn request_frame(&mut self) {
+        self.frames.request();
+    }
+
+    /// Time until a due frame should be shown, or `None` when no frame is due.
+    pub fn frame_wait(&self, now: Instant) -> Option<Duration> {
+        self.frames.wait(now)
+    }
+
+    /// True once when a due frame should be shown now.
+    pub fn frame_due(&mut self, now: Instant) -> bool {
+        self.frames.due_now(now)
     }
 
     /// Give the UI service the host clipboard for text controls and the
@@ -1825,6 +1927,10 @@ impl UiService {
                 };
                 Reply { token: 0, value }
             }
+            request::FRAME_MS => Reply {
+                token: 0,
+                value: self.frames.ms_to_window(Instant::now()),
+            },
             request::DIALOG_REQUEST => {
                 let kind = words[3];
                 let buttons = words[4];
@@ -9191,5 +9297,77 @@ mod tests {
             .bus
             .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
             .unwrap()
+    }
+
+    #[test]
+    fn frame_pace_holds_an_early_present_to_the_deadline() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(10);
+        let mut pace = FramePace::with_start(interval, start);
+        assert_eq!(pace.wait(start), None);
+        assert!(!pace.due_now(start));
+        pace.request();
+        // The first deadline is 10 ms after the clock starts.
+        assert_eq!(pace.wait(start), Some(interval));
+        assert!(!pace.due_now(start + Duration::from_millis(4)));
+        assert!(pace.due_now(start + interval));
+        assert!(!pace.due_now(start + interval));
+        // The next show waits for the next slot on the same grid.
+        pace.request();
+        assert_eq!(
+            pace.wait(start + Duration::from_millis(12)),
+            Some(Duration::from_millis(8))
+        );
+        assert!(pace.due_now(start + Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn frame_pace_late_show_moves_to_the_next_grid_slot() {
+        let start = Instant::now();
+        let mut pace = FramePace::with_start(Duration::from_millis(10), start);
+        pace.request();
+        // 45 ms is between slots 40 and 50; show now and keep the 10 ms grid.
+        assert!(pace.due_now(start + Duration::from_millis(45)));
+        pace.request();
+        assert_eq!(
+            pace.wait(start + Duration::from_millis(46)),
+            Some(Duration::from_millis(4))
+        );
+        assert!(!pace.due_now(start + Duration::from_millis(49)));
+        assert!(pace.due_now(start + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn frame_ms_targets_the_next_window_and_skips_an_open_one() {
+        let start = Instant::now();
+        let pace = FramePace::with_start(Duration::from_millis(10), start);
+        // Window for deadline 10 opens at 8 ms.
+        assert_eq!(pace.ms_to_window(start), 8);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(1)), 7);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(7)), 1);
+        // A window that is open now is skipped; the next opens at 18 ms.
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(8)), 10);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(9)), 9);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(10)), 8);
+        // After a long idle, use the first window still ahead.
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(105)), 3);
+    }
+
+    #[test]
+    fn frame_ms_request_returns_a_time_up_to_one_frame() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        ui.set_frame_interval(Duration::from_millis(50));
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::FRAME_MS;
+        write_request(&mut machine, request_addr, 0, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        let value = reply_value(&machine, request_addr);
+        assert!(value <= 48, "frame_ms gave {value}");
     }
 }
