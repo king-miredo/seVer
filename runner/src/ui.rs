@@ -500,13 +500,16 @@ impl FramePace {
     }
 
     /// Whole milliseconds to the start of the next draw window that has not
-    /// opened yet. A window that is open now is skipped.
+    /// opened yet, rounded up so the caller wakes inside the window and never
+    /// draws a second time before it opens. A window that is open now is
+    /// skipped.
     fn ms_to_window(&self, now: Instant) -> u32 {
         let margin = Duration::from_millis(u64::from(FRAME_MARGIN_MS));
         let deadline = self.grid_after(now + margin);
         let start = deadline.checked_sub(margin).unwrap_or(now);
         let remaining = start.saturating_duration_since(now);
-        remaining.as_millis().min(u128::from(u32::MAX)) as u32
+        let ms = remaining.as_nanos().div_ceil(1_000_000);
+        ms.min(u128::from(u32::MAX)) as u32
     }
 }
 
@@ -1096,6 +1099,16 @@ impl UiService {
         self.frames.due_now(now)
     }
 
+    /// Composite the screen when its content changed since the last composite.
+    /// Call this before a frame is shown, or before the host waits for one, so
+    /// the work happens once per frame and not once per app present.
+    pub fn render_if_dirty(&mut self, bus: &mut Bus, clock_minute: u32) {
+        if self.dirty {
+            self.composite(bus, clock_minute);
+            self.dirty = false;
+        }
+    }
+
     /// Give the UI service the host clipboard for text controls and the
     /// `CLIP_SET` and `CLIP_GET` requests.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn HostClipboard>) {
@@ -1116,10 +1129,11 @@ impl UiService {
         }
     }
 
-    /// Handle guest requests, poll input when active, and redraw the screen if
-    /// it changed. Returns true when the host should show the new frame. Guest
-    /// window and control changes are drawn but stay hidden until a present
-    /// request or a host change.
+    /// Handle guest requests, poll input when active, and mark the screen dirty
+    /// if it changed. Returns true when the host should show the new frame.
+    /// Guest window and control changes stay hidden until a present request or
+    /// a host change. The screen is drawn later with `render_if_dirty`, so
+    /// several presents in one frame share one composite.
     pub fn service(&mut self, bus: &mut Bus, clock_minute: u32) -> bool {
         let screen_width = bus.display().width() as i32;
         let screen_height = bus.display().height() as i32;
@@ -1157,21 +1171,19 @@ impl UiService {
         self.drain_requests(bus, request_addr, event_addr);
         self.refresh_app_table(bus);
         self.launch_pending_runs(bus, event_addr);
-        if self.dirty {
-            self.composite(bus, clock_minute);
-            self.dirty = false;
-        }
         if self.present_requested {
             self.present_requested = false;
-            if self.unshown {
+            if self.unshown || self.dirty {
                 show = true;
             }
         }
         if self.active {
+            let guest_dirty = self.dirty;
+            self.dirty = false;
             self.poll_input(bus, event_addr);
-            if self.dirty {
-                self.composite(bus, clock_minute);
-                self.dirty = false;
+            let host_dirty = self.dirty;
+            self.dirty = guest_dirty || host_dirty;
+            if host_dirty {
                 show = true;
             }
         }
@@ -1927,10 +1939,10 @@ impl UiService {
                 };
                 Reply { token: 0, value }
             }
-            request::FRAME_MS => Reply {
-                token: 0,
-                value: self.frames.ms_to_window(Instant::now()),
-            },
+            request::FRAME_MS => {
+                let value = self.frames.ms_to_window(Instant::now());
+                Reply { token: 0, value }
+            }
             request::DIALOG_REQUEST => {
                 let kind = words[3];
                 let buttons = words[4];
@@ -5550,6 +5562,7 @@ mod tests {
             1
         );
         // The desktop is drawn and the window is composited on the screen.
+        ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(1, 1), Some(2));
         assert_eq!(machine.bus.display().gray_pixel(45, 45), Some(13));
 
@@ -5578,6 +5591,7 @@ mod tests {
             .write_ram32(request_addr + (RING_WRITE as u32) * 4, 2)
             .unwrap();
         assert!(ui.service(&mut machine.bus, 0));
+        ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(45, 45), Some(2));
     }
 
@@ -5631,6 +5645,7 @@ mod tests {
         assert_eq!(machine.bus.display().width(), 200);
         assert_eq!(machine.bus.display().height(), 150);
         // The desktop is redrawn at the new size: the task bar spans 200 px.
+        ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(199, 149), Some(11));
     }
 
@@ -7424,6 +7439,7 @@ mod tests {
         set_button[REQUEST_HEADER_WORDS] = stage_addr;
         write_request(&mut machine, request_addr, 2, &set_button);
         assert!(!ui.service(&mut machine.bus, 0));
+        ui.render_if_dirty(&mut machine.bus, 0);
         // Window is at (40, 40); the button starts at client (8, 32).
         assert_eq!(machine.bus.display().gray_pixel(49, 88), Some(8));
         assert_eq!(machine.bus.display().gray_pixel(50, 89), Some(12));
@@ -8635,6 +8651,7 @@ mod tests {
         present[2] = handle;
         write_request(&mut machine, request_addr, 3, &present);
         assert!(ui.service(&mut machine.bus, 0));
+        ui.render_if_dirty(&mut machine.bus, 0);
         // The title bar ends at y=56; the menu bar fills y=56..72 at x=41.
         assert_eq!(machine.bus.display().gray_pixel(42, 60), Some(13));
 
@@ -8643,6 +8660,7 @@ mod tests {
             machine.bus.push_mouse_sample(x, y, 0);
             machine.bus.set_mouse(x, y, 0);
             let _ = ui.service(&mut machine.bus, 0);
+            ui.render_if_dirty(&mut machine.bus, 0);
         };
         click(&mut machine, &mut ui, 50, 62);
         let menu = ui.menu.as_ref().unwrap();
@@ -9341,16 +9359,18 @@ mod tests {
     fn frame_ms_targets_the_next_window_and_skips_an_open_one() {
         let start = Instant::now();
         let pace = FramePace::with_start(Duration::from_millis(10), start);
-        // Window for deadline 10 opens at 8 ms.
-        assert_eq!(pace.ms_to_window(start), 8);
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(1)), 7);
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(7)), 1);
-        // A window that is open now is skipped; the next opens at 18 ms.
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(8)), 10);
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(9)), 9);
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(10)), 8);
+        // With a 6 ms margin, the window for deadline 10 opens at 4 ms.
+        assert_eq!(pace.ms_to_window(start), 4);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(1)), 3);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(3)), 1);
+        // A fractional wait rounds up, so the caller wakes in the window.
+        assert_eq!(pace.ms_to_window(start + Duration::from_micros(500)), 4);
+        // A window that is open now is skipped; the next opens at 14 ms.
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(4)), 10);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(5)), 9);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(10)), 4);
         // After a long idle, use the first window still ahead.
-        assert_eq!(pace.ms_to_window(start + Duration::from_millis(105)), 3);
+        assert_eq!(pace.ms_to_window(start + Duration::from_millis(105)), 9);
     }
 
     #[test]
@@ -9368,6 +9388,6 @@ mod tests {
         write_request(&mut machine, request_addr, 0, &words);
         let _ = ui.service(&mut machine.bus, 0);
         let value = reply_value(&machine, request_addr);
-        assert!(value <= 48, "frame_ms gave {value}");
+        assert!((1..=48).contains(&value), "frame_ms gave {value}");
     }
 }

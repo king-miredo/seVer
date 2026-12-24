@@ -23,8 +23,8 @@ use sdl3::rect::Rect;
 use sdl3::surface::Surface;
 use sdl3::video::Window;
 use sver_vm::{
-    Console, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, Display, DisplayMode, HOST_BOOT_MODE_COLOR,
-    HOST_BOOT_MODE_GRAY, HOST_BOOT_MODE_NONE, HostFiles, Machine, RunResult,
+    Bus, Console, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, Display, DisplayMode,
+    HOST_BOOT_MODE_COLOR, HOST_BOOT_MODE_GRAY, HOST_BOOT_MODE_NONE, HostFiles, Machine, RunResult,
 };
 
 use cli::{Command, Config, USAGE};
@@ -823,9 +823,10 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 show_due_frame(
                     &mut window,
                     &mut pixels,
-                    machine.bus.display(),
+                    &mut machine.bus,
                     &mut ui,
                     config.fullscreen,
+                    minute,
                     stats,
                 )?;
                 if !poll_window(&mut window, &mut machine, &mut ui) {
@@ -839,14 +840,10 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 if ui.service(&mut machine.bus, minute) {
                     ui.request_frame();
                 }
-                show_due_frame(
-                    &mut window,
-                    &mut pixels,
-                    machine.bus.display(),
-                    &mut ui,
-                    config.fullscreen,
-                    stats,
-                )?;
+                // A UI wake from a kernel app is not a good place to show a
+                // frame: other apps can still be drawing for this frame, and
+                // a blocking host present here delays their next wait. The
+                // idle loop shows the frame once the guest sleeps.
                 if !poll_window(&mut window, &mut machine, &mut ui) {
                     return Ok(0);
                 }
@@ -873,12 +870,15 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     if ui.service(&mut machine.bus, minute) {
                         ui.request_frame();
                     }
+                    // Precomposite while the host waits for the frame deadline.
+                    ui.render_if_dirty(&mut machine.bus, minute);
                     show_due_frame(
                         &mut window,
                         &mut pixels,
-                        machine.bus.display(),
+                        &mut machine.bus,
                         &mut ui,
                         config.fullscreen,
+                        minute,
                         stats,
                     )?;
                     // Refresh the guest clock before it runs again, then wake
@@ -917,13 +917,15 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
 fn show_due_frame(
     window: &mut Option<HostWindow>,
     pixels: &mut Vec<u32>,
-    display: &Display,
+    bus: &mut Bus,
     ui: &mut ui::UiService,
     fullscreen: bool,
+    clock_minute: u32,
     stats: &mut Stats,
 ) -> Result<(), String> {
     if ui.frame_due(Instant::now()) {
-        show_frame(window, pixels, display, fullscreen, Some(stats))?;
+        ui.render_if_dirty(bus, clock_minute);
+        show_frame(window, pixels, bus.display(), fullscreen, Some(stats))?;
     }
     Ok(())
 }

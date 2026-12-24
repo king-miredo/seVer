@@ -102,9 +102,9 @@ points to an 8-byte user buffer; the kernel writes the count as little-endian
 `u64` there and returns 0 or `ERR_BAD_BUFFER`. `sver-sdk` has a `clock_millis()`
 wrapper that returns `Result<u64, u32>`. Apps that draw frames call the
 `frame_ms` syscall (44) to get the whole milliseconds until the next host
-frame draw window opens, or 0 when it opens within the next millisecond. A
-window is the 2 ms before a frame deadline; an open window is skipped, so the
-call returns the time to the next deadline's window. The app waits with
+frame draw window opens, rounded up to at least 1 so the app wakes inside the
+window. A window is the 6 ms before a frame deadline; an open window is
+skipped, so the call returns the time to the next deadline's window. The app waits with
 `window_wait_event` timeout set to that value, handles events, draws and
 presents. `sver-sdk` has a `frame_ms()` wrapper that returns
 `Result<u32, u32>`.

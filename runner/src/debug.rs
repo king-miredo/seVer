@@ -409,6 +409,9 @@ impl Monitor {
     }
 
     fn show_frame(&mut self) -> Result<bool, String> {
+        let (seconds, offset_minutes) = crate::clock::now();
+        let minute = crate::ui::local_minute(seconds, offset_minutes);
+        self.ui.render_if_dirty(&mut self.machine.bus, minute);
         crate::show_frame(
             &mut self.window,
             &mut self.pixels,

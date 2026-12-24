@@ -88,9 +88,16 @@ that makes a note stale.
 - The display clock lives in `UiService` (`runner/src/ui.rs`, `FramePace`).
   Show deadlines sit on a fixed grid from when it starts. `frame_ms` returns
   the whole milliseconds to the next draw window (deadline minus
-  `FRAME_MARGIN_MS` = 2 ms) and skips a window that is open now. This rule was
-  chosen with the user on 2026-12-23; do not switch to a machine-wide present
-  flag. `--clockspeed` chunk size is one frame of the same clock.
+  `FRAME_MARGIN_MS` = 6 ms), rounded up to at least 1 so the app wakes inside
+  the window, and skips a window that is open now. `service` only marks the
+  screen dirty; `render_if_dirty` composites once per shown frame (idle loop
+  and `show_due_frame`). Kernel-app UI wakes do not show a frame; the idle
+  loop does. Ask before changing a window opened by mouse motion: an event
+  wakes `wait_event_timeout` early and the app draws at once (by design).
+  This rule was chosen with the user on 2026-12-23; do not switch to a
+  machine-wide present flag. `--clockspeed` chunk size is one frame of the
+  same clock. Margin was raised 2 -> 6 ms on 2026-12-24 for multi-copy
+  timing: 3 apps need >2 ms to draw and present.
 - The host file bridge is MMIO at `0x1000_0500` and has no process or app
   identity today. The planned `FILE_APP` register goes at `0x1000_0520`.
 - `MANIFEST_MAX` is 512 bytes and the manifest only has `name` and `entry` at

@@ -163,12 +163,13 @@ pub const CLIP_SET: u32 = 42;
 /// byte and at most `clip::TEXT_MAX` bytes; a larger host clipboard text
 /// returns `ERR_TOO_SMALL`, and a host clipboard failure returns `ERR_IO`.
 pub const CLIP_GET: u32 = 43;
-/// Read the whole milliseconds until the next frame draw window opens, or 0
-/// when it opens within the next millisecond. A window is
-/// `ui::FRAME_MARGIN_MS` milliseconds before a frame deadline. If the current
-/// window is already open, the host skips it and returns the time to the next
-/// one. The call takes no arguments. An app waits with `WINDOW_WAIT_EVENT`
-/// timeout set to this value, handles events, draws and presents.
+/// Read the whole milliseconds until the next frame draw window opens,
+/// rounded up to at least 1 so the caller wakes inside the window. A window
+/// is `ui::FRAME_MARGIN_MS` milliseconds before a frame deadline. If the
+/// current window is already open, the host skips it and returns the time to
+/// the next one. The call takes no arguments. An app waits with
+/// `WINDOW_WAIT_EVENT` timeout set to this value, handles events, draws and
+/// presents.
 pub const FRAME_MS: u32 = 44;
 
 /// The user buffer is not readable/writable or the range overflows.
@@ -655,8 +656,8 @@ pub fn clip_get(out: &mut [u8]) -> u32 {
     call(CLIP_GET, out.as_mut_ptr() as u32, out.len() as u32, 0, 0)
 }
 
-/// Read the whole milliseconds until the next frame draw window opens, or 0
-/// when it opens within the next millisecond.
+/// Read the whole milliseconds until the next frame draw window opens,
+/// rounded up to at least 1 so the caller wakes inside the window.
 #[cfg(target_arch = "riscv32")]
 pub fn frame_ms() -> Result<u32, u32> {
     let result = call(FRAME_MS, 0, 0, 0, 0);
