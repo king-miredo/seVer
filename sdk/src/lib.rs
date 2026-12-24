@@ -165,6 +165,14 @@ mod imp {
             self.push_op(op::FILL, &[x as u32, y as u32, w, h, color]);
         }
 
+        /// Draw a 1-pixel line with both endpoints included.
+        pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+            self.push_op(
+                op::LINE,
+                &[x0 as u32, y0 as u32, x1 as u32, y1 as u32, color],
+            );
+        }
+
         fn push_data(&mut self, bytes: &[u8]) -> u32 {
             self.data = (self.data + 3) & !3;
             let offset = DATA_BASE + self.data;

@@ -16,6 +16,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
   - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
+  - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
   - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
   - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
@@ -502,6 +503,7 @@ Build an app from its folder with cargo alone if needed:
 (cd apps/controls && cargo build --release)
 (cd apps/settings && cargo build --release)
 (cd apps/shell && cargo build --release)
+(cd apps/breakout && cargo build --release)
 (cd apps/monitor && cargo build --release)
 ```
 
@@ -520,6 +522,20 @@ waits with `window_wait_event` timeout for the next 16 ms frame or an earlier
 event, so the balls keep the same speed on any host. Repeat `--run balls` or
 pick the app again in the `Apps` menu to run several copies; their frames
 share the same screen update slots.
+
+To try the Breakout sample, build and install `apps/breakout`:
+
+```sh
+./target/release/sver app build apps/breakout
+mkdir -p /tmp/sver-breakout
+./target/release/sver app install --folder /tmp/sver-breakout apps/breakout
+./target/release/sver --folder /tmp/sver-breakout --run breakout kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The game opens in a 400x280 window with five rows of bricks, a paddle and a
+ball. The ball moves on its own. Move the paddle with Left/Right, A/D or the
+mouse. Space or Enter starts a new game after a win or a loss. The score and
+lives show at the top. Click the `x` close box to exit.
 
 To try the resource monitor, build and install `apps/monitor`:
 
