@@ -2,8 +2,9 @@
 //!
 //! Bricks, the paddle, the ball and the score use fill, line and text draw
 //! ops, with no full-screen bitmap. The millisecond clock drives motion in
-//! fixed-point steps. Move the paddle with Left/Right, A/D or the mouse.
-//! Space or Enter starts a new game after a win or a loss.
+//! fixed-point steps. The game opens on the game over screen with all bricks
+//! in place. Move the paddle with Left/Right, A/D or the mouse. Space or Enter
+//! starts a new game from the start screen or after a win or a loss.
 
 #![no_std]
 #![no_main]
@@ -87,13 +88,26 @@ struct Game {
 
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
-/// Floor of the square root of a small non-negative number.
+/// Floor of the square root of a non-negative number, using the restoring
+/// bit method. The 15-step loop keeps a bounce within one frame; a linear
+/// search takes about 12,800 steps for a center paddle hit.
 fn isqrt(n: i32) -> i32 {
-    let mut x = 0;
-    while (x + 1) * (x + 1) <= n {
-        x += 1;
+    let mut num = if n > 0 { n as u32 } else { 0 };
+    let mut res = 0u32;
+    let mut bit = 1u32 << 30;
+    while bit > num {
+        bit >>= 2;
     }
-    x
+    while bit != 0 {
+        if num >= res + bit {
+            num -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    res as i32
 }
 
 /// Place the ball just above the paddle and serve it upward.
@@ -116,23 +130,21 @@ fn reset_game(game: &mut Game) {
 }
 
 fn new_game() -> Game {
-    let mut game = Game {
-        state: State::Playing,
-        paddle_x: 0,
+    Game {
+        state: State::Lost,
+        paddle_x: ((WIN_W - PADDLE_W) / 2) << Q,
         ball_x: 0,
         ball_y: 0,
         vx: 0,
         vy: 0,
         bricks: [true; BRICKS],
         score: 0,
-        lives: START_LIVES,
+        lives: 0,
         serve_dir: 1,
         left: false,
         right: false,
         mouse_prev: 0,
-    };
-    reset_game(&mut game);
-    game
+    }
 }
 
 fn handle_key(game: &mut Game, event: u32) {

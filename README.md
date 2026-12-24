@@ -532,10 +532,11 @@ mkdir -p /tmp/sver-breakout
 ./target/release/sver --folder /tmp/sver-breakout --run breakout kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The game opens in a 400x280 window with five rows of bricks, a paddle and a
-ball. The ball moves on its own. Move the paddle with Left/Right, A/D or the
-mouse. Space or Enter starts a new game after a win or a loss. The score and
-lives show at the top. Click the `x` close box to exit.
+The game opens in a 400x280 window on the `GAME OVER` screen with five rows
+of bricks. Space or Enter (or a left click) starts a game. Move the paddle with
+Left/Right, A/D or the mouse. Space or Enter (or a left click) starts a new
+game after a win or a loss. The score and lives show at the top. Click the `x`
+close box to exit.
 
 To try the resource monitor, build and install `apps/monitor`:
 
