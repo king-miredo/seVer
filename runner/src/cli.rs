@@ -10,7 +10,7 @@ pub const MAX_PIXEL_SCALE: u32 = 8;
 pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
 pub const MAX_FPS: u32 = 1000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -19,6 +19,10 @@ pub struct Config {
     pub max_steps: u64,
     pub clockspeed: Option<u64>,
     pub max_fps: Option<u32>,
+    /// Print the run stats summary at exit.
+    pub stats: bool,
+    /// Append a TSV stats record to this file at exit.
+    pub stats_file: Option<String>,
     pub width: usize,
     pub height: usize,
     pub scale: u32,
@@ -113,6 +117,8 @@ where
     let mut max_steps = u64::MAX;
     let mut clockspeed: Option<u64> = None;
     let mut max_fps: Option<u32> = None;
+    let mut stats = false;
+    let mut stats_file: Option<String> = None;
     let mut width = DEFAULT_DISPLAY_WIDTH;
     let mut height = DEFAULT_DISPLAY_HEIGHT;
     let mut scale = 1;
@@ -152,6 +158,11 @@ where
                     return Err(CliError::FpsOutOfRange(value));
                 }
                 max_fps = Some(fps);
+            }
+            "--stats" => stats = true,
+            "--stats-file" => {
+                let value = args.next().ok_or(CliError::MissingValue("--stats-file"))?;
+                stats_file = Some(value);
             }
             "--size" => {
                 let value = args.next().ok_or(CliError::MissingValue("--size"))?;
@@ -233,6 +244,8 @@ where
         max_steps,
         clockspeed,
         max_fps,
+        stats,
+        stats_file,
         width,
         height,
         scale,
@@ -328,6 +341,8 @@ mod tests {
         assert_eq!(config.max_steps, u64::MAX);
         assert_eq!(config.clockspeed, None);
         assert_eq!(config.max_fps, None);
+        assert!(!config.stats);
+        assert_eq!(config.stats_file, None);
         assert_eq!(
             (config.width, config.height),
             (DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT)
@@ -469,6 +484,20 @@ mod tests {
     }
 
     #[test]
+    fn stats_options_parse() {
+        let config = run_config(&["--stats", "--stats-file", "tmp/stats.tsv", "a.bin"]);
+        assert!(config.stats);
+        assert_eq!(config.stats_file.as_deref(), Some("tmp/stats.tsv"));
+        let config = run_config(&["--stats-file", "tmp/stats.tsv", "a.bin"]);
+        assert!(!config.stats);
+        assert_eq!(config.stats_file.as_deref(), Some("tmp/stats.tsv"));
+        assert_eq!(
+            parse(args(&["--stats-file"])),
+            Err(CliError::MissingValue("--stats-file"))
+        );
+    }
+
+    #[test]
     fn mode_flags_select_gray_or_color_and_are_exclusive() {
         assert_eq!(
             run_config(&["--color", "a.bin"]).mode,
@@ -517,6 +546,8 @@ mod tests {
                 max_steps: u64::MAX,
                 clockspeed: None,
                 max_fps: None,
+                stats: false,
+                stats_file: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,
@@ -539,6 +570,8 @@ mod tests {
                 max_steps: u64::MAX,
                 clockspeed: None,
                 max_fps: None,
+                stats: false,
+                stats_file: None,
                 width: DEFAULT_DISPLAY_WIDTH,
                 height: DEFAULT_DISPLAY_HEIGHT,
                 scale: 1,

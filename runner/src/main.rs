@@ -6,6 +6,7 @@ mod folder;
 mod image;
 mod input;
 mod share;
+mod stats;
 mod ui;
 
 use std::env;
@@ -28,6 +29,7 @@ use sver_vm::{
 
 use cli::{Command, Config, USAGE};
 use input::Input;
+use stats::Stats;
 
 struct StdoutConsole;
 
@@ -785,7 +787,24 @@ impl ui::HostClipboard for SdlClipboard {
 }
 
 fn run(config: Config) -> Result<u8, String> {
-    let mut machine = prepare_machine(&config)?;
+    let mut stats = Stats::start();
+    let result = run_machine(&config, &mut stats);
+    if config.stats || config.stats_file.is_some() {
+        let report = stats.report(Instant::now());
+        eprint!("{}", report.format());
+        if let Some(path) = &config.stats_file {
+            let line = stats.tsv_line(&config.path, config.clockspeed);
+            let file_result = stats::append_file(path, &line);
+            if result.is_ok() {
+                file_result?;
+            }
+        }
+    }
+    result
+}
+
+fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
+    let mut machine = prepare_machine(config)?;
     machine.bus.set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     ui.set_start_apps(config.run_apps.clone());
@@ -831,9 +850,13 @@ fn run(config: Config) -> Result<u8, String> {
             .map_err(|trap| format!("trap: {trap}"))?;
 
         match result {
-            RunResult::Halted { code, .. } => return Ok(code),
+            RunResult::Halted { code, steps } => {
+                stats.add_steps(steps);
+                return Ok(code);
+            }
             RunResult::Presented { steps } => {
                 total_steps += steps;
+                stats.add_steps(steps);
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
                 frames.request();
@@ -843,6 +866,7 @@ fn run(config: Config) -> Result<u8, String> {
                     machine.bus.display(),
                     &mut frames,
                     config.fullscreen,
+                    stats,
                 )?;
                 if !poll_window(&mut window, &mut machine, &mut frames) {
                     return Ok(0);
@@ -850,6 +874,7 @@ fn run(config: Config) -> Result<u8, String> {
             }
             RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 total_steps += steps;
+                stats.add_steps(steps);
                 pace_steps += steps;
                 if ui.service(&mut machine.bus, minute) {
                     frames.request();
@@ -860,6 +885,7 @@ fn run(config: Config) -> Result<u8, String> {
                     machine.bus.display(),
                     &mut frames,
                     config.fullscreen,
+                    stats,
                 )?;
                 if !poll_window(&mut window, &mut machine, &mut frames) {
                     return Ok(0);
@@ -867,6 +893,7 @@ fn run(config: Config) -> Result<u8, String> {
             }
             RunResult::Idle { steps } => {
                 total_steps += steps;
+                stats.add_steps(steps);
                 // Guest time stops in `wfi`, so pacing restarts on wake.
                 pace_start = Instant::now();
                 pace_steps = 0;
@@ -889,6 +916,7 @@ fn run(config: Config) -> Result<u8, String> {
                         machine.bus.display(),
                         &mut frames,
                         config.fullscreen,
+                        stats,
                     )?;
                     // Refresh the guest clock before it runs again, then wake
                     // it for host events or a passed wait deadline.
@@ -926,9 +954,10 @@ fn show_due_frame(
     display: &Display,
     frames: &mut FramePace,
     fullscreen: bool,
+    stats: &mut Stats,
 ) -> Result<(), String> {
     if frames.due_now(Instant::now()) {
-        show_frame(window, pixels, display, fullscreen)?;
+        show_frame(window, pixels, display, fullscreen, Some(stats))?;
     }
     Ok(())
 }
@@ -973,6 +1002,7 @@ fn show_frame(
     pixels: &mut Vec<u32>,
     display: &Display,
     fullscreen: bool,
+    stats: Option<&mut Stats>,
 ) -> Result<(), String> {
     let pixel_scale = display.scale();
     if let Some(win) = window.as_mut() {
@@ -982,7 +1012,15 @@ fn show_frame(
         *window = Some(win);
     }
     let win = window.as_mut().expect("window was just opened");
-    win.present(pixels, display)
+    win.present(pixels, display)?;
+    if let Some(stats) = stats {
+        let mode = match display.mode() {
+            DisplayMode::Gray => "gray",
+            DisplayMode::Color => "color",
+        };
+        stats.record_frame(display.width(), display.height(), pixel_scale, mode);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -414,6 +414,7 @@ impl Monitor {
             &mut self.pixels,
             self.machine.bus.display(),
             self.fullscreen,
+            None,
         )?;
         let win = self.window.as_mut().expect("show_frame opens the window");
         let redraw = crate::poll_host_window(win, &mut self.machine);
@@ -426,6 +427,7 @@ impl Monitor {
                 &mut self.pixels,
                 self.machine.bus.display(),
                 self.fullscreen,
+                None,
             )?;
         }
         self.window
@@ -838,6 +840,9 @@ fn format_snapshot(windows: &[SnapshotWindow]) -> String {
 pub fn run(config: Config) -> Result<u8, String> {
     if config.clockspeed.is_some() {
         return Err("--clockspeed is for normal runs only".to_string());
+    }
+    if config.stats || config.stats_file.is_some() {
+        return Err("--stats is for normal runs only".to_string());
     }
     let machine = crate::prepare_machine(&config)?;
     let mut monitor = Monitor::new(machine, &config);

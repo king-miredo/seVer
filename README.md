@@ -218,7 +218,7 @@ window is windowed again, the fit uses the usable host area. The kernel refits
 the current screen when the area changes.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
@@ -237,6 +237,16 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   1000). Without it the runner uses the display refresh rate from SDL, or 60
   when SDL does not report one. The limit applies to screen updates, not to
   each window: several windows can update in the same shown frame.
+- `--stats` prints a summary to stderr when the run ends. It shows run time,
+  instructions and instructions per second, frames shown and the mean frame
+  time, the 1% and 0.1% low frame times with their rates in frames per second,
+  host CPU use, host peak memory and boot time. The 1% low is the mean of the
+  slowest 1% of frame intervals; the 0.1% low uses the slowest 0.1% (at least
+  one frame each). Host CPU and memory show `n/a` where the host does not
+  provide them. The debugger does not use this option.
+- `--stats-file <file>` appends one tab-separated line with the same numbers,
+  for comparison across runs. A new file starts with a header line. The option
+  also prints the summary to stderr. The debugger does not use this option.
 - `--size` sets the framebuffer size for one run and overrides the width and
   height in the volume `settings` file (default `640x360`, each side from 1 to
   8192). The runner fits it to the host screen.
@@ -314,7 +324,8 @@ sver app install --image /tmp/disk.img [app-dir]
 ## Debugger
 
 `sver debug` starts the machine paused and reads text commands from stdin.
-It uses the same options as a normal run except `--clockspeed`.
+It uses the same options as a normal run except `--clockspeed`, `--stats` and
+`--stats-file`.
 
 ```sh
 sver debug --folder /tmp/volume kernel/target/riscv32i-unknown-none-elf/release/kernel
