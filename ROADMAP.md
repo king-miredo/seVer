@@ -7,6 +7,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 ## Current status (2026-12-23)
 
 - Runner, VM core, framebuffer, timer and protection core work. `cargo test` passes. The runner uses SDL3 for crisp pixels on scaled displays, attaches a host folder or image with `--folder <dir>` or `--image <file>`, starts named apps after boot with repeatable `--run <app>`, and paces the VM at a set rate with `--clockspeed <rate>`. Screen size and pixel scale come from the volume `settings` file, fit to the host screen, can change at once while running, and `--size` / `--scale` override them for one run. The screen mode comes from the same file and `--color` / `--gray` override it for one run. Host fullscreen works: `--fullscreen` starts in it, F11 toggles it (not sent to the guest), the guest screen is centered with black bars on the whole display, the fit area is the whole display in fullscreen, and the kernel refits the remembered geometry when the host area changes. Fullscreen is not saved in `settings`. A 64-bit monotonic host millisecond clock is readable by apps through `clock_millis` (40) and refreshes from the host steady clock on each guest read, and `window_wait_event` (32) takes an optional millisecond timeout so an app waits for an event or a time. The runner wakes the guest at the earliest timeout deadline given by the kernel. Apps query guest and host facts as text with `info_text` (41): the kernel answers display, clock, RAM, process count and CPU use, and forwards host screen size to the runner. The resource monitor app (`apps/monitor`) shows these facts as labels and refreshes them once a second. Apps and text controls share the host clipboard through `clip_get` (42), `clip_set` (43) and Ctrl+A/C/X/V in text fields and text areas; text fields and text areas have keyboard and mouse selection. Host UI text layout, clipping, caret, selection and click positions use Unifont cell widths, so wide glyphs take two 8-pixel cells. A shared host folder or image (`--share`, `--share-image`) mounts read-write at `host` and masks a `host` entry in the normal volume. The Breakout sample app (`apps/breakout`) draws bricks, a paddle, a ball and the field border with fill and line ops and shows score, lives and end messages with text ops, driven by the millisecond clock with no full-screen bitmap.
+- The usability plan is decided in `DESIGN.md` and listed as milestone 11: host frame clock, 4M budget check, theme table with sliders and pickers, layout kit, file dialog, Shell/Files/Editor redo, launcher/icons/menu/Quit/zoom, Settings pages and host-bridge capabilities. Not started.
 - The C example builds and runs: prints `hello from C on seVer`, `42`, `-12345`, exit 0.
 - The C desktop app example (`programs/c/hello-app/`) builds, installs and runs under the kernel with built-in controls. Verified under Xvfb: the Count and Reset buttons update the label, and the close button exits the app.
 - The framebuffer has 4-bit gray default mode, 32-bit color mode and a 16-entry color ramp. RAM is sparse (allocated in 4 KiB pages), up to 2 GB, and `--ram` accepts `G`.
@@ -68,7 +69,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 - [x] Screen mode runner options: `--color` starts in color mode and `--gray` starts in gray mode for one run. They override `mode` in the `settings` file without changing it and cannot be used together; both also work in `sver debug`. Verified under Xvfb: `--color` started the monitor app showing `color` and the balls app showed colored balls, `--gray` with a `mode=color` settings file started in gray mode showing `gray`, and repeated or mixed mode flags printed `sver: use at most one --color or --gray`.
 - [x] Task bar `Apps` menu and `--run <app>` start option; the kernel keeps an idle desktop when no app runs. Apps sleep while they wait for events, and the host skips unchanged present frames.
 - [x] In-window menu bars (`menubar_set`, `WINDOW_EVENT_MENU`): host-drawn 16px bar below the title bar, popup menus, mouse and key selection, and Editor's `File` menu with `Save` and `Close`.
-- [x] Check boxes and radio buttons (`control_set_checked`, `control_get_checked`, `control_set_group`): click or Enter/Space toggles or selects and sends a change event; radios group by a group id in one window; Settings uses a Gray/Color radio pair. Tab focus between window controls is deferred until a tab order policy and mechanism exist.
+- [x] Check boxes and radio buttons (`control_set_checked`, `control_get_checked`, `control_set_group`): click or Enter/Space toggles or selects and sends a change event; radios group by a group id in one window; Settings uses a Gray/Color radio pair. Tab focus between window controls is decided (creation order) and listed in milestone 11.
 - [x] C desktop app runtime and headers (`programs/c/app/`) and the `programs/c/hello-app/` example with built-in controls. Verified under Xvfb.
 - [x] Boot apps from the volume file `boot` (one app id per line): an image starts Editor (or any listed app) at boot without `--run`.
 - [x] Boot to the shell when the shell exists: the volume file `boot` lists `shell` like any app; without a `boot` file the desktop stays empty.
@@ -107,10 +108,9 @@ Needs the host millisecond clock first.
 - [x] Performance measurement tooling: `--stats` prints a summary at exit and `--stats-file <file>` appends one tab-separated line for comparison. It shows run time, instructions and instructions per second, frames shown with mean frame time and 1% / 0.1% low frame times (with their rates), host CPU use, host peak memory and boot time to the first shown frame. Normal runs only; the debugger rejects both options. Verified under Xvfb at 1024x768: the hello program halted with 65626 steps (about 5M/s), 0 frames and no boot time; a kernel boot with Shell showed 2 frames, CPU 1.9% and 107 MB peak; a kernel boot with Bouncing Balls ran 6 s at 60 fps with 352 frames, 16.71 ms mean, 1% low 27.93 ms and 0.1% low 31.54 ms, 4.6M steps/s and CPU 70.2%. The stats file kept a header and both records.
 - [ ] Use the tooling on the Pi Zero at each test size and screen mode to find what to optimize before tuning.
 
-### 9. Lua - not started
+### 9. Lua - parked
 
-- [ ] Lua 5.4 runtime as a system app, with the same permission checks as native apps.
-- [ ] REPL tab in the editor.
+- [ ] Lua is parked by decision. Revisit after the milestone 11 work and pick the VM side or the host side; see `DESIGN.md`. A REPL tab in the editor is a later extra.
 
 ### 10. Later
 
@@ -123,6 +123,20 @@ Needs the host millisecond clock first.
 - [ ] UDP and HTTP helpers.
 - [ ] Bare metal.
 
+### 11. Usability plan (decided 2026-12-23) - not started
+
+- [ ] 1. Host frame clock: `frame_ms` (44) and `request::FRAME_MS` (22). The host shows at one shared frame deadline and holds an early present to it; `--clockspeed` chunks use the same 60 Hz display clock. Balls and Breakout wait on `frame_ms` instead of a fixed 16 ms and still use `clock_millis` for motion. Check smooth motion under Xvfb with no double wait or skipped frames.
+- [ ] 2. Runner `--time-limit <seconds>` for normal runs and `scripts/budget-check.sh`: each stock app alone at `--clockspeed 4M`, about 5 s, `--stats`; pass at at least 59.8 fps and mean frame time at most 16.7 ms. Measure first (16 KiB draw-list staging copy on present, trap/timer path, wait/wake), then tune. Add per-process step counts only if the split is unclear. RVC stays planned.
+- [ ] 3. Theme table in the host UI service and desktop/theme keys in `settings`; `SETTINGS_MAX` 256 to 512; slider control kind 9 with `control_set_slider` (47), `control_get_slider` (48) and `control_set_slider_value` (49); gray and RGB picker dialog kinds 3 and 4 with a 5-word dialog descriptor; `theme_preview` (51), `theme_set` (50) and `request::SET_THEME` (21).
+- [ ] 4. Layout kit: row and column containers (kinds 10 and 11), 8-word `control_set` descriptor with parent, padding, spacing and anchors, Tab/Shift+Tab focus in creation order, arrow keys stay in one control.
+- [ ] 5. Host file dialog: `file_dialog` (45), `request::FILE_DIALOG` (23), `WINDOW_EVENT_FILE_DIALOG` (10), `file_dialog_path` (46) and `request::FILE_DIALOG_PATH` (24); start in the app folder, `host/` only with `share`, overwrite confirm on save.
+- [ ] 6. Redo Shell, Files and Editor on the layout kit and file dialog; Editor keeps a changed flag and asks to save when a close event arrives while changed.
+- [ ] 7. Launcher overlay on Super with a text filter and recent apps; manifest `category`; categories in the `seVer` task bar menu; manifest `icon` and 16x16 4bpp icon files, stock icons and `sver app build` copying the icon; rename `Apps` to `seVer` with `Settings`, `About` and `Quit`; graceful Quit.
+- [ ] 8. Window menu and per-window integer zoom in the compositor (1x to 4x, only zooms that fit above the task bar); mouse input maps back to client coordinates.
+- [ ] 9. One Settings app with pages Display, Desktop & Theme, Apps and About; Keep/Revert preview after 10 seconds; Monitor stays its own app.
+- [ ] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED` (`0xFFFF_FFF4`), first-launch Allow/Deny dialog, trusted stock id list, request header app index and `FILE_APP` register at `0x1000_0520`, Settings Apps page controls.
+- Lua is parked (milestone 9 on hold). There is no Alt+Tab (by choice).
+
 ## Next step
 
-Next: the Tab focus order policy, then the Pi Zero runs with the performance tooling. Host window placement is deferred.
+Next: milestone 11 item 1, the host frame clock. Pi Zero runs wait until the 4M budget work is done. Host window placement is deferred.

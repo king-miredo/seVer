@@ -72,6 +72,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `ROADMAP.md`: status and milestones only.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
+- `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
 
 ## Repo map
 
@@ -99,6 +100,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `programs/c/` | - | Small C runtime: bare-metal headers, startup and `programs/c/hello/` example; desktop app headers, startup and `programs/c/hello-app/` example in `programs/c/app/`. |
 | `scripts/` | - | Helper scripts for local checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
+| `MEMORY.md` | - | Agent working notes: host gotchas, checks, pitfalls. Not design. |
 | `DESIGN.md` | - | Current decisions. |
 | `ROADMAP.md` | - | Milestones and current status. |
 | `seVer-design-doc` | - | Original notes and working history. |
