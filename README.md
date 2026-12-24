@@ -640,14 +640,18 @@ scale in use. `Undo` drops unapplied edits; `Reset` puts the defaults into
 the fields without applying them. The task bar at the bottom has an `Apps`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
-click the `x` close box to close it. Editor has a `File` menu bar with `Save` and `Close`. Click `File` to open
+click the `x` close box to close it. Editor has a `File` menu bar with `Open`, `Save`, `Save as` and `Close`. Click `File` to open
 it, click an item to run it, or press Escape to close it. Editor uses system
-controls: a path label, a multi-line text area, a status label and a `Save`
-button. Click the text area and type ASCII text, use Enter for a new line,
+controls: a path label, a multi-line text area, a status label and `Open` and
+`Save` buttons. Click the text area and type ASCII text, use Enter for a new line,
 Backspace/Delete, arrow keys, Home/End, PageUp/PageDown, and Ctrl+S, `Save`
 or `File` > `Save` to save. Shift with those keys or a mouse drag selects
 text; Ctrl+A selects all, and Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste
-with the host clipboard. `File` > `Close` closes the editor. The text area
+with the host clipboard. `Open` (or Ctrl+O, or `File` > `Open`) shows the host
+file dialog; click a folder and submit to enter it, click a file and submit
+to open it. `File` > `Save as` (or Ctrl+Shift+S) shows the same dialog to pick
+a new name; it asks Yes/No before it overwrites an existing file. `File` >
+`Close` closes the editor. The text area
 shows a scrollbar when the text is longer than the view: use its arrow
 buttons, drag the thumb or click the track to scroll. It opens its launch
 argument or `notes.txt`. Files uses system controls: a path label, a

@@ -2,7 +2,7 @@
 //!
 //! Opens the launch argument path (or `notes.txt`), edits up to 8 KiB of text
 //! in a system text area control, and saves with Ctrl+S, the Save button or
-//! the File menu.
+//! the File menu. Open and Save as use the host file dialog.
 
 #![no_std]
 #![no_main]
@@ -24,8 +24,12 @@ const PATH_ID: u32 = 1;
 const STATUS_ID: u32 = 2;
 const SAVE_ID: u32 = 3;
 const TEXT_ID: u32 = 4;
+const OPEN_ID: u32 = 5;
 const MENU_SAVE: u32 = 1;
 const MENU_CLOSE: u32 = 2;
+const MENU_OPEN: u32 = 3;
+const MENU_SAVE_AS: u32 = 4;
+const DIALOG_NONE: u32 = 0;
 
 struct Editor {
     path: [u8; PATH_MAX],
@@ -34,6 +38,8 @@ struct Editor {
     len: usize,
     status: [u8; STATUS_MAX],
     status_len: usize,
+    /// Kind of the open file dialog, or `DIALOG_NONE`.
+    dialog: u32,
 }
 
 /// Longest prefix of `bytes` up to `max` bytes that ends on a UTF-8 boundary.
@@ -54,6 +60,7 @@ impl Editor {
             len: 0,
             status: [0; STATUS_MAX],
             status_len: 0,
+            dialog: DIALOG_NONE,
         }
     }
 
@@ -176,8 +183,59 @@ impl Editor {
         self.set_status(b"saved");
     }
 
-    /// Returns true when the key saved the file.
-    fn handle_key(&mut self, event: u32) -> bool {
+    /// Open the host file dialog for Open or Save as.
+    fn begin_dialog(&mut self, window: &Window, kind: u32) {
+        if self.dialog != DIALOG_NONE {
+            return;
+        }
+        let title = if kind == syscall::FILE_DIALOG_OPEN {
+            &b"Open file"[..]
+        } else {
+            &b"Save file"[..]
+        };
+        if window.file_dialog(kind, title).is_ok() {
+            self.dialog = kind;
+            if kind == syscall::FILE_DIALOG_OPEN {
+                self.set_status(b"choose a file");
+            } else {
+                self.set_status(b"choose a name");
+            }
+        } else {
+            self.set_status(b"dialog failed");
+        }
+    }
+
+    /// Apply the file dialog result. Returns true when the view must refresh.
+    fn handle_file_dialog(&mut self, window: &Window, chosen: bool) -> bool {
+        let kind = self.dialog;
+        self.dialog = DIALOG_NONE;
+        if kind == DIALOG_NONE {
+            return false;
+        }
+        if !chosen {
+            self.clear_status();
+            return true;
+        }
+        let mut path = [0u8; PATH_MAX];
+        let count = match window.file_dialog_path(&mut path) {
+            Ok(count) if count > 0 && count < PATH_MAX => count,
+            _ => {
+                self.set_status(b"path failed");
+                return true;
+            }
+        };
+        self.path[..count].copy_from_slice(&path[..count]);
+        self.path_len = count;
+        if kind == syscall::FILE_DIALOG_OPEN {
+            self.load();
+        } else {
+            self.save();
+        }
+        true
+    }
+
+    /// Returns true when the key changed the view or saved the file.
+    fn handle_key(&mut self, window: &Window, event: u32) -> bool {
         let flags = event_flags(event);
         if flags & key_flag::RELEASED != 0 {
             return false;
@@ -186,8 +244,16 @@ impl Editor {
             return false;
         }
         let character = event_character(event);
+        if character == b'o' as u32 || character == b'O' as u32 {
+            self.begin_dialog(window, syscall::FILE_DIALOG_OPEN);
+            return true;
+        }
         if character == b's' as u32 || character == b'S' as u32 {
-            self.save();
+            if flags & key_flag::SHIFT != 0 {
+                self.begin_dialog(window, syscall::FILE_DIALOG_SAVE);
+            } else {
+                self.save();
+            }
             return true;
         }
         false
@@ -207,16 +273,22 @@ fn push_bytes(buf: &mut [u8], len: &mut usize, bytes: &[u8]) {
     *len += bytes.len();
 }
 
-/// Build the Editor menu bar definition: File -> Save, Close.
+/// Build the Editor menu bar definition: File -> Open, Save, Save as, Close.
 fn build_menubar(buf: &mut [u8]) -> usize {
     let mut len = 0usize;
     push_u32(buf, &mut len, 1);
     push_u32(buf, &mut len, 4);
     push_bytes(buf, &mut len, b"File");
-    push_u32(buf, &mut len, 2);
+    push_u32(buf, &mut len, 4);
+    push_u32(buf, &mut len, MENU_OPEN);
+    push_u32(buf, &mut len, 4);
+    push_bytes(buf, &mut len, b"Open");
     push_u32(buf, &mut len, MENU_SAVE);
     push_u32(buf, &mut len, 4);
     push_bytes(buf, &mut len, b"Save");
+    push_u32(buf, &mut len, MENU_SAVE_AS);
+    push_u32(buf, &mut len, 7);
+    push_bytes(buf, &mut len, b"Save as");
     push_u32(buf, &mut len, MENU_CLOSE);
     push_u32(buf, &mut len, 5);
     push_bytes(buf, &mut len, b"Close");
@@ -237,8 +309,9 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.set_menubar(&menubar[..menubar_len]);
     let _ = window.control_set(LABEL, PATH_ID, 8, 4, 384, 16, b"");
     let _ = window.control_set(TEXT_AREA, TEXT_ID, 4, 24, 392, 188, b"");
-    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 320, 16, b"");
-    let _ = window.control_set(BUTTON, SAVE_ID, 336, 220, 56, 20, b"Save");
+    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 272, 16, b"");
+    let _ = window.control_set(BUTTON, OPEN_ID, 288, 220, 48, 20, b"Open");
+    let _ = window.control_set(BUTTON, SAVE_ID, 340, 220, 48, 20, b"Save");
     // Draw the window background once; the host draws the controls.
     list.begin(handle);
     list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(5));
@@ -277,17 +350,37 @@ pub extern "C" fn sver_main() -> ! {
                         editor.save();
                         editor.show_status(&window);
                         changed = true;
-                    }
-                }
-                Ok(Some(Event::Key(word))) => {
-                    if editor.handle_key(word) {
+                    } else if control == OPEN_ID {
+                        editor.begin_dialog(&window, syscall::FILE_DIALOG_OPEN);
                         editor.show_status(&window);
                         changed = true;
                     }
                 }
+                Ok(Some(Event::Key(word))) => {
+                    if editor.handle_key(&window, word) {
+                        editor.show_status(&window);
+                        changed = true;
+                    }
+                }
+                Ok(Some(Event::FileDialog { chosen })) => {
+                    if editor.handle_file_dialog(&window, chosen) {
+                        editor.show_path(&window);
+                        editor.show_status(&window);
+                        let _ = window.control_set_text(TEXT_ID, &editor.text[..editor.len]);
+                        changed = true;
+                    }
+                }
                 Ok(Some(Event::Menu { id })) => {
-                    if id == MENU_SAVE {
+                    if id == MENU_OPEN {
+                        editor.begin_dialog(&window, syscall::FILE_DIALOG_OPEN);
+                        editor.show_status(&window);
+                        changed = true;
+                    } else if id == MENU_SAVE {
                         editor.save();
+                        editor.show_status(&window);
+                        changed = true;
+                    } else if id == MENU_SAVE_AS {
+                        editor.begin_dialog(&window, syscall::FILE_DIALOG_SAVE);
                         editor.show_status(&window);
                         changed = true;
                     } else if id == MENU_CLOSE {
