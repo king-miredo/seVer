@@ -564,8 +564,8 @@ mkdir -p /tmp/sver-breakout
 
 The game opens in a 400x280 window on the `GAME OVER` screen with five rows
 of bricks. Space or Enter (or a left click) starts a game. Move the paddle with
-Left/Right, A/D or the mouse. Space or Enter (or a left click) starts a new
-game after a win or a loss. The score and lives show at the top. Click the `x`
+Left/Right, A/D or the mouse. P pauses and resumes a game. Space or Enter (or
+a left click) starts a new game after a win or a loss. The score and lives show at the top. Click the `x`
 close box to exit.
 
 To try the resource monitor, build and install `apps/monitor`:

@@ -6,7 +6,8 @@
 //! for the next draw window or an earlier event. The game opens on the game
 //! over screen with all bricks
 //! in place. Move the paddle with Left/Right, A/D or the mouse. Space or Enter
-//! starts a new game from the start screen or after a win or a loss.
+//! starts a new game from the start screen or after a win or a loss. P pauses
+//! and resumes a game.
 
 #![no_std]
 #![no_main]
@@ -73,6 +74,7 @@ enum State {
 #[derive(Clone, Copy)]
 struct Game {
     state: State,
+    paused: bool,
     paddle_x: i32,
     ball_x: i32,
     ball_y: i32,
@@ -122,6 +124,7 @@ fn place_ball(game: &mut Game) {
 
 fn reset_game(game: &mut Game) {
     game.state = State::Playing;
+    game.paused = false;
     game.bricks = [true; BRICKS];
     game.score = 0;
     game.lives = START_LIVES;
@@ -133,6 +136,7 @@ fn reset_game(game: &mut Game) {
 fn new_game() -> Game {
     Game {
         state: State::Lost,
+        paused: false,
         paddle_x: ((WIN_W - PADDLE_W) / 2) << Q,
         ball_x: 0,
         ball_y: 0,
@@ -163,6 +167,10 @@ fn handle_key(game: &mut Game, event: u32) {
     if released {
         return;
     }
+    if (character == b'p' as u32 || character == b'P' as u32) && game.state == State::Playing {
+        game.paused = !game.paused;
+        return;
+    }
     if (code == key_code::ENTER || character == b' ' as u32) && game.state != State::Playing {
         reset_game(game);
     }
@@ -172,7 +180,7 @@ fn handle_mouse(game: &mut Game, x: i32, buttons: u32) {
     let left_now = buttons & mouse_button::LEFT != 0;
     let left_before = game.mouse_prev & mouse_button::LEFT != 0;
     game.mouse_prev = buttons;
-    if game.state == State::Playing {
+    if game.state == State::Playing && !game.paused {
         let max_x = WIN_W - PADDLE_W;
         game.paddle_x = (x - PADDLE_W / 2).clamp(0, max_x) << Q;
     }
@@ -182,7 +190,7 @@ fn handle_mouse(game: &mut Game, x: i32, buttons: u32) {
 }
 
 fn step(game: &mut Game, dt_ms: u64) {
-    if game.state != State::Playing {
+    if game.state != State::Playing || game.paused {
         return;
     }
     let dt = dt_ms.min(MAX_DT_MS) as i64;
@@ -385,6 +393,7 @@ fn draw(list: &mut DrawList, handle: u32, game: &Game) {
     list.text(x, 4, COL_TEXT, &lives[..lives_len], 1);
 
     match game.state {
+        State::Playing if game.paused => draw_message(list, b"PAUSED", b"P TO RESUME"),
         State::Playing => {}
         State::Won => draw_message(list, b"YOU WIN!", b"SPACE TO RESTART"),
         State::Lost => draw_message(list, b"GAME OVER", b"SPACE TO RESTART"),
