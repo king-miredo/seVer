@@ -171,6 +171,15 @@ pub const CLIP_GET: u32 = 43;
 /// `WINDOW_WAIT_EVENT` timeout set to this value, handles events, draws and
 /// presents.
 pub const FRAME_MS: u32 = 44;
+/// Open a host file dialog for window `a0`. `a1` is the kind (`FILE_DIALOG_OPEN`
+/// or `FILE_DIALOG_SAVE`), `a2` is the title address and `a3` the title length
+/// (0 to 31). The dialog starts in the app folder `apps/<id>`. The result
+/// arrives later as a `WINDOW_EVENT_FILE_DIALOG` event. Returns 0 or an error.
+pub const FILE_DIALOG: u32 = 45;
+/// Copy the chosen path from the last finished file dialog for window `a0`
+/// into the user buffer at `a1`, length `a2`. Returns the byte count or an
+/// error. The path is relative to the volume root and at most 255 bytes.
+pub const FILE_DIALOG_PATH: u32 = 46;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -200,6 +209,10 @@ pub const DIALOG_BUTTON_YES: u32 = 2;
 pub const DIALOG_BUTTON_NO: u32 = 4;
 /// Dialog button mask bit and answer for a confirm dialog: Cancel.
 pub const DIALOG_BUTTON_CANCEL: u32 = 8;
+/// File dialog kind: open an existing file.
+pub const FILE_DIALOG_OPEN: u32 = 1;
+/// File dialog kind: choose a name to save a file.
+pub const FILE_DIALOG_SAVE: u32 = 2;
 /// The host file operation failed, or the runner has no host folder.
 pub const ERR_IO: u32 = u32::MAX - 8;
 /// No free file descriptor or host file handle is available.
@@ -242,6 +255,9 @@ pub const WINDOW_EVENT_DIALOG: u32 = 8;
 /// A menu bar item was chosen. Word 1 is the item ID given in the menu bar
 /// definition; words 2 and 3 are 0.
 pub const WINDOW_EVENT_MENU: u32 = 9;
+/// A file dialog finished. Word 1 is 1 for a chosen path or 0 for cancel;
+/// words 2 and 3 are 0. Read the path with `file_dialog_path`.
+pub const WINDOW_EVENT_FILE_DIALOG: u32 = 10;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -697,6 +713,33 @@ pub fn menubar_set(window: u32, data: &[u8]) -> u32 {
 /// `buttons` is 0 for alert or a mask of `DIALOG_BUTTON_YES`,
 /// `DIALOG_BUTTON_NO` and `DIALOG_BUTTON_CANCEL` for confirm. Returns 0 or an
 /// error. The answer arrives as a `WINDOW_EVENT_DIALOG` event.
+/// Open a host file dialog for `window`. `kind` is `FILE_DIALOG_OPEN` or
+/// `FILE_DIALOG_SAVE`. Returns 0 or an error; the result arrives as a
+/// `WINDOW_EVENT_FILE_DIALOG` event.
+#[cfg(target_arch = "riscv32")]
+pub fn file_dialog(window: u32, kind: u32, title: &[u8]) -> u32 {
+    call(
+        FILE_DIALOG,
+        window,
+        kind,
+        title.as_ptr() as u32,
+        title.len() as u32,
+    )
+}
+
+/// Copy the chosen path from the last finished file dialog for `window` into
+/// `buf`. Returns the byte count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_dialog_path(window: u32, buf: &mut [u8]) -> u32 {
+    call(
+        FILE_DIALOG_PATH,
+        window,
+        buf.as_mut_ptr() as u32,
+        buf.len() as u32,
+        0,
+    )
+}
+
 #[cfg(target_arch = "riscv32")]
 pub fn dialog_request(window: u32, kind: u32, buttons: u32, title: &[u8], message: &[u8]) -> u32 {
     let desc = [

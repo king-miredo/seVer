@@ -31,8 +31,8 @@ mod imp {
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
-        WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
-        WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
+        WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -283,6 +283,11 @@ mod imp {
         Menu {
             id: u32,
         },
+        /// A file dialog finished. `chosen` is true when a path was chosen;
+        /// read it with `file_dialog_path`.
+        FileDialog {
+            chosen: bool,
+        },
     }
 
     /// A handle to one app window.
@@ -424,6 +429,25 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Open a host file dialog. `kind` is `abi::syscall::FILE_DIALOG_OPEN`
+        /// or `abi::syscall::FILE_DIALOG_SAVE`. The result arrives as an
+        /// `Event::FileDialog` event.
+        pub fn file_dialog(&self, kind: u32, title: &[u8]) -> Result<(), u32> {
+            let result = syscall::file_dialog(self.handle, kind, title);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the path chosen in the last finished file dialog into `buf`.
+        /// Returns the byte count.
+        pub fn file_dialog_path(&self, buf: &mut [u8]) -> Result<usize, u32> {
+            let result = syscall::file_dialog_path(self.handle, buf);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result as usize)
+            }
+        }
+
         /// Show a modal alert dialog with one OK button.
         pub fn alert(&self, title: &[u8], message: &[u8]) -> Result<(), u32> {
             let result = syscall::dialog_request(self.handle, DIALOG_ALERT, 0, title, message);
@@ -494,6 +518,9 @@ mod imp {
                 },
                 WINDOW_EVENT_DIALOG => Event::Dialog { button: record[1] },
                 WINDOW_EVENT_MENU => Event::Menu { id: record[1] },
+                WINDOW_EVENT_FILE_DIALOG => Event::FileDialog {
+                    chosen: record[1] == 1,
+                },
                 _ => return Ok(None),
             };
             Ok(Some(event))

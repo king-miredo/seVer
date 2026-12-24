@@ -21,7 +21,7 @@
 
 use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
-use sver_abi::app::APP_ARG_MAX;
+use sver_abi::app::{APP_ARG_MAX, APP_ID_MAX};
 use sver_abi::console;
 use sver_abi::syscall::{
     APP_ARG, APP_LAUNCH, APP_WAIT, CLIP_GET, CLIP_SET, CLOCK_MILLIS, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
@@ -29,8 +29,9 @@ use sver_abi::syscall::{
     CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_PREVIEW_RAMP,
     DISPLAY_SET_GEOMETRY, DISPLAY_SET_MODE, DISPLAY_SET_RAMP, DRAW_SUBMIT, ERR_BAD_BUFFER,
-    ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FRAME_MS, INFO_TEXT,
-    FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET, WINDOW_CREATE,
+    ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_PATH,
+    FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
+    WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
 use sver_abi::{
@@ -135,6 +136,9 @@ struct Process {
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
+    /// App table folder id of this process.
+    app_id: [u8; APP_ID_MAX],
+    app_id_len: u32,
 }
 
 impl Process {
@@ -160,6 +164,8 @@ impl Process {
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
+            app_id: [0; APP_ID_MAX],
+            app_id_len: 0,
         }
     }
 }
@@ -712,6 +718,24 @@ fn handle_syscall(frame: *mut TrapFrame) {
         ),
         MENUBAR_SET => {
             window::menubar_set(current, root_pa(state, current), arg0, arg1, arg2)
+        }
+        FILE_DIALOG => {
+            let app_id_len = state.processes[current].app_id_len as usize;
+            let mut app_id = [0u8; APP_ID_MAX];
+            app_id[..app_id_len]
+                .copy_from_slice(&state.processes[current].app_id[..app_id_len]);
+            window::file_dialog(
+                current,
+                root_pa(state, current),
+                arg0,
+                arg1,
+                arg2,
+                arg3,
+                &app_id[..app_id_len],
+            )
+        }
+        FILE_DIALOG_PATH => {
+            window::file_dialog_path(current, root_pa(state, current), arg0, arg1, arg2)
         }
         FILE_OPEN => files::open(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),

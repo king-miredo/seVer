@@ -76,6 +76,8 @@ pub const CONTROL_TEXT_MAX: usize = 255;
 pub const TEXT_AREA_TEXT_MAX: usize = 8192;
 /// Largest dialog title length in bytes.
 pub const DIALOG_TITLE_MAX: usize = 31;
+/// Largest file dialog title length in bytes.
+pub const FILE_DIALOG_TITLE_MAX: usize = 31;
 /// Largest dialog message length in bytes.
 pub const DIALOG_MESSAGE_MAX: usize = 160;
 /// Largest control id. Id 0 is invalid.
@@ -286,6 +288,18 @@ pub mod request {
     /// window. If the current window is open, the host skips it and replies
     /// for the next one. No arguments.
     pub const FRAME_MS: u32 = 22;
+    /// Open a file dialog for `handle`. `arg0` is the kind (1 open, 2 save),
+    /// `arg1` is the title byte length, `arg2` is the app id byte length, and
+    /// data word `REQUEST_HEADER_WORDS` is the guest physical address of the
+    /// title bytes followed by the app id bytes in kernel RAM. The host replies
+    /// 1 when it opened the dialog and 0 when it rejected it.
+    pub const FILE_DIALOG: u32 = 23;
+    /// Read the chosen path from the last finished file dialog for `handle`.
+    /// `arg0` is the buffer capacity. Data word `REQUEST_HEADER_WORDS` is the
+    /// guest physical address of the buffer in kernel RAM. The host writes the
+    /// path there and replies with its byte count, `ERR_BAD_COMMAND` when no
+    /// path is chosen, or `ERR_TOO_SMALL` when the capacity is too small.
+    pub const FILE_DIALOG_PATH: u32 = 24;
 }
 
 /// Time before a frame deadline at which the draw window opens, in
@@ -326,6 +340,8 @@ mod tests {
         assert_eq!(request::CLIP_SET, 19);
         assert_eq!(request::CLIP_GET, 20);
         assert_eq!(request::FRAME_MS, 22);
+        assert_eq!(request::FILE_DIALOG, 23);
+        assert_eq!(request::FILE_DIALOG_PATH, 24);
         assert_eq!(FRAME_MARGIN_MS, 6);
     }
 

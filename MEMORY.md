@@ -81,10 +81,19 @@ that makes a note stale.
 - The UI request header is `[opcode, owner, handle, arg0, arg1, arg2, arg3, 0]`.
   `owner` is the kernel process slot index, not the app id. Header word 7 is
   spare now and is planned for the app table index.
-- UI request opcodes go through `FRAME_MS` (22). Planned opcodes start at 23.
-  Syscall numbers go through `frame_ms` (44); planned calls start at 45. Errors
-  are down to `ERR_NO_FIT` (`0xFFFF_FFF5`); `ERR_DENIED` (`0xFFFF_FFF4`) is
-  planned.
+- UI request opcodes go through `FILE_DIALOG_PATH` (24). Planned opcodes
+  start at 25. Syscall numbers go through `file_dialog_path` (46); planned
+  calls start at 47 (`control_set_slider`). Errors are down to `ERR_NO_FIT`
+  (`0xFFFF_FFF5`); `ERR_DENIED` (`0xFFFF_FFF4`) is planned.
+- Host file dialog (milestone 11 item 3): the kernel stores the app id per
+  process and sends it with `request::FILE_DIALOG` (23) after the title bytes
+  in the staging buffer. The host dialog reads the volume through `Bus::ui_list`
+  and `Bus::ui_stat`. It shows `host/` whenever a share is mounted because
+  capabilities are not built yet; the `share` check comes with item 10. The
+  dialog has a list and a name field (user choice 2026-12-24): a click fills
+  the name field, submitting a folder name opens the folder, and there is no
+  new-folder button. Chosen paths live in `UiService::file_dialog_paths` until
+  the next `file_dialog` request or window close.
 - The display clock lives in `UiService` (`runner/src/ui.rs`, `FramePace`).
   Show deadlines sit on a fixed grid from when it starts. `frame_ms` returns
   the whole milliseconds to the next draw window (deadline minus

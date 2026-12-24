@@ -601,6 +601,8 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), Ap
     process.active = true;
     process.arg[..arg.len()].copy_from_slice(arg);
     process.arg_len = arg.len() as u32;
+    process.app_id[..id.len()].copy_from_slice(id);
+    process.app_id_len = id.len() as u32;
     process.user_pages = user_pages;
     let state = unsafe { &mut *STATE.0.get() };
     let id = state.next_id;

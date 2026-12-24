@@ -10,15 +10,16 @@ use core::cell::UnsafeCell;
 
 use sver_abi::clip;
 use sver_abi::draw::{self, HEADER_WORDS};
+use sver_abi::file::FILE_PATH_MAX;
 use sver_abi::info;
 use sver_abi::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, DIALOG_CONFIRM,
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_TOO_SMALL, WINDOW_EVENT_BYTES,
-    WINDOW_TITLE_MAX, is_error,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
+    FILE_DIALOG_SAVE, WINDOW_EVENT_BYTES, WINDOW_TITLE_MAX, is_error,
 };
 use sver_abi::ui::{
     CONTROL_ID_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
-    MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
+    FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
     UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event, text_mode,
@@ -1035,6 +1036,104 @@ pub fn menubar_set(
     } else {
         ERR_BAD_COMMAND
     }
+}
+
+/// Copy kernel bytes into the staging buffer at `offset`.
+fn stage_write_bytes(offset: usize, bytes: &[u8]) {
+    let stage = stage_ptr();
+    for (index, &byte) in bytes.iter().enumerate() {
+        // SAFETY: the caller keeps offset + bytes.len() within the stage.
+        unsafe {
+            core::ptr::write_volatile(stage.add(offset + index), byte);
+        }
+    }
+}
+
+/// Ask the host UI service to open a file dialog for the window owned by
+/// `owner`. The title and app id go into the shared staging buffer. Returns 0
+/// or an error.
+pub fn file_dialog(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    kind: u32,
+    title_ptr: u32,
+    title_len: u32,
+    app_id: &[u8],
+) -> u32 {
+    if (kind != FILE_DIALOG_OPEN && kind != FILE_DIALOG_SAVE)
+        || title_len as usize > FILE_DIALOG_TITLE_MAX
+        || title_len as usize > REQUEST_TITLE_MAX
+        || app_id.len() > STAGE_BYTES
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let title_len = title_len as usize;
+    if title_len + app_id.len() > STAGE_BYTES {
+        return ERR_BAD_COMMAND;
+    }
+    if title_len > 0 && !crate::copy_user_bytes(root_pa, title_ptr, title_len as u32, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    if !stage_text_valid(0, title_len) {
+        return ERR_BAD_COMMAND;
+    }
+    stage_write_bytes(title_len, app_id);
+    let mut words = request_header(
+        request::FILE_DIALOG,
+        owner,
+        handle,
+        kind,
+        title_len as u32,
+        app_id.len() as u32,
+        0,
+    );
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Copy the chosen path from the last file dialog for the window owned by
+/// `owner` into the user buffer at `ptr`, length `len`. Returns the byte count
+/// or an error.
+pub fn file_dialog_path(owner: usize, root_pa: u32, handle: u32, ptr: u32, len: u32) -> u32 {
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let capacity = len.min(FILE_PATH_MAX as u32);
+    if capacity > 0 && !crate::user_range_writable(root_pa, ptr, capacity) {
+        return ERR_BAD_BUFFER;
+    }
+    let words = request_header(
+        request::FILE_DIALOG_PATH,
+        owner,
+        handle,
+        capacity,
+        0,
+        0,
+        0,
+    );
+    let mut words = words;
+    words[REQUEST_HEADER_WORDS] = stage_addr();
+    let reply = post_and_wait(&words);
+    if is_error(reply) {
+        return reply;
+    }
+    if reply > len {
+        return ERR_TOO_SMALL;
+    }
+    if reply > 0 && !crate::copy_bytes_to_user(root_pa, stage_ptr(), ptr, reply) {
+        return ERR_BAD_BUFFER;
+    }
+    reply
 }
 
 /// Ask the host UI service to show a modal dialog for the window owned by

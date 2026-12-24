@@ -586,6 +586,22 @@ impl Bus {
         self.files.is_some()
     }
 
+    /// Stat a volume path for the host UI service (file dialogs).
+    pub fn ui_stat(&mut self, path: &str) -> Result<FileStat, FileError> {
+        match self.files.as_mut() {
+            Some(files) => files.stat(path),
+            None => Err(FileError::NotFound),
+        }
+    }
+
+    /// List a volume folder for the host UI service (file dialogs).
+    pub fn ui_list(&mut self, path: &str) -> Result<Vec<DirEntry>, FileError> {
+        match self.files.as_mut() {
+            Some(files) => files.list(path),
+            None => Err(FileError::NotFound),
+        }
+    }
+
     pub fn ram_size(&self) -> usize {
         self.ram.len()
     }

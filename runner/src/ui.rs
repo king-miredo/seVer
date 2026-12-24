@@ -10,25 +10,27 @@ use std::time::{Duration, Instant};
 
 use sver_vm::clip;
 use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
+use sver_vm::file::FILE_PATH_MAX;
 use sver_vm::info;
 use sver_vm::input::{event_character, event_code, event_flags, key_code, key_flag, mouse_button};
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL, WINDOW_EVENT_CHANGE,
-    WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
-    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
+    FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG,
+    WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
+    WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
     APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
-    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FRAME_MARGIN_MS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX,
-    MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX,
-    REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ,
-    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
+    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
+    LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
+    MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
+    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
     UI_EVENT_RING, UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset,
     request, request_slot_offset, system_event, text_mode,
 };
-use sver_vm::{Bus, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
+use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
 const MAX_WINDOWS: usize = 8;
 const TITLE_MAX: usize = 31;
@@ -57,6 +59,11 @@ const DIALOG_PAD: u32 = 8;
 const DIALOG_BUTTON_H: u32 = 20;
 const DIALOG_BUTTON_GAP: i32 = 8;
 const DIALOG_BUTTON_PAD: u32 = 8;
+const FILE_DIALOG_W: u32 = 320;
+const FILE_DIALOG_PAD: u32 = 8;
+const FILE_DIALOG_ROWS: usize = 8;
+const FILE_DIALOG_ROW_H: u32 = 16;
+const FILE_DIALOG_FIELD_H: u32 = 20;
 
 #[derive(Clone, Copy)]
 struct Control {
@@ -126,6 +133,31 @@ struct Dialog {
     message: [u8; DIALOG_MESSAGE_MAX],
     message_len: usize,
     /// Focused button index in the dialog's button list.
+    focus: usize,
+}
+
+/// One entry in an open file dialog folder list.
+struct FileDialogEntry {
+    name: String,
+    kind: FileKind,
+}
+
+/// One open host file dialog.
+struct FileDialog {
+    window: u32,
+    kind: u32,
+    title: [u8; DIALOG_TITLE_MAX],
+    title_len: usize,
+    dir: String,
+    entries: Vec<FileDialogEntry>,
+    selected: Option<usize>,
+    top: usize,
+    name: Vec<u8>,
+    /// True while the overwrite question is shown.
+    overwrite: bool,
+    /// Focused button of the overwrite question: 0 Yes, 1 No.
+    confirm_focus: usize,
+    /// Focused button of the dialog: 0 primary, 1 Cancel.
     focus: usize,
 }
 
@@ -519,6 +551,9 @@ pub struct UiService {
     scrolls: Vec<ScrollAreaState>,
     text_areas: Vec<TextAreaState>,
     dialogs: Vec<Dialog>,
+    file_dialogs: Vec<FileDialog>,
+    /// Chosen path from the last finished file dialog, per window.
+    file_dialog_paths: Vec<(u32, Vec<u8>)>,
     scroll_drag: u32,
     scroll_drag_control: u32,
     scroll_drag_offset: i32,
@@ -739,36 +774,76 @@ impl UiService {
                     text_scroll,
                 });
             }
-            let dialog = self.dialog_index_for_window(handle).map(|dialog_index| {
-                let dialog = &self.dialogs[dialog_index];
-                let (values, count) = dialog_buttons(dialog);
-                let buttons: Vec<String> = values[..count]
-                    .iter()
-                    .map(|&button| {
-                        String::from_utf8_lossy(dialog_button_label(button)).into_owned()
+            let dialog = if let Some(file_index) = self.file_dialog_index_for_window(handle) {
+                let file_dialog = &self.file_dialogs[file_index];
+                let layout = self.file_dialog_layout(file_dialog);
+                let buttons: Vec<String> = (0..2u32)
+                    .map(|button| {
+                        String::from_utf8_lossy(file_dialog_button_label(file_dialog, button))
+                            .into_owned()
                     })
                     .collect();
-                let focus = if count == 0 {
-                    String::new()
+                let focus_index = if file_dialog.overwrite {
+                    file_dialog.confirm_focus
                 } else {
-                    buttons
-                        .get(dialog.focus.min(count - 1))
-                        .cloned()
-                        .unwrap_or_default()
+                    file_dialog.focus
                 };
-                let layout = self.dialog_layout(dialog);
-                SnapshotDialog {
-                    title: String::from_utf8_lossy(&dialog.title[..dialog.title_len]).into_owned(),
-                    message: String::from_utf8_lossy(&dialog.message[..dialog.message_len])
+                let focus = buttons.get(focus_index).cloned().unwrap_or_default();
+                let name = String::from_utf8_lossy(&file_dialog.name).into_owned();
+                let dir = if file_dialog.dir.is_empty() {
+                    "/"
+                } else {
+                    &file_dialog.dir
+                };
+                let message = if file_dialog.overwrite {
+                    format!("Overwrite {name}?")
+                } else {
+                    format!("dir={dir} name={name}")
+                };
+                Some(SnapshotDialog {
+                    title: String::from_utf8_lossy(&file_dialog.title[..file_dialog.title_len])
                         .into_owned(),
+                    message,
                     buttons,
                     focus,
                     x: layout.x,
                     y: layout.y,
                     w: layout.w,
                     h: layout.h,
-                }
-            });
+                })
+            } else {
+                self.dialog_index_for_window(handle).map(|dialog_index| {
+                    let dialog = &self.dialogs[dialog_index];
+                    let (values, count) = dialog_buttons(dialog);
+                    let buttons: Vec<String> = values[..count]
+                        .iter()
+                        .map(|&button| {
+                            String::from_utf8_lossy(dialog_button_label(button)).into_owned()
+                        })
+                        .collect();
+                    let focus = if count == 0 {
+                        String::new()
+                    } else {
+                        buttons
+                            .get(dialog.focus.min(count - 1))
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let layout = self.dialog_layout(dialog);
+                    SnapshotDialog {
+                        title: String::from_utf8_lossy(&dialog.title[..dialog.title_len])
+                            .into_owned(),
+                        message: String::from_utf8_lossy(&dialog.message[..dialog.message_len])
+                            .into_owned(),
+                        buttons,
+                        focus,
+                        x: layout.x,
+                        y: layout.y,
+                        w: layout.w,
+                        h: layout.h,
+                    }
+                })
+            };
             windows.push(SnapshotWindow {
                 handle,
                 title: String::from_utf8_lossy(&window.title[..window.title_len]).into_owned(),
@@ -1039,6 +1114,8 @@ impl UiService {
             scrolls: Vec::new(),
             text_areas: Vec::new(),
             dialogs: Vec::new(),
+            file_dialogs: Vec::new(),
+            file_dialog_paths: Vec::new(),
             scroll_drag: 0,
             scroll_drag_control: 0,
             scroll_drag_offset: 0,
@@ -1963,7 +2040,7 @@ impl UiService {
                 if valid_buttons
                     && title_len <= DIALOG_TITLE_MAX
                     && message_len <= DIALOG_MESSAGE_MAX
-                    && !self.dialogs.iter().any(|dialog| dialog.window == handle)
+                    && !self.has_open_dialog(handle)
                 {
                     if let Some(index) = self.find_window(handle) {
                         let mut title = [0u8; DIALOG_TITLE_MAX];
@@ -1993,6 +2070,90 @@ impl UiService {
                         value = 1;
                     }
                 }
+                Reply { token: 0, value }
+            }
+            request::FILE_DIALOG => {
+                let kind = words[3];
+                let title_len = words[4] as usize;
+                let app_id_len = words[5] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let mut value = 0u32;
+                if (kind == FILE_DIALOG_OPEN || kind == FILE_DIALOG_SAVE)
+                    && title_len <= FILE_DIALOG_TITLE_MAX
+                    && app_id_len <= sver_vm::ui::APP_ENTRY_ID_MAX
+                    && !self.has_open_dialog(handle)
+                {
+                    if let Some(index) = self.find_window(handle) {
+                        let mut title = [0u8; DIALOG_TITLE_MAX];
+                        if title_len > 0 {
+                            ram_read_bytes(bus, stage_pa, &mut title[..title_len]);
+                        }
+                        let mut app_id = vec![0u8; app_id_len];
+                        if app_id_len > 0 {
+                            ram_read_bytes(
+                                bus,
+                                stage_pa.wrapping_add(title_len as u32),
+                                &mut app_id,
+                            );
+                        }
+                        let app_id = String::from_utf8_lossy(&app_id).into_owned();
+                        let candidate = if app_id.is_empty() {
+                            String::new()
+                        } else {
+                            format!("apps/{app_id}")
+                        };
+                        let dir = if !candidate.is_empty()
+                            && bus
+                                .ui_stat(&candidate)
+                                .map(|stat| stat.kind == FileKind::Dir)
+                                .unwrap_or(false)
+                        {
+                            candidate
+                        } else {
+                            String::new()
+                        };
+                        self.file_dialog_paths
+                            .retain(|(window, _)| *window != handle);
+                        self.file_dialogs.push(FileDialog {
+                            window: handle,
+                            kind,
+                            title,
+                            title_len,
+                            dir,
+                            entries: Vec::new(),
+                            selected: None,
+                            top: 0,
+                            name: Vec::new(),
+                            overwrite: false,
+                            confirm_focus: 1,
+                            focus: 0,
+                        });
+                        let file_index = self.file_dialogs.len() - 1;
+                        self.file_dialog_load(bus, file_index);
+                        self.focus_window(index);
+                        self.present_requested = true;
+                        value = 1;
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::FILE_DIALOG_PATH => {
+                let capacity = words[3] as usize;
+                let stage_pa = words[REQUEST_HEADER_WORDS];
+                let value = match self
+                    .file_dialog_paths
+                    .iter()
+                    .find(|(window, _)| *window == handle)
+                {
+                    None => ERR_BAD_COMMAND,
+                    Some((_, path)) if path.len() > capacity => ERR_TOO_SMALL,
+                    Some((_, path)) => {
+                        if !path.is_empty() {
+                            ram_write_bytes(bus, stage_pa, path);
+                        }
+                        path.len() as u32
+                    }
+                };
                 Reply { token: 0, value }
             }
             _ => Reply::none(),
@@ -2075,6 +2236,9 @@ impl UiService {
         self.scrolls.retain(|state| state.window != handle);
         self.text_areas.retain(|area| area.window != handle);
         self.dialogs.retain(|dialog| dialog.window != handle);
+        self.file_dialogs.retain(|dialog| dialog.window != handle);
+        self.file_dialog_paths
+            .retain(|(window, _)| *window != handle);
         if self.focused == handle {
             self.focused = 0;
         }
@@ -2963,7 +3127,7 @@ impl UiService {
         if self.drag_handle != 0 {
             return None;
         }
-        if self.focused != 0 && self.dialog_index_for_window(self.focused).is_some() {
+        if self.focused != 0 && self.has_open_dialog(self.focused) {
             return None;
         }
         if self.mouse_capture != 0 {
@@ -3008,6 +3172,10 @@ impl UiService {
                 let handle = self.windows[index].handle;
                 if let Some(dialog_index) = self.dialog_index_for_window(handle) {
                     self.handle_dialog_key(dialog_index, event, bus, event_addr);
+                    continue;
+                }
+                if let Some(file_index) = self.file_dialog_index_for_window(handle) {
+                    self.handle_file_dialog_key(file_index, event, bus, event_addr);
                     continue;
                 }
                 let focus_id = self.windows[index].focus_control;
@@ -3097,6 +3265,11 @@ impl UiService {
         } else {
             None
         };
+        let file_dialog_click = if left && !self.prev_left && dialog_click.is_none() {
+            self.file_dialog_hit(mx, my)
+        } else {
+            None
+        };
         let mut menu_click_handled = false;
         if self.menu.is_some() && left && !self.prev_left {
             menu_click_handled = true;
@@ -3134,6 +3307,12 @@ impl UiService {
             if let Some(button) = hit_button {
                 self.answer_dialog(bus, event_addr, dialog_index, button);
             }
+        } else if let Some((file_index, hit)) = file_dialog_click {
+            let owner = self.file_dialogs[file_index].window;
+            if let Some(index) = self.find_window(owner) {
+                self.focus_window(index);
+            }
+            self.handle_file_dialog_click(bus, event_addr, file_index, hit);
         } else if left && !self.prev_left {
             self.mouse_capture = 0;
             let bar_y = screen_h - TASKBAR_H as i32;
@@ -3156,7 +3335,7 @@ impl UiService {
                     self.focus_window(index);
                     let handle = self.windows[index].handle;
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_CLOSE, 0, 0, 0]);
-                } else if self.dialog_index_for_window(window.handle).is_some() {
+                } else if self.has_open_dialog(window.handle) {
                     self.focus_window(index);
                 } else if my < window.y + TITLE_BAR_H as i32 {
                     self.focus_window(index);
@@ -3595,6 +3774,424 @@ impl UiService {
             .position(|dialog| dialog.window == handle)
     }
 
+    fn file_dialog_index_for_window(&self, handle: u32) -> Option<usize> {
+        self.file_dialogs
+            .iter()
+            .position(|dialog| dialog.window == handle)
+    }
+
+    /// True when the window has an open message dialog or file dialog.
+    fn has_open_dialog(&self, handle: u32) -> bool {
+        self.dialog_index_for_window(handle).is_some()
+            || self.file_dialog_index_for_window(handle).is_some()
+    }
+
+    fn file_dialog_layout(&self, dialog: &FileDialog) -> FileDialogLayout {
+        let width = FILE_DIALOG_W.min((self.screen_width - 8).max(64) as u32);
+        let list_w = width.saturating_sub(2 * FILE_DIALOG_PAD);
+        let list_h = FILE_DIALOG_ROWS as u32 * FILE_DIALOG_ROW_H + 2;
+        let height = TITLE_BAR_H
+            + FILE_DIALOG_PAD
+            + LIST_ROW_H
+            + 4
+            + list_h
+            + 8
+            + FILE_DIALOG_FIELD_H
+            + 8
+            + DIALOG_BUTTON_H
+            + FILE_DIALOG_PAD;
+        let usable_h = (self.screen_height - TASKBAR_H as i32).max(0);
+        let x = (self.screen_width - width as i32) / 2;
+        let y = ((usable_h - height as i32) / 2).max(0);
+        let dir_y = y + TITLE_BAR_H as i32 + FILE_DIALOG_PAD as i32;
+        let list_x = x + FILE_DIALOG_PAD as i32;
+        let list_y = dir_y + LIST_ROW_H as i32 + 4;
+        let field_x = list_x;
+        let field_y = list_y + list_h as i32 + 8;
+        let button_y = field_y + FILE_DIALOG_FIELD_H as i32 + 8;
+        let first_w =
+            text_cells(file_dialog_button_label(dialog, 0)) as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
+        let second_w =
+            text_cells(file_dialog_button_label(dialog, 1)) as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
+        let total = first_w + second_w + DIALOG_BUTTON_GAP as u32;
+        let first_x = x + width as i32 - FILE_DIALOG_PAD as i32 - total as i32;
+        let second_x = first_x + first_w as i32 + DIALOG_BUTTON_GAP;
+        FileDialogLayout {
+            x,
+            y,
+            w: width,
+            h: height,
+            dir_y,
+            list_x,
+            list_y,
+            list_w,
+            list_h,
+            field_x,
+            field_y,
+            field_w: list_w,
+            field_h: FILE_DIALOG_FIELD_H,
+            button_y,
+            buttons: [(0, first_x, first_w), (1, second_x, second_w)],
+        }
+    }
+
+    /// Fill the entry list of file dialog `index` from its current folder.
+    fn file_dialog_load(&mut self, bus: &mut Bus, index: usize) {
+        if index >= self.file_dialogs.len() {
+            return;
+        }
+        let dir = self.file_dialogs[index].dir.clone();
+        let mut entries = Vec::new();
+        if !dir.is_empty() {
+            entries.push(FileDialogEntry {
+                name: "..".to_string(),
+                kind: FileKind::Dir,
+            });
+        }
+        let start = entries.len();
+        if let Ok(list) = bus.ui_list(&dir) {
+            for entry in list {
+                entries.push(FileDialogEntry {
+                    name: entry.name,
+                    kind: entry.kind,
+                });
+            }
+        }
+        entries[start..].sort_by(|a, b| {
+            let a_dir = a.kind == FileKind::Dir;
+            let b_dir = b.kind == FileKind::Dir;
+            b_dir
+                .cmp(&a_dir)
+                .then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
+        });
+        let dialog = &mut self.file_dialogs[index];
+        dialog.entries = entries;
+        dialog.selected = None;
+        dialog.top = 0;
+        dialog.name.clear();
+    }
+
+    /// The current folder and name field joined into a volume path, or `None`
+    /// when the name is not a valid file name.
+    fn file_dialog_target(&self, index: usize) -> Option<String> {
+        let dialog = self.file_dialogs.get(index)?;
+        let name = String::from_utf8(dialog.name.clone()).ok()?;
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\0')
+        {
+            return None;
+        }
+        let target = if dialog.dir.is_empty() {
+            name
+        } else {
+            format!("{}/{name}", dialog.dir)
+        };
+        if target.len() > FILE_PATH_MAX {
+            return None;
+        }
+        Some(target)
+    }
+
+    /// Apply the Enter/Open/Save action of file dialog `index`.
+    fn submit_file_dialog(&mut self, bus: &mut Bus, event_addr: u32, index: usize) {
+        if index >= self.file_dialogs.len() || self.file_dialogs[index].overwrite {
+            return;
+        }
+        let name = match String::from_utf8(self.file_dialogs[index].name.clone()) {
+            Ok(name) => name,
+            Err(_) => return,
+        };
+        if name.is_empty() {
+            return;
+        }
+        let dir = self.file_dialogs[index].dir.clone();
+        if name == ".." {
+            if dir.is_empty() {
+                return;
+            }
+            let parent = match dir.rfind('/') {
+                Some(position) => dir[..position].to_string(),
+                None => String::new(),
+            };
+            self.file_dialogs[index].dir = parent;
+            self.file_dialog_load(bus, index);
+            self.dirty = true;
+            return;
+        }
+        let target = match self.file_dialog_target(index) {
+            Some(target) => target,
+            None => return,
+        };
+        let kind = self.file_dialogs[index].kind;
+        match bus.ui_stat(&target) {
+            Ok(stat) if stat.kind == FileKind::Dir => {
+                self.file_dialogs[index].dir = target;
+                self.file_dialog_load(bus, index);
+                self.dirty = true;
+            }
+            Ok(_) => {
+                if kind == FILE_DIALOG_OPEN {
+                    self.answer_file_dialog(bus, event_addr, index, Some(target.into_bytes()));
+                } else {
+                    self.file_dialogs[index].overwrite = true;
+                    self.file_dialogs[index].confirm_focus = 1;
+                    self.dirty = true;
+                }
+            }
+            Err(_) => {
+                if kind == FILE_DIALOG_SAVE {
+                    self.answer_file_dialog(bus, event_addr, index, Some(target.into_bytes()));
+                }
+            }
+        }
+    }
+
+    /// Choose the current target path for overwrite after the Yes answer.
+    fn confirm_file_overwrite(&mut self, bus: &mut Bus, event_addr: u32, index: usize) {
+        if let Some(target) = self.file_dialog_target(index) {
+            self.answer_file_dialog(bus, event_addr, index, Some(target.into_bytes()));
+        }
+    }
+
+    /// Close file dialog `index`. A path sends the chosen event and is kept for
+    /// `file_dialog_path`; `None` sends the cancel event.
+    fn answer_file_dialog(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        index: usize,
+        path: Option<Vec<u8>>,
+    ) {
+        if index >= self.file_dialogs.len() {
+            return;
+        }
+        let dialog = self.file_dialogs.remove(index);
+        let handle = dialog.window;
+        self.file_dialog_paths
+            .retain(|(window, _)| *window != handle);
+        if let Some(path) = path {
+            self.file_dialog_paths.push((handle, path));
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_FILE_DIALOG, 1, 0, 0]);
+        } else {
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_FILE_DIALOG, 0, 0, 0]);
+        }
+        self.dirty = true;
+    }
+
+    /// Handle one key event for file dialog `index`. Every key is consumed
+    /// while the dialog is open.
+    fn handle_file_dialog_key(
+        &mut self,
+        index: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        if event_flags(event) & key_flag::RELEASED != 0 || index >= self.file_dialogs.len() {
+            return true;
+        }
+        let flags = event_flags(event);
+        let code = event_code(event);
+        let character = event_character(event);
+        if self.file_dialogs[index].overwrite {
+            if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+                return true;
+            }
+            if code == key_code::ESCAPE {
+                self.file_dialogs[index].overwrite = false;
+                self.dirty = true;
+            } else if code == key_code::ENTER || character == b' ' as u32 {
+                if self.file_dialogs[index].confirm_focus == 0 {
+                    self.confirm_file_overwrite(bus, event_addr, index);
+                } else {
+                    self.file_dialogs[index].overwrite = false;
+                    self.dirty = true;
+                }
+            } else if code == key_code::LEFT
+                || code == key_code::RIGHT
+                || code == key_code::UP
+                || code == key_code::DOWN
+                || code == key_code::TAB
+            {
+                self.file_dialogs[index].confirm_focus =
+                    1 - self.file_dialogs[index].confirm_focus.min(1);
+                self.dirty = true;
+            }
+            return true;
+        }
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return true;
+        }
+        if code == key_code::ESCAPE {
+            self.answer_file_dialog(bus, event_addr, index, None);
+            return true;
+        }
+        if code == key_code::ENTER {
+            self.submit_file_dialog(bus, event_addr, index);
+            return true;
+        }
+        if code == key_code::UP || code == key_code::DOWN {
+            let count = self.file_dialogs[index].entries.len();
+            if count == 0 {
+                return true;
+            }
+            let current = self.file_dialogs[index].selected;
+            let next = if code == key_code::UP {
+                match current {
+                    Some(value) => value.saturating_sub(1),
+                    None => 0,
+                }
+            } else {
+                match current {
+                    Some(value) => (value + 1).min(count - 1),
+                    None => 0,
+                }
+            };
+            let name = self.file_dialogs[index].entries[next]
+                .name
+                .as_bytes()
+                .to_vec();
+            let dialog = &mut self.file_dialogs[index];
+            dialog.selected = Some(next);
+            dialog.name = name;
+            if next < dialog.top {
+                dialog.top = next;
+            } else if next >= dialog.top + FILE_DIALOG_ROWS {
+                dialog.top = next + 1 - FILE_DIALOG_ROWS;
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::BACKSPACE {
+            let dialog = &mut self.file_dialogs[index];
+            if !dialog.name.is_empty() {
+                while let Some(byte) = dialog.name.pop() {
+                    if byte & 0xc0 != 0x80 {
+                        break;
+                    }
+                }
+                self.dirty = true;
+            }
+            return true;
+        }
+        if code == 0 {
+            if let Some(character) = char::from_u32(character) {
+                if !character.is_control() {
+                    let mut buffer = [0u8; 4];
+                    let bytes = character.encode_utf8(&mut buffer).as_bytes();
+                    let dialog = &mut self.file_dialogs[index];
+                    if dialog.name.len() + bytes.len() <= FILE_PATH_MAX {
+                        dialog.name.extend_from_slice(bytes);
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Find the topmost file dialog under a screen point. Returns its index
+    /// and the entry or button under the point, if any.
+    fn file_dialog_hit(&self, mx: i32, my: i32) -> Option<(usize, Option<FileDialogClick>)> {
+        for index in (0..self.file_dialogs.len()).rev() {
+            let dialog = &self.file_dialogs[index];
+            let layout = self.file_dialog_layout(dialog);
+            if mx < layout.x
+                || mx >= layout.x + layout.w as i32
+                || my < layout.y
+                || my >= layout.y + layout.h as i32
+            {
+                continue;
+            }
+            let mut hit = None;
+            for &(button, button_x, button_w) in &layout.buttons {
+                if mx >= button_x
+                    && mx < button_x + button_w as i32
+                    && my >= layout.button_y
+                    && my < layout.button_y + DIALOG_BUTTON_H as i32
+                {
+                    hit = Some(FileDialogClick::Button(button));
+                    break;
+                }
+            }
+            if hit.is_none()
+                && !dialog.overwrite
+                && mx >= layout.list_x
+                && mx < layout.list_x + layout.list_w as i32
+                && my >= layout.list_y
+                && my < layout.list_y + layout.list_h as i32
+            {
+                let rel = my - layout.list_y - 1;
+                if rel >= 0 {
+                    let row = (rel as u32 / FILE_DIALOG_ROW_H) as usize;
+                    if row < FILE_DIALOG_ROWS {
+                        let entry = dialog.top + row;
+                        if entry < dialog.entries.len() {
+                            hit = Some(FileDialogClick::Row(entry));
+                        }
+                    }
+                }
+            }
+            return Some((index, hit));
+        }
+        None
+    }
+
+    fn handle_file_dialog_click(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        index: usize,
+        hit: Option<FileDialogClick>,
+    ) {
+        if index >= self.file_dialogs.len() {
+            return;
+        }
+        let overwrite = self.file_dialogs[index].overwrite;
+        match hit {
+            Some(FileDialogClick::Row(row)) => {
+                if overwrite || row >= self.file_dialogs[index].entries.len() {
+                    return;
+                }
+                let name = self.file_dialogs[index].entries[row]
+                    .name
+                    .as_bytes()
+                    .to_vec();
+                let dialog = &mut self.file_dialogs[index];
+                dialog.selected = Some(row);
+                dialog.name = name;
+                if row < dialog.top {
+                    dialog.top = row;
+                } else if row >= dialog.top + FILE_DIALOG_ROWS {
+                    dialog.top = row + 1 - FILE_DIALOG_ROWS;
+                }
+                self.dirty = true;
+            }
+            Some(FileDialogClick::Button(button)) => {
+                if overwrite {
+                    match button {
+                        0 => self.confirm_file_overwrite(bus, event_addr, index),
+                        1 => {
+                            self.file_dialogs[index].overwrite = false;
+                            self.dirty = true;
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match button {
+                        0 => self.submit_file_dialog(bus, event_addr, index),
+                        1 => self.answer_file_dialog(bus, event_addr, index, None),
+                        _ => {}
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
     fn dialog_layout(&self, dialog: &Dialog) -> DialogLayout {
         let width = DIALOG_W.min((self.screen_width - 8).max(64) as u32);
         let text_cols = ((width.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
@@ -3750,7 +4347,7 @@ impl UiService {
     fn menubar_hit(&self, mx: i32, my: i32) -> Option<(usize, usize)> {
         let index = self.top_window_at(mx, my)?;
         let window = &self.windows[index];
-        if self.dialog_index_for_window(window.handle).is_some() {
+        if self.has_open_dialog(window.handle) {
             return None;
         }
         let menu = window.menubar_title_at(mx, my)?;
@@ -4078,6 +4675,10 @@ impl UiService {
         for dialog in &self.dialogs {
             let layout = self.dialog_layout(dialog);
             draw_dialog(&mut list, dialog, &layout);
+        }
+        for dialog in &self.file_dialogs {
+            let layout = self.file_dialog_layout(dialog);
+            draw_file_dialog(&mut list, dialog, &layout);
         }
         self.draw_taskbar(&mut list, clock_minute);
         self.draw_menu(&mut list);
@@ -5335,6 +5936,39 @@ struct DialogLayout {
     button_count: usize,
 }
 
+enum FileDialogClick {
+    Row(usize),
+    Button(u32),
+}
+
+struct FileDialogLayout {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    dir_y: i32,
+    list_x: i32,
+    list_y: i32,
+    list_w: u32,
+    list_h: u32,
+    field_x: i32,
+    field_y: i32,
+    field_w: u32,
+    field_h: u32,
+    button_y: i32,
+    buttons: [(u32, i32, u32); 2],
+}
+
+fn file_dialog_button_label(dialog: &FileDialog, button: u32) -> &'static [u8] {
+    if dialog.overwrite {
+        if button == 0 { b"Yes" } else { b"No" }
+    } else if dialog.kind == FILE_DIALOG_OPEN {
+        if button == 0 { b"Open" } else { b"Cancel" }
+    } else {
+        if button == 0 { b"Save" } else { b"Cancel" }
+    }
+}
+
 fn dialog_buttons(dialog: &Dialog) -> ([u32; 3], usize) {
     if dialog.kind == DIALOG_ALERT {
         return ([DIALOG_BUTTON_OK, 0, 0], 1);
@@ -5391,6 +6025,172 @@ fn wrap_dialog_message(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
         lines.push((line_start, text.len() - line_start));
     }
     lines
+}
+
+fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLayout) {
+    let x = layout.x;
+    let y = layout.y;
+    list.fill(x, y, layout.w, layout.h, draw::gray(15));
+    list.fill(x, y, layout.w, TITLE_BAR_H, draw::gray(13));
+    let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
+    let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
+    if !title.is_empty() {
+        list.text(x + 4, y, draw::gray(0), title);
+    }
+    let dir_x = x + FILE_DIALOG_PAD as i32;
+    let focus = if dialog.overwrite {
+        dialog.confirm_focus
+    } else {
+        dialog.focus
+    };
+    if dialog.overwrite {
+        let name = String::from_utf8_lossy(&dialog.name);
+        let message = format!("Overwrite {name}?");
+        let visible = truncate_utf8_cells(message.as_bytes(), max_cells);
+        list.text(dir_x, layout.dir_y, draw::gray(0), visible);
+    } else {
+        let dir_text = if dialog.dir.is_empty() {
+            "/".to_string()
+        } else {
+            format!("{}/", dialog.dir)
+        };
+        let visible = truncate_utf8_cells(dir_text.as_bytes(), max_cells);
+        list.text(dir_x, layout.dir_y, draw::gray(0), visible);
+        list.fill(
+            layout.list_x,
+            layout.list_y,
+            layout.list_w,
+            layout.list_h,
+            draw::gray(8),
+        );
+        if layout.list_w > 2 && layout.list_h > 2 {
+            list.fill(
+                layout.list_x + 1,
+                layout.list_y + 1,
+                layout.list_w - 2,
+                layout.list_h - 2,
+                draw::gray(15),
+            );
+        }
+        let cols = ((layout.list_w.saturating_sub(10)) / 8) as usize;
+        for row in 0..FILE_DIALOG_ROWS {
+            let entry_index = dialog.top + row;
+            let Some(entry) = dialog.entries.get(entry_index) else {
+                break;
+            };
+            let row_y = layout.list_y + 1 + row as i32 * FILE_DIALOG_ROW_H as i32;
+            let selected = dialog.selected == Some(entry_index);
+            if selected {
+                list.fill(
+                    layout.list_x + 1,
+                    row_y,
+                    layout.list_w.saturating_sub(2),
+                    FILE_DIALOG_ROW_H,
+                    draw::gray(0),
+                );
+            }
+            let label = if entry.name == ".." {
+                b"..".to_vec()
+            } else if entry.kind == FileKind::Dir {
+                format!("{}/", entry.name).into_bytes()
+            } else {
+                entry.name.as_bytes().to_vec()
+            };
+            let visible = truncate_utf8_cells(&label, cols);
+            if !visible.is_empty() {
+                list.text(
+                    layout.list_x + 5,
+                    row_y,
+                    draw::gray(if selected { 15 } else { 0 }),
+                    visible,
+                );
+            }
+        }
+        if dialog.entries.len() > FILE_DIALOG_ROWS {
+            let track_h = layout.list_h.saturating_sub(2);
+            let thumb_h = ((FILE_DIALOG_ROWS as u32 * track_h) / dialog.entries.len() as u32)
+                .max(4)
+                .min(track_h);
+            let scroll_max = dialog.entries.len() - FILE_DIALOG_ROWS;
+            let thumb_y = layout.list_y
+                + 1
+                + if scroll_max > 0 {
+                    ((dialog.top as u32) * (track_h - thumb_h)) / scroll_max as u32
+                } else {
+                    0
+                } as i32;
+            list.fill(
+                layout.list_x + layout.list_w as i32 - 7,
+                thumb_y,
+                4,
+                thumb_h,
+                draw::gray(9),
+            );
+        }
+        list.fill(
+            layout.field_x,
+            layout.field_y,
+            layout.field_w,
+            layout.field_h,
+            draw::gray(0),
+        );
+        if layout.field_w > 2 && layout.field_h > 2 {
+            list.fill(
+                layout.field_x + 1,
+                layout.field_y + 1,
+                layout.field_w - 2,
+                layout.field_h - 2,
+                draw::gray(15),
+            );
+        }
+        let padding = 4u32;
+        let cols = text_field_cols(layout.field_w);
+        let text_y = layout.field_y + (layout.field_h.saturating_sub(16) / 2) as i32;
+        let field = &dialog.name[..];
+        let (display, color) = if field.is_empty() {
+            (&b"Name"[..], draw::gray(9))
+        } else {
+            (field, draw::gray(0))
+        };
+        let caret = field.len();
+        let (start, start_cell) = field_view(field, caret, cols);
+        let visible = truncate_utf8_cells(&display[start..], cols);
+        if !visible.is_empty() {
+            list.text(layout.field_x + padding as i32, text_y, color, visible);
+        }
+        let col = text_cells(field).saturating_sub(start_cell).min(cols);
+        list.fill(
+            layout.field_x + padding as i32 + col as i32 * 8,
+            text_y,
+            2,
+            16,
+            draw::gray(0),
+        );
+    }
+    for &(button, button_x, button_w) in &layout.buttons {
+        let focused = button as usize == focus;
+        let border = draw::gray(if focused { 0 } else { 8 });
+        let fill = draw::gray(if focused { 14 } else { 12 });
+        list.fill(button_x, layout.button_y, button_w, DIALOG_BUTTON_H, border);
+        if button_w > 2 && DIALOG_BUTTON_H > 2 {
+            list.fill(
+                button_x + 1,
+                layout.button_y + 1,
+                button_w - 2,
+                DIALOG_BUTTON_H - 2,
+                fill,
+            );
+        }
+        let label = file_dialog_button_label(dialog, button);
+        if !label.is_empty() {
+            list.text(
+                button_x + DIALOG_BUTTON_PAD as i32,
+                layout.button_y + 2,
+                draw::gray(0),
+                label,
+            );
+        }
+    }
 }
 
 fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
@@ -7107,6 +7907,356 @@ mod tests {
         write_request(&mut machine, request_addr, req_index, &close);
         let _ = ui.service(&mut machine.bus, 0);
         assert!(ui.dialogs.is_empty());
+    }
+
+    struct MockFiles {
+        dirs: Vec<String>,
+        files: Vec<(String, Vec<u8>)>,
+    }
+
+    impl sver_vm::HostFiles for MockFiles {
+        fn open(&mut self, _path: &str, _write: bool) -> Result<u32, sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn read(&mut self, _handle: u32, _buf: &mut [u8]) -> Result<usize, sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn write(&mut self, _handle: u32, _data: &[u8]) -> Result<usize, sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn close(&mut self, _handle: u32) -> Result<(), sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn create(&mut self, _path: &str) -> Result<(), sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn delete(&mut self, _path: &str) -> Result<(), sver_vm::FileError> {
+            Err(sver_vm::FileError::Io)
+        }
+
+        fn stat(&mut self, path: &str) -> Result<sver_vm::FileStat, sver_vm::FileError> {
+            if self.dirs.iter().any(|dir| dir == path) {
+                return Ok(sver_vm::FileStat {
+                    kind: FileKind::Dir,
+                    size: 0,
+                });
+            }
+            if let Some((_, data)) = self.files.iter().find(|(name, _)| name == path) {
+                return Ok(sver_vm::FileStat {
+                    kind: FileKind::File,
+                    size: data.len() as u32,
+                });
+            }
+            Err(sver_vm::FileError::NotFound)
+        }
+
+        fn list(&mut self, path: &str) -> Result<Vec<sver_vm::DirEntry>, sver_vm::FileError> {
+            let prefix = if path.is_empty() {
+                String::new()
+            } else {
+                format!("{path}/")
+            };
+            let mut entries = Vec::new();
+            for dir in &self.dirs {
+                if let Some(rest) = dir.strip_prefix(&prefix) {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        entries.push(sver_vm::DirEntry {
+                            name: rest.to_string(),
+                            kind: FileKind::Dir,
+                            size: 0,
+                        });
+                    }
+                }
+            }
+            for (name, data) in &self.files {
+                if let Some(rest) = name.strip_prefix(&prefix) {
+                    if !rest.is_empty() && !rest.contains('/') {
+                        entries.push(sver_vm::DirEntry {
+                            name: rest.to_string(),
+                            kind: FileKind::File,
+                            size: data.len() as u32,
+                        });
+                    }
+                }
+            }
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
+        }
+    }
+
+    #[test]
+    fn service_file_dialog_open_save_click_and_path() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.set_host_files(Box::new(MockFiles {
+            dirs: vec![
+                "apps".to_string(),
+                "apps/editor".to_string(),
+                "apps/editor/sub".to_string(),
+            ],
+            files: vec![
+                ("apps/editor/main.rs".to_string(), b"fn main() {}".to_vec()),
+                ("apps/editor/notes.txt".to_string(), b"notes".to_vec()),
+                ("apps/editor/sub/inner.txt".to_string(), b"inner".to_vec()),
+            ],
+        }));
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        let mut req_index = 1u32;
+        let dialog_request = |machine: &mut Machine,
+                              ui: &mut UiService,
+                              index: &mut u32,
+                              kind: u32,
+                              title: &[u8],
+                              app_id: &[u8]|
+         -> u32 {
+            let mut data = Vec::new();
+            data.extend_from_slice(title);
+            data.extend_from_slice(app_id);
+            write_stage_text(machine, stage_addr, &data);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::FILE_DIALOG;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = kind;
+            words[4] = title.len() as u32;
+            words[5] = app_id.len() as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *index, &words);
+            *index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        let path_request =
+            |machine: &mut Machine, ui: &mut UiService, index: &mut u32, capacity: u32| -> u32 {
+                let mut words = [0u32; REQUEST_WORDS];
+                words[0] = request::FILE_DIALOG_PATH;
+                words[1] = 1;
+                words[2] = handle;
+                words[3] = capacity;
+                words[REQUEST_HEADER_WORDS] = stage_addr;
+                write_request(machine, request_addr, *index, &words);
+                *index += 1;
+                let _ = ui.service(&mut machine.bus, 0);
+                reply_value(machine, request_addr)
+            };
+
+        // Open starts in apps/<id> and lists folders first, with ".." on top.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_OPEN,
+                b"Open",
+                b"editor"
+            ),
+            1
+        );
+        assert_eq!(ui.file_dialogs.len(), 1);
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor");
+        let names: Vec<&str> = ui.file_dialogs[0]
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["..", "sub", "main.rs", "notes.txt"]);
+        assert!(ui.snapshot()[0].dialog.is_some());
+        // A second dialog for the same window is rejected.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_OPEN,
+                b"Again",
+                b"editor"
+            ),
+            0
+        );
+
+        // Arrow keys select a row and fill the name field. Submitting a folder
+        // opens it instead of choosing a path.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(ui.file_dialogs[0].selected, Some(0));
+        assert_eq!(ui.file_dialogs[0].name, b"..");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"sub");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.file_dialogs.len(), 1);
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor/sub");
+        assert!(ui.file_dialogs[0].name.is_empty());
+        // ".." goes back to the parent folder.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"..");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor");
+
+        // Typing a file name and pressing Enter chooses the path.
+        for byte in b"main.rs" {
+            push_key(&mut machine, &mut ui, key_event(*byte as u32, 0, 0));
+        }
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.file_dialogs.is_empty());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_FILE_DIALOG);
+        assert_eq!(event[0], handle);
+        assert_eq!(event[1], WINDOW_EVENT_FILE_DIALOG);
+        assert_eq!(event[2], 1);
+        assert_eq!(event[3], 0);
+        let length = path_request(&mut machine, &mut ui, &mut req_index, 64);
+        assert_eq!(length, "apps/editor/main.rs".len() as u32);
+        assert_eq!(
+            stage_bytes(&machine, stage_addr, length as usize),
+            b"apps/editor/main.rs"
+        );
+        assert_eq!(
+            path_request(&mut machine, &mut ui, &mut req_index, 4),
+            ERR_TOO_SMALL
+        );
+
+        // A click on a folder fills the name field. A click on a file fills it
+        // too, and Enter chooses it.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_OPEN,
+                b"Open",
+                b"editor"
+            ),
+            1
+        );
+        let layout = ui.file_dialog_layout(&ui.file_dialogs[0]);
+        let folder_x = layout.list_x + 20;
+        let folder_y = layout.list_y + 1 + FILE_DIALOG_ROW_H as i32 + 8;
+        machine
+            .bus
+            .push_mouse_sample(folder_x as u32, folder_y as u32, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(folder_x as u32, folder_y as u32, 0);
+        machine.bus.set_mouse(folder_x as u32, folder_y as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.file_dialogs.len(), 1);
+        assert_eq!(ui.file_dialogs[0].name, b"sub");
+        assert_eq!(ui.file_dialogs[0].selected, Some(1));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor/sub");
+
+        // Escape cancels and clears the chosen path.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ESCAPE, 0));
+        assert!(ui.file_dialogs.is_empty());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_FILE_DIALOG);
+        assert_eq!(event[2], 0);
+        assert_eq!(
+            path_request(&mut machine, &mut ui, &mut req_index, 64),
+            ERR_BAD_COMMAND
+        );
+
+        // Save of an existing file asks Yes/No. No returns to the dialog;
+        // Yes chooses the path.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_SAVE,
+                b"Save",
+                b"editor"
+            ),
+            1
+        );
+        for byte in b"main.rs" {
+            push_key(&mut machine, &mut ui, key_event(*byte as u32, 0, 0));
+        }
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.file_dialogs[0].overwrite);
+        assert_eq!(ui.file_dialogs[0].confirm_focus, 1);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(!ui.file_dialogs[0].overwrite);
+        assert_eq!(ui.file_dialogs.len(), 1);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::RIGHT, 0));
+        assert_eq!(ui.file_dialogs[0].confirm_focus, 0);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.file_dialogs.is_empty());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_FILE_DIALOG);
+        assert_eq!(event[2], 1);
+        let length = path_request(&mut machine, &mut ui, &mut req_index, 64);
+        assert_eq!(
+            stage_bytes(&machine, stage_addr, length as usize),
+            b"apps/editor/main.rs"
+        );
+
+        // Save of a new file chooses the path without a question.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_SAVE,
+                b"Save",
+                b"editor"
+            ),
+            1
+        );
+        for byte in b"new.txt" {
+            push_key(&mut machine, &mut ui, key_event(*byte as u32, 0, 0));
+        }
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert!(ui.file_dialogs.is_empty());
+        let length = path_request(&mut machine, &mut ui, &mut req_index, 64);
+        assert_eq!(
+            stage_bytes(&machine, stage_addr, length as usize),
+            b"apps/editor/new.txt"
+        );
+
+        // Closing the window cancels its file dialog and clears the path.
+        assert_eq!(
+            dialog_request(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                FILE_DIALOG_OPEN,
+                b"Open",
+                b"editor"
+            ),
+            1
+        );
+        let mut close = [0u32; REQUEST_WORDS];
+        close[0] = request::WINDOW_CLOSE;
+        close[2] = handle;
+        write_request(&mut machine, request_addr, req_index, &close);
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.file_dialogs.is_empty());
+        assert_eq!(
+            path_request(&mut machine, &mut ui, &mut req_index, 64),
+            ERR_BAD_COMMAND
+        );
     }
 
     #[test]
