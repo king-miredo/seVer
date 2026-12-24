@@ -218,8 +218,8 @@ window is windowed again, the fit uses the usable host area. The kernel refits
 the current screen when the area changes.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
-sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
+sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
@@ -250,6 +250,10 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   in `sver debug`. A window that is larger than the windowed fit area when it
   leaves fullscreen stays at its size, cut off at the display edge, until the
   screen size is set again.
+- `--color` starts in color mode for one run and overrides `mode` in the volume
+  `settings` file. It also works in `sver debug`.
+- `--gray` starts in gray mode for one run and overrides `mode` in the volume
+  `settings` file. Use either `--color` or `--gray`, not both.
 - `--folder` sets the host folder used as the guest file volume. Paths are
   relative to it and cannot escape it.
 - `--image` sets a host file used as the guest disk image. If the file does
@@ -592,7 +596,8 @@ first. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color`, `ramp=rrggbb,rrggbb[,rrggbb]`, `width=N`,
 `height=N` and `scale=N`) and sets the screen size, scale, mode and palette
 before apps start; a missing or bad file means 640x360 at scale 1, gray mode
-and a black-to-white palette. Settings shows a screen mode label,
+and a black-to-white palette. `--color` and `--gray` override the mode for one
+run without changing the file. Settings shows a screen mode label,
 `Gray` and `Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields (blank
 `Mid` means two colors), a palette strip, a `Test colors` row of fixed RGB
 swatches, `Size` width and height fields, a `Scale` field, a `now WxH xS`

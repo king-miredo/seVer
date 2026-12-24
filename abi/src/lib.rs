@@ -123,8 +123,16 @@ pub const HOST_BOOT_WIDTH: u32 = HOST_BASE + 8;
 pub const HOST_BOOT_HEIGHT: u32 = HOST_BASE + 12;
 /// Command-line pixel scale override, or 0 when not given.
 pub const HOST_BOOT_SCALE: u32 = HOST_BASE + 16;
+/// Command-line screen mode override: 0 none, 1 gray, 2 color.
+pub const HOST_BOOT_MODE: u32 = HOST_BASE + 20;
+/// No command-line screen mode override.
+pub const HOST_BOOT_MODE_NONE: u32 = 0;
+/// Command-line gray mode override.
+pub const HOST_BOOT_MODE_GRAY: u32 = 1;
+/// Command-line color mode override.
+pub const HOST_BOOT_MODE_COLOR: u32 = 2;
 /// End of the host display info register block.
-pub const HOST_REGS_END: u32 = HOST_BASE + 20;
+pub const HOST_REGS_END: u32 = HOST_BASE + 24;
 
 /// Stop the machine with an exit code.
 pub fn halt(code: u8) -> ! {
@@ -350,7 +358,8 @@ mod tests {
         assert!(DISPLAY_REGS_END <= TIMER_BASE);
         assert_eq!(HOST_DISPLAY_WIDTH, HOST_BASE);
         assert_eq!(HOST_BOOT_SCALE, HOST_BASE + 16);
-        assert_eq!(HOST_REGS_END, HOST_BASE + 20);
+        assert_eq!(HOST_BOOT_MODE, HOST_BASE + 20);
+        assert_eq!(HOST_REGS_END, HOST_BASE + 24);
         assert!(ui::UI_REGS_END <= HOST_BASE);
         assert_ne!(DISPLAY_MODE_GRAY, DISPLAY_MODE_COLOR);
         let timer_end = TIMER_BASE + 16;

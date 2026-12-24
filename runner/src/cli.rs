@@ -1,13 +1,16 @@
 use std::fmt;
 
-use sver_vm::{DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, MAX_RAM_SIZE};
+use sver_vm::{
+    DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, DISPLAY_MODE_COLOR,
+    DISPLAY_MODE_GRAY, MAX_RAM_SIZE,
+};
 
 pub const MAX_DISPLAY_SIDE: usize = 8192;
 pub const MAX_PIXEL_SCALE: u32 = 8;
 pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
 pub const MAX_FPS: u32 = 1000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -25,6 +28,8 @@ pub struct Config {
     pub size_given: bool,
     /// True when `--scale` was given (overrides the image settings).
     pub scale_given: bool,
+    /// Screen mode override (`DISPLAY_MODE_GRAY` or `DISPLAY_MODE_COLOR`).
+    pub mode: Option<u32>,
     pub folder: Option<String>,
     pub image: Option<String>,
     pub share: Option<String>,
@@ -55,6 +60,7 @@ pub enum CliError {
     BadApp(String),
     TwoVolumes,
     TwoShares,
+    TwoModes,
     UnknownOption(String),
     TooManyArguments,
     NoProgram,
@@ -90,6 +96,7 @@ impl fmt::Display for CliError {
             CliError::BadApp(value) => write!(f, "bad app name: {value}"),
             CliError::TwoVolumes => write!(f, "use either --folder or --image, not both"),
             CliError::TwoShares => write!(f, "use at most one --share or --share-image"),
+            CliError::TwoModes => write!(f, "use at most one --color or --gray"),
             CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
             CliError::TooManyArguments => write!(f, "too many arguments"),
             CliError::NoProgram => write!(f, "no program given"),
@@ -112,6 +119,7 @@ where
     let mut fullscreen = false;
     let mut size_given = false;
     let mut scale_given = false;
+    let mut mode: Option<u32> = None;
     let mut folder: Option<String> = None;
     let mut image: Option<String> = None;
     let mut share: Option<String> = None;
@@ -161,6 +169,18 @@ where
                 scale_given = true;
             }
             "--fullscreen" => fullscreen = true,
+            "--color" => {
+                if mode.is_some() {
+                    return Err(CliError::TwoModes);
+                }
+                mode = Some(DISPLAY_MODE_COLOR);
+            }
+            "--gray" => {
+                if mode.is_some() {
+                    return Err(CliError::TwoModes);
+                }
+                mode = Some(DISPLAY_MODE_GRAY);
+            }
             "--run" => {
                 let value = args.next().ok_or(CliError::MissingValue("--run"))?;
                 if value.is_empty() || value.contains('/') {
@@ -219,6 +239,7 @@ where
         fullscreen,
         size_given,
         scale_given,
+        mode,
         folder,
         image,
         share,
@@ -315,6 +336,7 @@ mod tests {
         assert!(!config.fullscreen);
         assert!(!config.size_given);
         assert!(!config.scale_given);
+        assert_eq!(config.mode, None);
         assert_eq!(config.folder, None);
         assert_eq!(config.image, None);
         assert_eq!(config.share, None);
@@ -447,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn mode_flags_select_gray_or_color_and_are_exclusive() {
+        assert_eq!(
+            run_config(&["--color", "a.bin"]).mode,
+            Some(DISPLAY_MODE_COLOR)
+        );
+        assert_eq!(
+            run_config(&["--gray", "a.bin"]).mode,
+            Some(DISPLAY_MODE_GRAY)
+        );
+        for list in [
+            &["--color", "--gray", "a.bin"][..],
+            &["--gray", "--color", "a.bin"][..],
+            &["--color", "--color", "a.bin"][..],
+            &["--gray", "--gray", "a.bin"][..],
+        ] {
+            assert_eq!(parse(args(list)), Err(CliError::TwoModes));
+        }
+    }
+
+    #[test]
     fn help_stops_parsing() {
         assert_eq!(parse(args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(args(&["-h", "x.bin"])), Ok(Command::Help));
@@ -481,6 +523,7 @@ mod tests {
                 fullscreen: false,
                 size_given: false,
                 scale_given: false,
+                mode: None,
                 folder: None,
                 image: None,
                 share: None,
@@ -502,6 +545,7 @@ mod tests {
                 fullscreen: false,
                 size_given: false,
                 scale_given: false,
+                mode: None,
                 folder: None,
                 image: Some("/tmp/disk.img".to_string()),
                 share: None,

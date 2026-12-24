@@ -21,7 +21,10 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::rect::Rect;
 use sdl3::surface::Surface;
 use sdl3::video::Window;
-use sver_vm::{Console, Display, DisplayMode, HostFiles, Machine, RunResult};
+use sver_vm::{
+    Console, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, Display, DisplayMode, HOST_BOOT_MODE_COLOR,
+    HOST_BOOT_MODE_GRAY, HOST_BOOT_MODE_NONE, HostFiles, Machine, RunResult,
+};
 
 use cli::{Command, Config, USAGE};
 use input::Input;
@@ -754,9 +757,14 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
         0
     };
     let boot_scale = if config.scale_given { config.scale } else { 0 };
+    let boot_mode = match config.mode {
+        Some(DISPLAY_MODE_GRAY) => HOST_BOOT_MODE_GRAY,
+        Some(DISPLAY_MODE_COLOR) => HOST_BOOT_MODE_COLOR,
+        _ => HOST_BOOT_MODE_NONE,
+    };
     machine
         .bus
-        .set_boot_display(boot_width, boot_height, boot_scale);
+        .set_boot_display(boot_width, boot_height, boot_scale, boot_mode);
     Ok(machine)
 }
 

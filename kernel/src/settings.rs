@@ -12,7 +12,8 @@ use sver_abi::syscall::{ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_NO_FIT, is_error};
 use sver_abi::{
     DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT,
     DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH,
-    HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
+    HOST_BOOT_HEIGHT, HOST_BOOT_MODE, HOST_BOOT_MODE_COLOR, HOST_BOOT_MODE_GRAY, HOST_BOOT_SCALE,
+    HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
     WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
 
@@ -196,12 +197,25 @@ pub(crate) fn check_host_area() {
 /// Read `settings` from the volume and apply it. A missing or bad file leaves
 /// the defaults in place: gray mode and the black-to-white ramp. The screen
 /// size and scale also use the host fit rule and command-line overrides.
+/// `--color` and `--gray` from the runner override the mode for one run.
 pub(crate) fn load_at_boot() {
     let parsed = read_settings();
-    if let Some(settings) = parsed {
+    let mut settings = parsed.unwrap_or(abi_settings::Settings::default());
+    let boot_mode = read32(HOST_BOOT_MODE);
+    let override_mode = if boot_mode == HOST_BOOT_MODE_GRAY {
+        Some(DISPLAY_MODE_GRAY)
+    } else if boot_mode == HOST_BOOT_MODE_COLOR {
+        Some(DISPLAY_MODE_COLOR)
+    } else {
+        None
+    };
+    if let Some(mode) = override_mode {
+        settings.mode = mode;
+    }
+    if parsed.is_some() || override_mode.is_some() {
         apply(&settings);
     }
-    apply_boot_geometry(&parsed.unwrap_or(abi_settings::Settings::default()));
+    apply_boot_geometry(&settings);
 }
 
 fn copy_ramp(root_pa: u32, ptr: u32) -> Option<[u32; DISPLAY_RAMP_ENTRIES]> {

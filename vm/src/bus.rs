@@ -24,9 +24,9 @@ use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MAX_SCALE, DISPLAY_MAX_SIDE, DISPLAY_MODE,
     DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,
     DISPLAY_REGS_END, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH, FRAMEBUFFER_BASE, HALT_ADDR,
-    HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
-    HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE, TIMER_MTIME_HI,
-    TIMER_MTIME_LO, TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, WALL_CLOCK_MILLIS_HI,
+    HOST_BOOT_HEIGHT, HOST_BOOT_MODE, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT,
+    HOST_DISPLAY_WIDTH, HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE,
+    TIMER_MTIME_HI, TIMER_MTIME_LO, TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, WALL_CLOCK_MILLIS_HI,
     WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI,
     WALL_CLOCK_SECONDS_LO,
 };
@@ -439,6 +439,7 @@ pub struct Bus {
     boot_width: u32,
     boot_height: u32,
     boot_scale: u32,
+    boot_mode: u32,
 }
 
 impl Bus {
@@ -497,6 +498,7 @@ impl Bus {
             boot_width: 0,
             boot_height: 0,
             boot_scale: 0,
+            boot_mode: 0,
         }
     }
 
@@ -514,11 +516,12 @@ impl Bus {
     }
 
     /// Set the command-line screen overrides the kernel reads at boot. 0 means
-    /// not given.
-    pub fn set_boot_display(&mut self, width: u32, height: u32, scale: u32) {
+    /// not given. `mode` uses `HOST_BOOT_MODE_*` values.
+    pub fn set_boot_display(&mut self, width: u32, height: u32, scale: u32, mode: u32) {
         self.boot_width = width;
         self.boot_height = height;
         self.boot_scale = scale;
+        self.boot_mode = mode;
     }
 
     /// Create a surface for the host UI service. Returns the handle or
@@ -853,6 +856,7 @@ impl Bus {
             HOST_BOOT_WIDTH => Ok(self.boot_width),
             HOST_BOOT_HEIGHT => Ok(self.boot_height),
             HOST_BOOT_SCALE => Ok(self.boot_scale),
+            HOST_BOOT_MODE => Ok(self.boot_mode),
             _ if Self::in_host_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 if let Some(offset) = self.fb_offset(addr, 4) {

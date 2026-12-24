@@ -2095,8 +2095,8 @@ fn wall_clock_registers_are_read_only_and_32_bit() {
 fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
     use sver_vm::draw;
     use sver_vm::{
-        DISPLAY_SCALE, DISPLAY_SIZE_SET, HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH,
-        HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
+        DISPLAY_SCALE, DISPLAY_SIZE_SET, HOST_BOOT_HEIGHT, HOST_BOOT_MODE, HOST_BOOT_MODE_COLOR,
+        HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
     };
     let mut machine = Machine::with_display(256 * 1024, Box::new(Vec::new()), 640, 360);
     machine.bus.write8(FRAMEBUFFER_BASE, 0x05).unwrap();
@@ -2166,13 +2166,20 @@ fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
 
     // Host display info registers are read-only and 32-bit.
     machine.bus.set_host_display(1920, 1200);
-    machine.bus.set_boot_display(960, 600, 2);
+    machine
+        .bus
+        .set_boot_display(960, 600, 2, HOST_BOOT_MODE_COLOR);
     assert_eq!(machine.bus.read32(HOST_DISPLAY_WIDTH).unwrap(), 1920);
     assert_eq!(machine.bus.read32(HOST_DISPLAY_HEIGHT).unwrap(), 1200);
     assert_eq!(machine.bus.read32(HOST_BOOT_WIDTH).unwrap(), 960);
     assert_eq!(machine.bus.read32(HOST_BOOT_HEIGHT).unwrap(), 600);
     assert_eq!(machine.bus.read32(HOST_BOOT_SCALE).unwrap(), 2);
+    assert_eq!(
+        machine.bus.read32(HOST_BOOT_MODE).unwrap(),
+        HOST_BOOT_MODE_COLOR
+    );
     assert!(machine.bus.write32(HOST_DISPLAY_WIDTH, 1).is_err());
+    assert!(machine.bus.write32(HOST_BOOT_MODE, 1).is_err());
     assert!(machine.bus.read8(HOST_DISPLAY_WIDTH).is_err());
     assert!(machine.bus.read16(HOST_BOOT_SCALE).is_err());
 }
