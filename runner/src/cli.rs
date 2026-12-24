@@ -7,7 +7,7 @@ pub const MAX_PIXEL_SCALE: u32 = 8;
 pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
 pub const MAX_FPS: u32 = 1000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -27,6 +27,8 @@ pub struct Config {
     pub scale_given: bool,
     pub folder: Option<String>,
     pub image: Option<String>,
+    pub share: Option<String>,
+    pub share_image: Option<String>,
     pub run_apps: Vec<String>,
 }
 
@@ -52,6 +54,7 @@ pub enum CliError {
     ScaleOutOfRange(String),
     BadApp(String),
     TwoVolumes,
+    TwoShares,
     UnknownOption(String),
     TooManyArguments,
     NoProgram,
@@ -86,6 +89,7 @@ impl fmt::Display for CliError {
             }
             CliError::BadApp(value) => write!(f, "bad app name: {value}"),
             CliError::TwoVolumes => write!(f, "use either --folder or --image, not both"),
+            CliError::TwoShares => write!(f, "use at most one --share or --share-image"),
             CliError::UnknownOption(option) => write!(f, "unknown option: {option}"),
             CliError::TooManyArguments => write!(f, "too many arguments"),
             CliError::NoProgram => write!(f, "no program given"),
@@ -110,6 +114,8 @@ where
     let mut scale_given = false;
     let mut folder: Option<String> = None;
     let mut image: Option<String> = None;
+    let mut share: Option<String> = None;
+    let mut share_image: Option<String> = None;
     let mut run_apps: Vec<String> = Vec::new();
     let mut path: Option<String> = None;
     let mut args = args.into_iter();
@@ -176,6 +182,20 @@ where
                 }
                 image = Some(value);
             }
+            "--share" => {
+                let value = args.next().ok_or(CliError::MissingValue("--share"))?;
+                if share.is_some() || share_image.is_some() {
+                    return Err(CliError::TwoShares);
+                }
+                share = Some(value);
+            }
+            "--share-image" => {
+                let value = args.next().ok_or(CliError::MissingValue("--share-image"))?;
+                if share.is_some() || share_image.is_some() {
+                    return Err(CliError::TwoShares);
+                }
+                share_image = Some(value);
+            }
             _ if arg.starts_with('-') => return Err(CliError::UnknownOption(arg)),
             _ => {
                 if path.is_some() {
@@ -201,6 +221,8 @@ where
         scale_given,
         folder,
         image,
+        share,
+        share_image,
         run_apps,
     }))
 }
@@ -299,6 +321,8 @@ mod tests {
         assert!(!config.scale_given);
         assert_eq!(config.folder, None);
         assert_eq!(config.image, None);
+        assert_eq!(config.share, None);
+        assert_eq!(config.share_image, None);
         assert!(config.run_apps.is_empty());
     }
 
@@ -463,6 +487,8 @@ mod tests {
                 scale_given: false,
                 folder: None,
                 image: None,
+                share: None,
+                share_image: None,
                 run_apps: Vec::new(),
             }))
         );
@@ -482,6 +508,8 @@ mod tests {
                 scale_given: false,
                 folder: None,
                 image: Some("/tmp/disk.img".to_string()),
+                share: None,
+                share_image: None,
                 run_apps: Vec::new(),
             }))
         );
@@ -518,6 +546,48 @@ mod tests {
         assert_eq!(
             parse(args(&["--scale", "big", "a.bin"])),
             Err(CliError::BadScale("big".to_string()))
+        );
+    }
+
+    #[test]
+    fn share_options_are_exclusive_and_work_with_a_volume() {
+        let config = run_config(&[
+            "--folder",
+            "/tmp/base",
+            "--share",
+            "/tmp/host",
+            "prog.bin",
+        ]);
+        assert_eq!(config.folder.as_deref(), Some("/tmp/base"));
+        assert_eq!(config.share.as_deref(), Some("/tmp/host"));
+        assert_eq!(config.share_image, None);
+
+        let config = run_config(&[
+            "--share-image",
+            "/tmp/share.img",
+            "--image",
+            "/tmp/base.img",
+            "prog.bin",
+        ]);
+        assert_eq!(config.image.as_deref(), Some("/tmp/base.img"));
+        assert_eq!(config.share, None);
+        assert_eq!(config.share_image.as_deref(), Some("/tmp/share.img"));
+
+        for list in [
+            &["--share", "/a", "--share-image", "/b", "a.bin"][..],
+            &["--share-image", "/a", "--share", "/b", "a.bin"][..],
+            &["--share", "/a", "--share", "/b", "a.bin"][..],
+            &["--share-image", "/a", "--share-image", "/b", "a.bin"][..],
+        ] {
+            assert_eq!(parse(args(list)), Err(CliError::TwoShares));
+        }
+        assert_eq!(
+            parse(args(&["--share"])),
+            Err(CliError::MissingValue("--share"))
+        );
+        assert_eq!(
+            parse(args(&["--share-image"])),
+            Err(CliError::MissingValue("--share-image"))
         );
     }
 

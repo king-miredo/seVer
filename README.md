@@ -180,7 +180,7 @@ Host file bridge registers at `0x1000_0500`, 32-bit access only:
 | `+0x10` | `ARG3` | Write: operation argument 3 |
 | `+0x14` | `GO` | Write 1 to run the operation |
 | `+0x18` | `RESULT` | Read: value or `ERR_*` from the last operation |
-| `+0x1C` | `AVAILABLE` | Read: 1 when the runner has a folder, else 0 |
+| `+0x1C` | `AVAILABLE` | Read: 1 when the runner has a volume or share, else 0 |
 
 Operations: 1 open, 2 read, 3 write, 4 close, 5 stat, 6 list, 7 create, 8
 delete. The kernel file syscalls (`file_open`, `file_read`, `file_write`,
@@ -217,8 +217,8 @@ window is windowed again, the fit uses the usable host area. The kernel refits
 the current screen when the area changes.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
-sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--clockspeed <rate>] [--max-fps <n>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
+sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
 ```
@@ -253,7 +253,17 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   relative to it and cannot escape it.
 - `--image` sets a host file used as the guest disk image. If the file does
   not exist, the runner creates an empty image. Use either `--folder` or
-  `--image`, not both. Without a volume, file syscalls return `ERR_IO`.
+  `--image`, not both. Without a volume or a share, file syscalls return
+  `ERR_IO`.
+- `--share <dir>` mounts an existing host folder as the guest folder `host`.
+  The guest can read and write it. While mounted, it hides any `host` entry in
+  the normal volume. Paths under `host` follow the same rules as other volume
+  paths; symlinks and paths outside the folder are rejected. Without
+  `--folder` or `--image`, the root contains only `host`. Shell and Files can
+  open `host` (or `/host` from the root).
+- `--share-image <file>` mounts an existing disk image as the guest folder
+  `host` instead of a host folder. It fails if the image does not exist. Use
+  either `--share` or `--share-image`, not both.
 - `--run <app>` starts an app after boot. Repeat it for more apps. The value
   matches the app folder id or the manifest `name` without case, for example
   `--run editor`. Unknown names print `sver: app not found: <name>`. The kernel

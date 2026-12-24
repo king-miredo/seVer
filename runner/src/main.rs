@@ -5,6 +5,7 @@ mod debug;
 mod folder;
 mod image;
 mod input;
+mod share;
 mod ui;
 
 use std::env;
@@ -20,7 +21,7 @@ use sdl3::rect::Rect;
 use sdl3::surface::Surface;
 use sdl3::video::Window;
 use sdl3::EventPump;
-use sver_vm::{Console, Display, DisplayMode, Machine, RunResult};
+use sver_vm::{Console, Display, DisplayMode, HostFiles, Machine, RunResult};
 
 use cli::{Command, Config, USAGE};
 use input::Input;
@@ -712,16 +713,26 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
         config.width,
         config.height,
     );
-    match (&config.folder, &config.image) {
-        (Some(path), _) => {
-            let files = folder::FolderFiles::open(path)?;
-            machine.bus.set_host_files(Box::new(files));
-        }
-        (None, Some(path)) => {
-            let files = image::ImageFiles::open_or_create(path)?;
-            machine.bus.set_host_files(Box::new(files));
-        }
+    let base: Option<Box<dyn HostFiles>> = match (&config.folder, &config.image) {
+        (Some(path), _) => Some(Box::new(folder::FolderFiles::open(path)?)),
+        (None, Some(path)) => Some(Box::new(image::ImageFiles::open_or_create(path)?)),
+        (None, None) => None,
+    };
+    let shared: Option<Box<dyn HostFiles>> = if let Some(path) = &config.share {
+        Some(Box::new(folder::FolderFiles::open(path)?))
+    } else if let Some(path) = &config.share_image {
+        Some(Box::new(image::ImageFiles::open_existing(path)?))
+    } else {
+        None
+    };
+    match (base, shared) {
         (None, None) => {}
+        (base, Some(shared)) => {
+            machine
+                .bus
+                .set_host_files(Box::new(share::MountedFiles::new(base, shared)));
+        }
+        (Some(base), None) => machine.bus.set_host_files(base),
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
     if let Some((width, height)) = host_display_area(config.fullscreen) {
