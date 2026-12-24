@@ -106,6 +106,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 
 ```sh
 cargo test                                   # workspace tests (VM, CLI, ABI, SDK)
+./scripts/fmt-check.sh                       # check formatting; diff goes to tmp/fmt-check.log
 cargo build --release -p sver-runner         # build ./target/release/sver (needs SDL3-devel on Fedora)
 ./target/release/sver programs/hello/target/riscv32i-unknown-none-elf/release/hello
 ./target/release/sver programs/fb/target/riscv32i-unknown-none-elf/release/fb
@@ -189,6 +190,7 @@ Host notes:
 - Device access is strict: exact register, listed width. Invalid access faults.
 - Keep the timer deterministic: `mtime` counts executed instructions, one per step.
 - Add tests in `vm/tests/machine.rs` for CPU, MMU, trap and timer behavior.
+- Do not run `cargo fmt --all -- --check` directly: its diff can exceed the tool output pipe and make `rustfmt` panic with `WouldBlock`. Run `./scripts/fmt-check.sh` instead. It saves the full diff in `tmp/fmt-check.log` and prints a short summary. The workspace is not fully `rustfmt`-clean yet; do not run `cargo fmt --all` unless the task is a formatting pass or the user agrees.
 - No `unsafe` unless needed. Explain it in a comment.
 - C code targets RV32IM, no libc, links only libgcc (soft-float). Keep the Makefile's ELF-then-`objcopy` flow.
 - Do not break small program size or speed without a reason.
