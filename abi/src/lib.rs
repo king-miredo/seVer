@@ -201,8 +201,7 @@ pub mod display {
         /// Read the display size and mode from the VM.
         pub fn new() -> Self {
             let width = unsafe { core::ptr::read_volatile(DISPLAY_WIDTH as *const u32) } as usize;
-            let height =
-                unsafe { core::ptr::read_volatile(DISPLAY_HEIGHT as *const u32) } as usize;
+            let height = unsafe { core::ptr::read_volatile(DISPLAY_HEIGHT as *const u32) } as usize;
             let mode = unsafe { core::ptr::read_volatile(DISPLAY_MODE as *const u32) };
             let stride = if mode == DISPLAY_MODE_COLOR {
                 color_stride(width)
@@ -332,8 +331,7 @@ mod tests {
         );
         assert_eq!(KERNEL_ROOT_ENTRIES.end, ROOT_ENTRY_COUNT);
         assert_eq!(
-            (KERNEL_ROOT_ENTRIES.end - KERNEL_ROOT_ENTRIES.start)
-                * SUPERPAGE_SIZE as usize,
+            (KERNEL_ROOT_ENTRIES.end - KERNEL_ROOT_ENTRIES.start) * SUPERPAGE_SIZE as usize,
             KERNEL_SIZE as usize
         );
         // User space covers 1 GB: 256 superpages.

@@ -372,8 +372,28 @@ mod tests {
     fn mouse_button_changes_are_queued_in_order() {
         let mut input = Input::new();
         input.update_mouse(0.0, 0.0, 1.0, 1, 640, 360, (0.0, 0.0), 0);
-        input.push_mouse_button(160.0, 80.0, MouseButton::Left, true, 1.25, 2, 640, 360, (0.0, 0.0));
-        input.push_mouse_button(160.0, 80.0, MouseButton::Left, false, 1.25, 2, 640, 360, (0.0, 0.0));
+        input.push_mouse_button(
+            160.0,
+            80.0,
+            MouseButton::Left,
+            true,
+            1.25,
+            2,
+            640,
+            360,
+            (0.0, 0.0),
+        );
+        input.push_mouse_button(
+            160.0,
+            80.0,
+            MouseButton::Left,
+            false,
+            1.25,
+            2,
+            640,
+            360,
+            (0.0, 0.0),
+        );
         assert_eq!(input.mouse_samples, vec![(100, 50, 1), (100, 50, 0)]);
         assert_eq!(input.buttons, 0);
     }
@@ -386,10 +406,7 @@ mod tests {
         assert_eq!(sver_vm::input::event_flags(event), key_flag::SHIFT);
         let event = key_to_event(Keycode::A, Mod::NOMOD, true).unwrap();
         assert_eq!(sver_vm::input::event_character(event), 'a' as u32);
-        assert_eq!(
-            sver_vm::input::event_flags(event),
-            key_flag::RELEASED
-        );
+        assert_eq!(sver_vm::input::event_flags(event), key_flag::RELEASED);
         assert_eq!(key_to_event(Keycode::LShift, Mod::LSHIFTMOD, false), None);
     }
 }

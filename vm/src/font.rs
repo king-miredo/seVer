@@ -95,7 +95,13 @@ mod tests {
 
     #[test]
     fn japanese_kana_and_kanji_are_wide() {
-        for cp in ['あ' as u32, 'ア' as u32, '日' as u32, '本' as u32, '語' as u32] {
+        for cp in [
+            'あ' as u32,
+            'ア' as u32,
+            '日' as u32,
+            '本' as u32,
+            '語' as u32,
+        ] {
             let (bits, wide) = glyph(cp);
             assert!(wide, "U+{cp:04X} must be 16 pixels wide");
             let ink: u32 = (0..16)

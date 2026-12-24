@@ -14,13 +14,13 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::rect::Rect;
 use sdl3::surface::Surface;
 use sdl3::video::Window;
-use sdl3::EventPump;
 use sver_vm::{Console, Display, DisplayMode, HostFiles, Machine, RunResult};
 
 use cli::{Command, Config, USAGE};
@@ -112,7 +112,11 @@ impl FramePace {
         }
         self.due = false;
         let slot = self.next.map_or(now, |next| next + self.interval);
-        self.next = Some(if slot <= now { now + self.interval } else { slot });
+        self.next = Some(if slot <= now {
+            now + self.interval
+        } else {
+            slot
+        });
         true
     }
 }
@@ -204,7 +208,10 @@ impl HostWindow {
         let output_height = framebuffer_height
             .checked_mul(pixel_scale)
             .unwrap_or(u32::MAX);
-        if output_width == 0 || output_height == 0 || output_width > max_side || output_height > max_side
+        if output_width == 0
+            || output_height == 0
+            || output_width > max_side
+            || output_height > max_side
         {
             return Err(format!(
                 "scaled display is too large (max {max_side}x{max_side})"
@@ -279,11 +286,7 @@ impl HostWindow {
     /// drawn again.
     fn poll(&mut self) -> bool {
         let density = self.window.pixel_density();
-        while let Some(event) = self
-            .pending_event
-            .take()
-            .or_else(|| self.pump.poll_event())
-        {
+        while let Some(event) = self.pending_event.take().or_else(|| self.pump.poll_event()) {
             match event {
                 Event::Quit { .. } => self.closed = true,
                 Event::Window {
@@ -360,8 +363,7 @@ impl HostWindow {
         }
 
         let mut redraw = false;
-        let display_scale =
-            valid_scale(self.window.display_scale()).unwrap_or(self.display_scale);
+        let display_scale = valid_scale(self.window.display_scale()).unwrap_or(self.display_scale);
         if display_scale != self.display_scale {
             self.display_scale = display_scale;
             self.fit_logical_size();
@@ -532,9 +534,8 @@ impl HostWindow {
         let byte_len = pixels.len() * std::mem::size_of::<u32>();
         // SAFETY: `pixels` is a contiguous Vec<u32>. The byte slice is used only
         // for this present call and does not outlive the borrow of `pixels`.
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), byte_len)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), byte_len) };
         let source = Surface::from_data(
             bytes,
             output_width as u32,
@@ -592,7 +593,12 @@ fn scale_host_area(width: u32, height: u32, display_scale: f32) -> (u32, u32) {
 
 /// Top-left corner of a centered picture in window physical pixels. A
 /// window smaller than the picture puts it at the top-left and cuts it off.
-fn picture_origin(window_width: u32, window_height: u32, output_width: u32, output_height: u32) -> (u32, u32) {
+fn picture_origin(
+    window_width: u32,
+    window_height: u32,
+    output_width: u32,
+    output_height: u32,
+) -> (u32, u32) {
     (
         window_width.saturating_sub(output_width) / 2,
         window_height.saturating_sub(output_height) / 2,
@@ -616,8 +622,7 @@ fn host_display_area(fullscreen: bool) -> Option<(u32, u32)> {
     // desktop and reports usable bounds in scaled points. A high-pixel-density
     // window gives the real window display scale, which turns points into host
     // physical pixels.
-    let display_scale = valid_scale(display.get_content_scale().ok().unwrap_or(1.0))
-        .unwrap_or(1.0);
+    let display_scale = valid_scale(display.get_content_scale().ok().unwrap_or(1.0)).unwrap_or(1.0);
     let scale = video
         .window("seVer", 1, 1)
         .hidden()
@@ -738,8 +743,16 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
     if let Some((width, height)) = host_display_area(config.fullscreen) {
         machine.bus.set_host_display(width, height);
     }
-    let boot_width = if config.size_given { config.width as u32 } else { 0 };
-    let boot_height = if config.size_given { config.height as u32 } else { 0 };
+    let boot_width = if config.size_given {
+        config.width as u32
+    } else {
+        0
+    };
+    let boot_height = if config.size_given {
+        config.height as u32
+    } else {
+        0
+    };
     let boot_scale = if config.scale_given { config.scale } else { 0 };
     machine
         .bus
@@ -765,9 +778,7 @@ impl ui::HostClipboard for SdlClipboard {
 
 fn run(config: Config) -> Result<u8, String> {
     let mut machine = prepare_machine(&config)?;
-    machine
-        .bus
-        .set_clock_source(Some(clock::monotonic_millis));
+    machine.bus.set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     ui.set_start_apps(config.run_apps.clone());
     // Clipboard calls need the host video subsystem. When no display is
@@ -876,9 +887,7 @@ fn run(config: Config) -> Result<u8, String> {
                     let now = clock::monotonic_millis();
                     machine.bus.set_monotonic_millis(now);
                     let wake = machine.bus.ui_wake_millis();
-                    if ui::guest_events_pending(&machine.bus)
-                        || (wake != 0 && now >= wake)
-                    {
+                    if ui::guest_events_pending(&machine.bus) || (wake != 0 && now >= wake) {
                         machine.bus.raise_timer_interrupt();
                         break;
                     }
@@ -998,10 +1007,7 @@ mod tests {
             Duration::from_millis(16)
         );
         // Minute sooner than the guest deadline.
-        assert_eq!(
-            idle_wait(1000, 1000 + 60_000, minute, None),
-            minute
-        );
+        assert_eq!(idle_wait(1000, 1000 + 60_000, minute, None), minute);
         // Deadline already passed: no wait (the caller wakes the guest first).
         assert_eq!(idle_wait(1016, 1000, minute, None), Duration::ZERO);
         // A due frame slot sooner than both.
@@ -1030,9 +1036,18 @@ mod tests {
             Duration::from_nanos(1_000_000_000 / 60)
         );
         // Missing, zero or bad refresh rates fall back to 60.
-        assert_eq!(frame_interval(None, None), Duration::from_nanos(1_000_000_000 / 60));
-        assert_eq!(frame_interval(None, Some(0.0)), Duration::from_nanos(1_000_000_000 / 60));
-        assert_eq!(frame_interval(None, Some(f32::NAN)), Duration::from_nanos(1_000_000_000 / 60));
+        assert_eq!(
+            frame_interval(None, None),
+            Duration::from_nanos(1_000_000_000 / 60)
+        );
+        assert_eq!(
+            frame_interval(None, Some(0.0)),
+            Duration::from_nanos(1_000_000_000 / 60)
+        );
+        assert_eq!(
+            frame_interval(None, Some(f32::NAN)),
+            Duration::from_nanos(1_000_000_000 / 60)
+        );
         // A very high reported rate is clamped to the maximum.
         assert_eq!(
             frame_interval(None, Some(5000.0)),

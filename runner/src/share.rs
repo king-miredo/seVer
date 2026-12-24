@@ -122,11 +122,7 @@ impl HostFiles for MountedFiles {
                     return Err(FileError::NotFound);
                 }
                 let index = self.free_handle().ok_or(FileError::NoSpace)?;
-                let handle = self
-                    .base
-                    .as_mut()
-                    .unwrap()
-                    .open(target_path, write)?;
+                let handle = self.base.as_mut().unwrap().open(target_path, write)?;
                 self.remember(index, Route::Base, handle);
                 Ok(index as u32 + 1)
             }
@@ -345,9 +341,18 @@ mod tests {
         assert_eq!(files.stat("host/disk.txt"), Err(FileError::NotFound));
         assert_eq!(files.open("host/disk.txt", false), Err(FileError::NotFound));
 
-        assert_eq!(read_all(&mut files, "host/shared.txt").unwrap(), b"share text");
-        assert_eq!(read_all(&mut files, "host/sub/inner.txt").unwrap(), b"share inner");
-        assert_eq!(read_all(&mut files, "host/host/own.txt").unwrap(), b"share own");
+        assert_eq!(
+            read_all(&mut files, "host/shared.txt").unwrap(),
+            b"share text"
+        );
+        assert_eq!(
+            read_all(&mut files, "host/sub/inner.txt").unwrap(),
+            b"share inner"
+        );
+        assert_eq!(
+            read_all(&mut files, "host/host/own.txt").unwrap(),
+            b"share own"
+        );
         assert_eq!(read_all(&mut files, "root.txt").unwrap(), b"base root");
         assert_eq!(
             files.stat("host/shared.txt"),
@@ -365,12 +370,18 @@ mod tests {
             fs::read(shared.path().join("new.txt")).unwrap(),
             b"new share file"
         );
-        assert_eq!(read_all(&mut files, "host/new.txt").unwrap(), b"new share file");
+        assert_eq!(
+            read_all(&mut files, "host/new.txt").unwrap(),
+            b"new share file"
+        );
         files.delete("host/new.txt").unwrap();
         assert!(!shared.path().join("new.txt").exists());
 
         files.create("base-new.txt").unwrap();
-        assert_eq!(read_all(&mut files, "base-new.txt").unwrap(), Vec::<u8>::new());
+        assert_eq!(
+            read_all(&mut files, "base-new.txt").unwrap(),
+            Vec::<u8>::new()
+        );
         files.delete("base-new.txt").unwrap();
 
         // The masked folder on the normal volume stays on disk.
@@ -446,7 +457,11 @@ mod tests {
         ] {
             assert_eq!(files.list(bad), Err(FileError::BadPath), "list {bad}");
             assert_eq!(files.stat(bad), Err(FileError::BadPath), "stat {bad}");
-            assert_eq!(files.open(bad, false), Err(FileError::BadPath), "open {bad}");
+            assert_eq!(
+                files.open(bad, false),
+                Err(FileError::BadPath),
+                "open {bad}"
+            );
             assert_eq!(files.create(bad), Err(FileError::BadPath), "create {bad}");
         }
         assert_eq!(files.create("host"), Err(FileError::BadPath));
@@ -459,10 +474,7 @@ mod tests {
     fn share_works_without_a_base_volume() {
         let shared = TempPath::dir("alone-shared");
         fs::write(shared.path().join("alone.txt"), b"alone").unwrap();
-        let mut files = MountedFiles::new(
-            None,
-            Box::new(FolderFiles::open(shared.str()).unwrap()),
-        );
+        let mut files = MountedFiles::new(None, Box::new(FolderFiles::open(shared.str()).unwrap()));
 
         assert_eq!(
             files.list("").unwrap(),

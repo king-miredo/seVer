@@ -8,19 +8,18 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use sver_vm::syscall::{
-    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK,
-    DIALOG_BUTTON_YES, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_SET_GEOMETRY, DRAW_SUBMIT,
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW,
-    ERR_IO, ERR_NO_FIT, ERR_NOT_FOUND, ERR_NO_SPACE, ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE,
-    FILE_DELETE, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, INFO_TEXT,
-    WINDOW_CREATE,
-    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_WAIT_EVENT,
-    CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD, CONTROL_LIST_CLEAR, CONTROL_REMOVE,
-    CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET, CONTROL_SET_CHECKED, CONTROL_SET_GROUP,
-    CONTROL_SET_TEXT, DIALOG_REQUEST, WINDOW_SET_TITLE, YIELD, is_error,
-};
 use sver_vm::input::{key_code, key_event, key_flag};
+use sver_vm::syscall::{
+    APP_ARG, APP_LAUNCH, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
+    CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET,
+    CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT, DIALOG_BUTTON_CANCEL,
+    DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES, DIALOG_REQUEST, DISPLAY_GET_SCALE,
+    DISPLAY_GET_SIZE, DISPLAY_SET_GEOMETRY, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_COMMAND,
+    ERR_BAD_FD, ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NO_FIT, ERR_NO_SPACE,
+    ERR_NOT_FOUND, ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_LIST, FILE_OPEN,
+    FILE_READ, FILE_STAT, FILE_WRITE, INFO_TEXT, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT,
+    WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD, is_error,
+};
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
 use crate::cli::Config;
@@ -162,10 +161,7 @@ fn handle_trace_event(pending: &mut HashMap<u32, PendingSyscall>, event: DebugEv
             number,
             args,
         } => {
-            if let Some(old) = pending.insert(
-                satp,
-                PendingSyscall { pc, number, args },
-            ) {
+            if let Some(old) = pending.insert(satp, PendingSyscall { pc, number, args }) {
                 print_syscall(old, None);
             }
         }
@@ -240,8 +236,12 @@ impl Monitor {
         println!("  ui                    show windows, controls and dialogs");
         println!("  ui focus <handle> <id>          focus a control");
         println!("  ui press <handle> <id>          press a control");
-        println!("  ui set <handle> <id> <text>     replace a text value; quoted text takes \\n escapes");
-        println!("  ui key <handle> <key>           send a key to the focused control (e.g. enter, ctrl+s)");
+        println!(
+            "  ui set <handle> <id> <text>     replace a text value; quoted text takes \\n escapes"
+        );
+        println!(
+            "  ui key <handle> <key>           send a key to the focused control (e.g. enter, ctrl+s)"
+        );
         println!("  ui select <handle> <id> <index> select a list item");
         println!("  ui answer <handle> <button>     answer a dialog (ok, yes, no, cancel)");
         println!("  q                     quit");
@@ -437,9 +437,7 @@ impl Monitor {
 
     fn set_wall_time(&mut self) {
         let (seconds, offset_minutes) = crate::clock::now();
-        self.machine
-            .bus
-            .set_wall_time(seconds, offset_minutes);
+        self.machine.bus.set_wall_time(seconds, offset_minutes);
         self.machine
             .bus
             .set_monotonic_millis(crate::clock::monotonic_millis());
@@ -538,7 +536,9 @@ impl Monitor {
         }
         self.set_wall_time();
         let trace = self.trace_syscalls;
-        let Monitor { machine, pending, .. } = self;
+        let Monitor {
+            machine, pending, ..
+        } = self;
         let result = machine
             .run_debug(1, &[], trace, &mut |event| {
                 handle_trace_event(pending, event)
@@ -1187,7 +1187,10 @@ mod tests {
 
     #[test]
     fn parses_text_values_and_escapes() {
-        assert_eq!(parse_text_value("hello  world"), Ok("hello  world".to_string()));
+        assert_eq!(
+            parse_text_value("hello  world"),
+            Ok("hello  world".to_string())
+        );
         assert_eq!(parse_text_value(""), Ok(String::new()));
         assert_eq!(parse_text_value("\"\""), Ok(String::new()));
         assert_eq!(
@@ -1228,7 +1231,11 @@ mod tests {
         assert_eq!(parse_key("UP"), Ok(key_event(0, key_code::UP, 0)));
         assert_eq!(
             parse_key("ctrl+shift+tab"),
-            Ok(key_event(0, key_code::TAB, key_flag::CTRL | key_flag::SHIFT))
+            Ok(key_event(
+                0,
+                key_code::TAB,
+                key_flag::CTRL | key_flag::SHIFT
+            ))
         );
         assert_eq!(parse_key("pageup"), Ok(key_event(0, key_code::PAGE_UP, 0)));
         assert_eq!(parse_key("f12"), Ok(key_event(0, key_code::F12, 0)));

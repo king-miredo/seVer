@@ -26,8 +26,7 @@ pub struct FolderFiles {
 impl FolderFiles {
     /// Open a host folder as a volume. The folder must already exist.
     pub fn open(path: &str) -> Result<Self, String> {
-        let root = fs::canonicalize(path)
-            .map_err(|e| format!("cannot open folder {path}: {e}"))?;
+        let root = fs::canonicalize(path).map_err(|e| format!("cannot open folder {path}: {e}"))?;
         let metadata =
             fs::metadata(&root).map_err(|e| format!("cannot read folder {path}: {e}"))?;
         if !metadata.is_dir() {
@@ -407,7 +406,10 @@ mod tests {
         fs::write(folder.path().join("safe.txt"), b"safe").unwrap();
 
         let mut files = folder.open();
-        assert_eq!(files.open("linkdir/secret.txt", false), Err(FileError::BadPath));
+        assert_eq!(
+            files.open("linkdir/secret.txt", false),
+            Err(FileError::BadPath)
+        );
         assert_eq!(files.open("linkfile", false), Err(FileError::BadPath));
         assert_eq!(files.stat("linkfile"), Err(FileError::BadPath));
         assert_eq!(files.delete("linkfile"), Err(FileError::BadPath));

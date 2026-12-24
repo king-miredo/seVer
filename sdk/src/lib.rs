@@ -193,14 +193,9 @@ mod imp {
         pub fn submit(&mut self) -> Result<(), u32> {
             self.push_op(op::END, &[]);
             let length = DATA_BASE + ((self.data + 3) & !3);
-            let list =
-                unsafe { core::slice::from_raw_parts(self.base as *const u32, length / 4) };
+            let list = unsafe { core::slice::from_raw_parts(self.base as *const u32, length / 4) };
             let status = syscall::draw_submit(list);
-            if status == 0 {
-                Ok(())
-            } else {
-                Err(status)
-            }
+            if status == 0 { Ok(()) } else { Err(status) }
         }
     }
 
@@ -215,24 +210,44 @@ mod imp {
         Close,
         /// Raw keyboard event word. Use `abi::input` helpers to decode it.
         Key(u32),
-        Mouse { x: i32, y: i32, buttons: u32 },
+        Mouse {
+            x: i32,
+            y: i32,
+            buttons: u32,
+        },
         /// A control was pressed. `data` is 1 for a click or the Enter/Space key.
-        Press { control: u32, data: u32 },
+        Press {
+            control: u32,
+            data: u32,
+        },
         /// A control value changed. `data` is the new text byte length for a
         /// text field or text area, or 1 (on) / 0 (off) for a check box or
         /// radio.
-        Change { control: u32, data: u32 },
+        Change {
+            control: u32,
+            data: u32,
+        },
         /// A list item was selected. `data` is the item index.
-        Select { control: u32, data: u32 },
+        Select {
+            control: u32,
+            data: u32,
+        },
         /// A scroll area was scrolled. `data` is the new scroll position in
         /// pixels.
-        Scroll { control: u32, data: u32 },
+        Scroll {
+            control: u32,
+            data: u32,
+        },
         /// A dialog was answered. `button` is one of `DIALOG_BUTTON_OK`,
         /// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`.
-        Dialog { button: u32 },
+        Dialog {
+            button: u32,
+        },
         /// A menu bar item was chosen. `id` is the item ID from the menu bar
         /// definition.
-        Menu { id: u32 },
+        Menu {
+            id: u32,
+        },
     }
 
     /// A handle to one app window.
@@ -343,7 +358,11 @@ mod imp {
         /// Read the scroll position in pixels of scroll area `id`.
         pub fn control_scroll_get(&self, id: u32) -> Result<u32, u32> {
             let result = syscall::control_scroll_get(self.handle, id);
-            if is_error(result) { Err(result) } else { Ok(result) }
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result)
+            }
         }
 
         /// Set check box or radio `id` on or off. Turning a radio on turns off
@@ -380,7 +399,8 @@ mod imp {
         /// `abi::syscall::DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` and
         /// `DIALOG_BUTTON_CANCEL`; at least one bit must be set.
         pub fn confirm(&self, title: &[u8], message: &[u8], buttons: u32) -> Result<(), u32> {
-            let result = syscall::dialog_request(self.handle, DIALOG_CONFIRM, buttons, title, message);
+            let result =
+                syscall::dialog_request(self.handle, DIALOG_CONFIRM, buttons, title, message);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 

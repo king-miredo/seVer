@@ -173,8 +173,10 @@ fn decode_dir(bytes: &[u8]) -> Result<Vec<(String, u32)>, FileError> {
         if name_len == 0 || end > bytes.len() {
             return Err(FileError::Io);
         }
-        let name = core::str::from_utf8(&bytes[offset + DIR_ENTRY_HEADER..offset + DIR_ENTRY_HEADER + name_len])
-            .map_err(|_| FileError::Io)?;
+        let name = core::str::from_utf8(
+            &bytes[offset + DIR_ENTRY_HEADER..offset + DIR_ENTRY_HEADER + name_len],
+        )
+        .map_err(|_| FileError::Io)?;
         if !valid_name(name) {
             return Err(FileError::Io);
         }
@@ -404,10 +406,7 @@ impl ImageFiles {
         let mut blocks = Vec::with_capacity(count);
         for index in 0..count {
             let block = get_u32(&bytes, NODE_HEADER_BYTES + index * 4).ok_or(FileError::Io)?;
-            if block < MIN_BLOCKS
-                || block >= self.block_count
-                || !bit_is_set(&self.bitmap, block)
-            {
+            if block < MIN_BLOCKS || block >= self.block_count || !bit_is_set(&self.bitmap, block) {
                 return Err(FileError::Io);
             }
             blocks.push(block);
@@ -416,7 +415,8 @@ impl ImageFiles {
     }
 
     fn write_node(&mut self, block: u32, node: &Node) -> Result<(), FileError> {
-        if node.blocks.len() > MAX_NODE_BLOCKS || node.size as usize > node.blocks.len() * BLOCK_SIZE
+        if node.blocks.len() > MAX_NODE_BLOCKS
+            || node.size as usize > node.blocks.len() * BLOCK_SIZE
         {
             return Err(FileError::Io);
         }
@@ -598,8 +598,8 @@ impl ImageFiles {
     /// Import a host folder tree into this image. Existing files are
     /// overwritten. Symlinks and special files are rejected.
     pub fn import_folder(&mut self, folder: &str) -> Result<(), String> {
-        let root = fs::canonicalize(folder)
-            .map_err(|e| format!("cannot open folder {folder}: {e}"))?;
+        let root =
+            fs::canonicalize(folder).map_err(|e| format!("cannot open folder {folder}: {e}"))?;
         let metadata =
             fs::metadata(&root).map_err(|e| format!("cannot read folder {folder}: {e}"))?;
         if !metadata.is_dir() {
@@ -613,13 +613,12 @@ impl ImageFiles {
         let listing = fs::read_dir(host_dir)
             .map_err(|e| format!("cannot read folder {}: {e}", host_dir.display()))?;
         for item in listing {
-            let entry = item.map_err(|e| format!("cannot read folder {}: {e}", host_dir.display()))?;
-            let name = entry.file_name().into_string().map_err(|_| {
-                format!(
-                    "non-UTF-8 file name in folder {}",
-                    host_dir.display()
-                )
-            })?;
+            let entry =
+                item.map_err(|e| format!("cannot read folder {}: {e}", host_dir.display()))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| format!("non-UTF-8 file name in folder {}", host_dir.display()))?;
             entries.push((name, entry.path()));
         }
         entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
@@ -648,8 +647,8 @@ impl ImageFiles {
                 if metadata.len() > MAX_FILE_SIZE as u64 {
                     return Err(format!("file too large for image: {}", path.display()));
                 }
-                let data = fs::read(&path)
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                let data =
+                    fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
                 HostFiles::create(self, &image_path)
                     .map_err(|e| format!("cannot create {image_path}: {}", describe(e)))?;
                 let handle = HostFiles::open(self, &image_path, true)
@@ -661,10 +660,7 @@ impl ImageFiles {
                         Ok(written) => written,
                         Err(error) => {
                             let _ = HostFiles::close(self, handle);
-                            return Err(format!(
-                                "cannot write {image_path}: {}",
-                                describe(error)
-                            ));
+                            return Err(format!("cannot write {image_path}: {}", describe(error)));
                         }
                     };
                     if written == 0 {
@@ -703,8 +699,7 @@ impl ImageFiles {
             }
             offset += written;
         }
-        HostFiles::close(self, handle)
-            .map_err(|e| format!("cannot close {path}: {}", describe(e)))
+        HostFiles::close(self, handle).map_err(|e| format!("cannot close {path}: {}", describe(e)))
     }
 
     /// Install one built app into `apps/<id>/`. Existing files are overwritten.
@@ -888,7 +883,10 @@ impl ImageFiles {
                                 Err(error) => {
                                     let _ = HostFiles::close(self, input);
                                     let _ = HostFiles::close(target, output);
-                                    return Err(format!("cannot write {path}: {}", describe(error)));
+                                    return Err(format!(
+                                        "cannot write {path}: {}",
+                                        describe(error)
+                                    ));
                                 }
                             }
                         }
@@ -1022,7 +1020,10 @@ impl HostFiles for ImageFiles {
         let (name, parent_parts) = parts.split_last().ok_or(FileError::BadPath)?;
         let parent = self.resolve_dir_parts(parent_parts)?;
         let mut entries = self.read_dir_entries(parent)?;
-        if let Some(position) = entries.iter().position(|(entry_name, _)| entry_name == name) {
+        if let Some(position) = entries
+            .iter()
+            .position(|(entry_name, _)| entry_name == name)
+        {
             let old_block = entries[position].1;
             let old_node = self.read_node(old_block)?;
             if old_node.kind != FileKind::File || self.node_is_open(old_block) {
@@ -1261,7 +1262,16 @@ mod tests {
         image.close(handle).unwrap();
         assert_eq!(image.open("missing.txt", false), Err(FileError::NotFound));
         assert_eq!(image.close(99), Err(FileError::BadFd));
-        for bad in ["../escape", "/etc/passwd", "a//b", "a/./b", "a/../b", ".", "..", "a/"] {
+        for bad in [
+            "../escape",
+            "/etc/passwd",
+            "a//b",
+            "a/./b",
+            "a/../b",
+            ".",
+            "..",
+            "a/",
+        ] {
             assert_eq!(image.stat(bad), Err(FileError::BadPath), "{bad}");
             assert_eq!(image.create(bad), Err(FileError::BadPath), "{bad}");
         }
@@ -1301,19 +1311,23 @@ mod tests {
         fs::write(folder.path().join("sub/inner.txt"), b"inner\n").unwrap();
         let image = TempPath::new("tools.img");
 
-        assert!(run_tool(&[
-            "import".to_string(),
-            image.str().to_string(),
-            folder.str().to_string()
-        ])
-        .is_ok());
+        assert!(
+            run_tool(&[
+                "import".to_string(),
+                image.str().to_string(),
+                folder.str().to_string()
+            ])
+            .is_ok()
+        );
         let exported = TempPath::new("exported");
-        assert!(run_tool(&[
-            "export".to_string(),
-            image.str().to_string(),
-            exported.str().to_string()
-        ])
-        .is_ok());
+        assert!(
+            run_tool(&[
+                "export".to_string(),
+                image.str().to_string(),
+                exported.str().to_string()
+            ])
+            .is_ok()
+        );
         assert_eq!(
             fs::read(exported.path().join("hello.txt")).unwrap(),
             b"from folder\n"
@@ -1323,24 +1337,18 @@ mod tests {
             b"inner\n"
         );
         // Export refuses a non-empty target.
-        assert!(run_tool(&[
-            "export".to_string(),
-            image.str().to_string(),
-            exported.str().to_string()
-        ])
-        .is_err());
+        assert!(
+            run_tool(&[
+                "export".to_string(),
+                image.str().to_string(),
+                exported.str().to_string()
+            ])
+            .is_err()
+        );
 
         let fresh = TempPath::new("fresh.img");
-        assert!(run_tool(&[
-            "mkimage".to_string(),
-            fresh.str().to_string()
-        ])
-        .is_ok());
-        assert!(run_tool(&[
-            "mkimage".to_string(),
-            fresh.str().to_string()
-        ])
-        .is_err());
+        assert!(run_tool(&["mkimage".to_string(), fresh.str().to_string()]).is_ok());
+        assert!(run_tool(&["mkimage".to_string(), fresh.str().to_string()]).is_err());
     }
 
     #[cfg(unix)]
@@ -1351,7 +1359,11 @@ mod tests {
         let folder = TempPath::new("symlink-folder");
         fs::create_dir_all(folder.path()).unwrap();
         fs::write(folder.path().join("real.txt"), b"x").unwrap();
-        symlink(folder.path().join("real.txt"), folder.path().join("link.txt")).unwrap();
+        symlink(
+            folder.path().join("real.txt"),
+            folder.path().join("link.txt"),
+        )
+        .unwrap();
         let image = TempPath::new("symlink.img");
         let mut files = ImageFiles::open_or_create(image.str()).unwrap();
         assert!(files.import_folder(folder.str()).is_err());

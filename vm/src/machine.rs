@@ -148,10 +148,7 @@ impl Machine {
                 Ok(outcome) => {
                     steps += 1;
                     self.bus.tick();
-                    if trace_syscalls
-                        && was_supervisor
-                        && self.cpu.privilege == Privilege::User
-                    {
+                    if trace_syscalls && was_supervisor && self.cpu.privilege == Privilege::User {
                         on_event(DebugEvent::SyscallReturn {
                             satp: self.cpu.satp(),
                             result: self.cpu.reg(10),

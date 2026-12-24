@@ -1,14 +1,12 @@
 use std::collections::BTreeMap;
 
+use sver_abi::RAM_BASE;
 use sver_abi::file::{
-    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
-    FILE_RESULT,
+    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP, FILE_RESULT,
 };
 use sver_abi::syscall::{
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
-    ERR_TOO_SMALL,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_TOO_SMALL,
 };
-use sver_abi::RAM_BASE;
 use sver_vm::{Bus, DirEntry, FileError, FileKind, FileStat, HostFiles};
 
 const RAM_SIZE: usize = 64 * 1024;
@@ -123,7 +121,10 @@ impl HostFiles for FakeFiles {
     }
 
     fn delete(&mut self, path: &str) -> Result<(), FileError> {
-        self.files.remove(path).map(|_| ()).ok_or(FileError::NotFound)
+        self.files
+            .remove(path)
+            .map(|_| ())
+            .ok_or(FileError::NotFound)
     }
 
     fn stat(&mut self, path: &str) -> Result<FileStat, FileError> {
@@ -178,7 +179,11 @@ fn bridge_without_backend_reports_unavailable_and_io() {
     let addr = RAM_BASE + 0x1000;
     ram(&mut bus, addr, b"note.txt");
     assert_eq!(
-        op(&mut bus, file::op::OPEN, [addr, 8, file::open_mode::READ, 0]),
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [addr, 8, file::open_mode::READ, 0]
+        ),
         ERR_IO
     );
 }
@@ -196,10 +201,7 @@ fn bridge_runs_file_operations_in_guest_memory() {
     let list_addr = RAM_BASE + 0x1600;
     ram(&mut bus, path_addr, b"note.txt");
 
-    assert_eq!(
-        op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]),
-        0
-    );
+    assert_eq!(op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]), 0);
     let handle = op(
         &mut bus,
         file::op::OPEN,
@@ -207,10 +209,7 @@ fn bridge_runs_file_operations_in_guest_memory() {
     );
     assert_eq!(handle, 1);
     ram(&mut bus, data_addr, b"hello");
-    assert_eq!(
-        op(&mut bus, file::op::WRITE, [handle, data_addr, 5, 0]),
-        5
-    );
+    assert_eq!(op(&mut bus, file::op::WRITE, [handle, data_addr, 5, 0]), 5);
     assert_eq!(op(&mut bus, file::op::CLOSE, [handle, 0, 0, 0]), 0);
 
     let handle = op(
@@ -219,10 +218,7 @@ fn bridge_runs_file_operations_in_guest_memory() {
         [path_addr, 8, file::open_mode::READ, 0],
     );
     assert_eq!(handle, 1);
-    assert_eq!(
-        op(&mut bus, file::op::READ, [handle, read_addr, 16, 0]),
-        5
-    );
+    assert_eq!(op(&mut bus, file::op::READ, [handle, read_addr, 16, 0]), 5);
     assert_eq!(read_ram(&bus, read_addr, 5), b"hello");
     assert_eq!(op(&mut bus, file::op::READ, [handle, read_addr, 16, 0]), 0);
     assert_eq!(op(&mut bus, file::op::CLOSE, [handle, 0, 0, 0]), 0);
@@ -236,10 +232,7 @@ fn bridge_runs_file_operations_in_guest_memory() {
         8
     );
     let stat = read_ram(&bus, stat_addr, file::FILE_STAT_BYTES);
-    assert_eq!(
-        file::read_u32_le(&stat, 0),
-        Some(file::kind::FILE)
-    );
+    assert_eq!(file::read_u32_le(&stat, 0), Some(file::kind::FILE));
     assert_eq!(file::read_u32_le(&stat, 4), Some(5));
 
     let list_len = op(&mut bus, file::op::LIST, [path_addr, 0, list_addr, 256]);
@@ -254,12 +247,13 @@ fn bridge_runs_file_operations_in_guest_memory() {
         ERR_TOO_SMALL
     );
 
+    assert_eq!(op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]), 0);
     assert_eq!(
-        op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]),
-        0
-    );
-    assert_eq!(
-        op(&mut bus, file::op::OPEN, [path_addr, 8, file::open_mode::READ, 0]),
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
         ERR_NOT_FOUND
     );
 }
@@ -273,12 +267,20 @@ fn bridge_checks_paths_buffers_and_commands() {
 
     ram(&mut bus, path_addr, &[0xff, 0xfe]);
     assert_eq!(
-        op(&mut bus, file::op::OPEN, [path_addr, 2, file::open_mode::READ, 0]),
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 2, file::open_mode::READ, 0]
+        ),
         ERR_BAD_PATH
     );
     ram(&mut bus, path_addr, b"note.txt");
     assert_eq!(
-        op(&mut bus, file::op::OPEN, [RAM_BASE + RAM_SIZE as u32, 8, 0, 0]),
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [RAM_BASE + RAM_SIZE as u32, 8, 0, 0]
+        ),
         ERR_BAD_BUFFER
     );
     assert_eq!(

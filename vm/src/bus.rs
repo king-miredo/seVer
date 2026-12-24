@@ -4,20 +4,17 @@ use std::fmt;
 
 use sver_abi::display::{color_byte_offset, color_stride, gray_byte_offset, gray_stride};
 use sver_abi::draw::{
-    DRAW_GO, DRAW_LIST_ADDR, DRAW_LIST_LEN, DRAW_REGS_END, DRAW_STATUS, MAX_LIST_LEN,
-    NO_SURFACE, SURFACE_CMD, SURFACE_CREATE, SURFACE_DESTROY, SURFACE_H, SURFACE_HANDLE,
-    SURFACE_W, status as draw_status,
+    DRAW_GO, DRAW_LIST_ADDR, DRAW_LIST_LEN, DRAW_REGS_END, DRAW_STATUS, MAX_LIST_LEN, NO_SURFACE,
+    SURFACE_CMD, SURFACE_CREATE, SURFACE_DESTROY, SURFACE_H, SURFACE_HANDLE, SURFACE_W,
+    status as draw_status,
 };
 use sver_abi::file::{
     self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
     FILE_REGS_END, FILE_RESULT,
 };
-use sver_abi::input::{
-    INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y,
-};
+use sver_abi::input::{INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y};
 use sver_abi::syscall::{
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND,
-    ERR_TOO_SMALL,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_TOO_SMALL,
 };
 use sver_abi::ui::{
     UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING, UI_WAKE_MILLIS_HI,
@@ -28,8 +25,8 @@ use sver_abi::{
     DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES,
     DISPLAY_REGS_END, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH, FRAMEBUFFER_BASE, HALT_ADDR,
     HOST_BOOT_HEIGHT, HOST_BOOT_SCALE, HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
-    HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE, TIMER_MTIMECMP_HI,
-    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, WALL_CLOCK_MILLIS_HI,
+    HOST_REGS_END, MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR, TIMER_BASE, TIMER_MTIME_HI,
+    TIMER_MTIME_LO, TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, WALL_CLOCK_MILLIS_HI,
     WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI,
     WALL_CLOCK_SECONDS_LO,
 };
@@ -117,8 +114,7 @@ impl Ram {
 
     fn write8(&mut self, offset: usize, value: u8) {
         let page = offset / RAM_PAGE_SIZE;
-        let data = self.pages[page]
-            .get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
+        let data = self.pages[page].get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
         data[offset % RAM_PAGE_SIZE] = value;
     }
 
@@ -146,8 +142,7 @@ impl Ram {
         let page = offset / RAM_PAGE_SIZE;
         let in_page = offset % RAM_PAGE_SIZE;
         if in_page + bytes.len() <= RAM_PAGE_SIZE {
-            let data = self.pages[page]
-                .get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
+            let data = self.pages[page].get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
             data[in_page..in_page + bytes.len()].copy_from_slice(bytes);
             return;
         }
@@ -361,7 +356,8 @@ impl Display {
     /// The color of pixel `(x, y)` as `0x00RRGGBB`. None in gray mode or out
     /// of bounds.
     pub fn color_pixel(&self, x: usize, y: usize) -> Option<u32> {
-        if self.mode != DisplayMode::Color || x >= self.width as usize || y >= self.height as usize {
+        if self.mode != DisplayMode::Color || x >= self.width as usize || y >= self.height as usize
+        {
             return None;
         }
         let offset = color_byte_offset(self.stride(), x, y);
@@ -932,7 +928,11 @@ impl Bus {
             DISPLAY_SIZE_SET => {
                 let width = value & 0xffff;
                 let height = value >> 16;
-                if width == 0 || height == 0 || width > DISPLAY_MAX_SIDE || height > DISPLAY_MAX_SIDE {
+                if width == 0
+                    || height == 0
+                    || width > DISPLAY_MAX_SIDE
+                    || height > DISPLAY_MAX_SIDE
+                {
                     return Err(BusError::BadAccess { addr });
                 }
                 self.display.resize(width as usize, height as usize);
@@ -994,7 +994,8 @@ impl Bus {
             }
             SURFACE_CMD => match value {
                 SURFACE_CREATE => {
-                    self.surface_handle = self.display.create_surface(self.surface_w, self.surface_h);
+                    self.surface_handle =
+                        self.display.create_surface(self.surface_w, self.surface_h);
                     self.draw_status = if self.surface_handle == NO_SURFACE {
                         draw_status::BAD_COMMAND
                     } else {
@@ -1061,11 +1062,13 @@ impl Bus {
                 Ok(())
             }
             UI_WAKE_MILLIS_LO => {
-                self.ui_wake_millis = (self.ui_wake_millis & 0xffff_ffff_0000_0000) | u64::from(value);
+                self.ui_wake_millis =
+                    (self.ui_wake_millis & 0xffff_ffff_0000_0000) | u64::from(value);
                 Ok(())
             }
             UI_WAKE_MILLIS_HI => {
-                self.ui_wake_millis = (self.ui_wake_millis & 0x0000_0000_ffff_ffff) | (u64::from(value) << 32);
+                self.ui_wake_millis =
+                    (self.ui_wake_millis & 0x0000_0000_ffff_ffff) | (u64::from(value) << 32);
                 Ok(())
             }
             UI_DOORBELL => {
@@ -1272,7 +1275,9 @@ impl Bus {
         if bytes.is_empty() {
             return Ok(());
         }
-        let offset = self.ram_offset(addr, bytes.len()).map_err(|_| ERR_BAD_BUFFER)?;
+        let offset = self
+            .ram_offset(addr, bytes.len())
+            .map_err(|_| ERR_BAD_BUFFER)?;
         self.ram.write(offset, bytes);
         Ok(())
     }
@@ -1347,7 +1352,8 @@ fn encode_list(entries: &[DirEntry]) -> Vec<u8> {
         bytes.extend_from_slice(&kind_value(entry.kind).to_le_bytes());
         bytes.extend_from_slice(&entry.size.to_le_bytes());
         bytes.extend_from_slice(name);
-        let padding = file::list_entry_bytes(name.len()) - file::FILE_LIST_HEADER_BYTES - name.len();
+        let padding =
+            file::list_entry_bytes(name.len()) - file::FILE_LIST_HEADER_BYTES - name.len();
         bytes.resize(bytes.len() + padding, 0);
     }
     bytes

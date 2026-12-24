@@ -276,12 +276,8 @@ fn parse_display_size(text: &str) -> Result<(usize, usize), CliError> {
     let (w, h) = text
         .split_once(['x', 'X'])
         .ok_or_else(|| CliError::BadSize(text.to_string()))?;
-    let width: usize = w
-        .parse()
-        .map_err(|_| CliError::BadSize(text.to_string()))?;
-    let height: usize = h
-        .parse()
-        .map_err(|_| CliError::BadSize(text.to_string()))?;
+    let width: usize = w.parse().map_err(|_| CliError::BadSize(text.to_string()))?;
+    let height: usize = h.parse().map_err(|_| CliError::BadSize(text.to_string()))?;
     if width == 0 || height == 0 || width > MAX_DISPLAY_SIDE || height > MAX_DISPLAY_SIDE {
         return Err(CliError::SizeOutOfRange(text.to_string()));
     }
@@ -385,10 +381,7 @@ mod tests {
             Err(CliError::RamOutOfRange("3G".to_string()))
         );
         // A size just below the limit is accepted.
-        assert_eq!(
-            parse_byte_size("2048M").unwrap(),
-            2 * 1024 * 1024 * 1024
-        );
+        assert_eq!(parse_byte_size("2048M").unwrap(), 2 * 1024 * 1024 * 1024);
         assert_eq!(
             parse_byte_size("2049M"),
             Err(CliError::RamOutOfRange("2049M".to_string()))
@@ -447,7 +440,10 @@ mod tests {
             parse(args(&["--max-fps", "2000", "a.bin"])),
             Err(CliError::FpsOutOfRange("2000".to_string()))
         );
-        assert_eq!(run_config(&["--max-fps", "1000", "a.bin"]).max_fps, Some(1000));
+        assert_eq!(
+            run_config(&["--max-fps", "1000", "a.bin"]).max_fps,
+            Some(1000)
+        );
     }
 
     #[test]
@@ -551,13 +547,7 @@ mod tests {
 
     #[test]
     fn share_options_are_exclusive_and_work_with_a_volume() {
-        let config = run_config(&[
-            "--folder",
-            "/tmp/base",
-            "--share",
-            "/tmp/host",
-            "prog.bin",
-        ]);
+        let config = run_config(&["--folder", "/tmp/base", "--share", "/tmp/host", "prog.bin"]);
         assert_eq!(config.folder.as_deref(), Some("/tmp/base"));
         assert_eq!(config.share.as_deref(), Some("/tmp/host"));
         assert_eq!(config.share_image, None);

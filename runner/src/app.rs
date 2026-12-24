@@ -118,9 +118,7 @@ fn default_sdk_path() -> Result<PathBuf, String> {
 
 fn resolve_sdk_path(value: Option<&str>) -> Result<PathBuf, String> {
     match value {
-        Some(path) => {
-            fs::canonicalize(path).map_err(|e| format!("cannot find SDK at {path}: {e}"))
-        }
+        Some(path) => fs::canonicalize(path).map_err(|e| format!("cannot find SDK at {path}: {e}")),
         None => default_sdk_path(),
     }
 }
@@ -175,7 +173,8 @@ fn replace_dir(path: &Path) -> Result<(), String> {
                 fs::remove_dir_all(path)
                     .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
             } else {
-                fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                fs::remove_file(path)
+                    .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -348,8 +347,8 @@ fn run_build(args: &[String]) -> Result<String, String> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let executable = find_executable(&stdout)
-        .ok_or_else(|| "cargo did not report an executable".to_string())?;
+    let executable =
+        find_executable(&stdout).ok_or_else(|| "cargo did not report an executable".to_string())?;
     let executable = if executable.is_absolute() {
         executable
     } else {
@@ -442,8 +441,7 @@ fn run_install(args: &[String]) -> Result<String, String> {
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         replace_dir(&dest)?;
-        fs::create_dir_all(&dest)
-            .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+        fs::create_dir_all(&dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
         fs::write(dest.join("manifest"), &app.manifest)
             .map_err(|e| format!("cannot write manifest: {e}"))?;
         fs::write(dest.join(&app.entry), &elf)
@@ -502,7 +500,6 @@ mod tests {
         fn path(&self) -> &Path {
             &self.path
         }
-
     }
 
     impl Drop for TempPath {
@@ -546,15 +543,9 @@ mod tests {
             Some(PathBuf::from("/tmp/my app/target/app"))
         );
         let line = "{\"reason\":\"compiler-artifact\",\"executable\":\"/tmp/a\\\\b/app\"}";
-        assert_eq!(
-            find_executable(line),
-            Some(PathBuf::from("/tmp/a\\b/app"))
-        );
+        assert_eq!(find_executable(line), Some(PathBuf::from("/tmp/a\\b/app")));
         let line = "{\"reason\":\"compiler-artifact\",\"executable\":\"/tmp/\\u65e5\\u672c/app\"}";
-        assert_eq!(
-            find_executable(line),
-            Some(PathBuf::from("/tmp/日本/app"))
-        );
+        assert_eq!(find_executable(line), Some(PathBuf::from("/tmp/日本/app")));
         let line = "{\"reason\":\"compiler-artifact\",\"executable\":\"/tmp/\\ud83d\\ude00/app\"}";
         assert_eq!(find_executable(line), Some(PathBuf::from("/tmp/😀/app")));
     }

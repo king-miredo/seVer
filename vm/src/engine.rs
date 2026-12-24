@@ -3,7 +3,7 @@
 use sver_abi::display::{color_byte_offset, color_stride, gray_byte_offset, gray_stride};
 use sver_abi::draw::{
     CLIP_WORDS, COLOR_RGB_BIT, HEADER_WORDS, LIST_MAGIC, LIST_VERSION, MAX_CLIPS, MAX_LIST_LEN,
-    MAX_SCALE, MAX_SURFACES, MAX_SURFACE_SIDE, OP_HEADER_WORDS, image_format, op, status,
+    MAX_SCALE, MAX_SURFACE_SIDE, MAX_SURFACES, OP_HEADER_WORDS, image_format, op, status,
 };
 
 use crate::bus::DisplayMode;
@@ -168,12 +168,13 @@ impl DrawEngine {
 
     /// Create an app surface. Returns its handle, or `None` if dimensions are
     /// bad or no slot is free.
-    pub(crate) fn create_surface(&mut self, width: u32, height: u32, mode: DisplayMode) -> Option<u32> {
-        if width == 0
-            || height == 0
-            || width > MAX_SURFACE_SIDE
-            || height > MAX_SURFACE_SIDE
-        {
+    pub(crate) fn create_surface(
+        &mut self,
+        width: u32,
+        height: u32,
+        mode: DisplayMode,
+    ) -> Option<u32> {
+        if width == 0 || height == 0 || width > MAX_SURFACE_SIDE || height > MAX_SURFACE_SIDE {
             return None;
         }
         let index = match (1..self.slots.len()).find(|&i| self.slots[i].surface.is_none()) {
@@ -242,9 +243,7 @@ impl DrawEngine {
         self.validate(buffer)?;
 
         let clip_count = word(buffer, 3) as usize;
-        let target_index = self
-            .resolve(word(buffer, 2))
-            .ok_or(status::BAD_SURFACE)?;
+        let target_index = self.resolve(word(buffer, 2)).ok_or(status::BAD_SURFACE)?;
         let clips = {
             let target = self.surface(target_index);
             parse_clips(buffer, clip_count, target.width, target.height)
@@ -265,13 +264,22 @@ impl DrawEngine {
                     fill_rect(target, mode, &clips, x, y, w, h, pixel);
                 }
                 op::COPY => {
-                    let source_index = self
-                        .resolve(field(6))
-                        .ok_or(status::BAD_SURFACE)?;
+                    let source_index = self.resolve(field(6)).ok_or(status::BAD_SURFACE)?;
                     let (x, y, w, h) = rect_fields(&field, 2);
                     let source_x = field(7) as i32 as i64;
                     let source_y = field(8) as i32 as i64;
-                    self.copy_rect(target_index, source_index, x, y, w, h, source_x, source_y, mode, &clips);
+                    self.copy_rect(
+                        target_index,
+                        source_index,
+                        x,
+                        y,
+                        w,
+                        h,
+                        source_x,
+                        source_y,
+                        mode,
+                        &clips,
+                    );
                 }
                 op::MASK_BLIT => {
                     let color = parse_color(field(6)).map_err(|()| status::BAD_DATA)?;
@@ -280,7 +288,10 @@ impl DrawEngine {
                     let data = field(7) as usize;
                     let scale = field(8);
                     let target = self.target_mut(target_index);
-                    mask_blit(target, mode, &clips, x, y, w as usize, h as usize, pixel, buffer, data, scale);
+                    mask_blit(
+                        target, mode, &clips, x, y, w as usize, h as usize, pixel, buffer, data,
+                        scale,
+                    );
                 }
                 op::TEXT => {
                     let color = parse_color(field(4)).map_err(|()| status::BAD_DATA)?;
@@ -291,7 +302,16 @@ impl DrawEngine {
                     let length = field(6) as usize;
                     let scale = field(7);
                     let target = self.target_mut(target_index);
-                    draw_text(target, mode, &clips, x, y, pixel, &buffer[data..data + length], scale);
+                    draw_text(
+                        target,
+                        mode,
+                        &clips,
+                        x,
+                        y,
+                        pixel,
+                        &buffer[data..data + length],
+                        scale,
+                    );
                 }
                 op::LINE => {
                     let color = parse_color(field(6)).map_err(|()| status::BAD_DATA)?;
@@ -309,7 +329,10 @@ impl DrawEngine {
                     let format = field(7);
                     let scale = field(8);
                     let target = self.target_mut(target_index);
-                    image_blit(target, mode, &clips, x, y, w as usize, h as usize, buffer, data, format, scale, ramp);
+                    image_blit(
+                        target, mode, &clips, x, y, w as usize, h as usize, buffer, data, format,
+                        scale, ramp,
+                    );
                 }
                 op::END => break,
                 _ => return Err(status::BAD_OP),
@@ -383,7 +406,8 @@ impl DrawEngine {
             };
             for dy in area.y0..area.y1 {
                 for dx in area.x0..area.x1 {
-                    let pixel = snapshot[(dy - dest.y0) as usize * region_w + (dx - dest.x0) as usize];
+                    let pixel =
+                        snapshot[(dy - dest.y0) as usize * region_w + (dx - dest.x0) as usize];
                     if pixel != NONE {
                         put_pixel(target, mode, dx as usize, dy as usize, pixel);
                     }
@@ -394,10 +418,7 @@ impl DrawEngine {
 
     /// Check the whole list before any drawing. A bad list draws nothing.
     fn validate(&self, buffer: &[u8]) -> Result<(), u32> {
-        if buffer.len() < HEADER_WORDS * 4
-            || buffer.len() % 4 != 0
-            || buffer.len() > MAX_LIST_LEN
-        {
+        if buffer.len() < HEADER_WORDS * 4 || buffer.len() % 4 != 0 || buffer.len() > MAX_LIST_LEN {
             return Err(status::BAD_BUFFER);
         }
         let total_words = buffer.len() / 4;
@@ -450,7 +471,10 @@ impl DrawEngine {
                     let width = field(4) as u64;
                     let height = field(5) as u64;
                     check_scale(field(8))?;
-                    let bytes = width.div_ceil(8).checked_mul(height).ok_or(status::BAD_DATA)?;
+                    let bytes = width
+                        .div_ceil(8)
+                        .checked_mul(height)
+                        .ok_or(status::BAD_DATA)?;
                     check_data(buffer.len(), field(7), bytes)?;
                 }
                 op::TEXT => {
@@ -467,7 +491,9 @@ impl DrawEngine {
                     check_scale(field(8))?;
                     let bytes = match field(7) {
                         image_format::GRAY4 => width.div_ceil(2).checked_mul(height),
-                        image_format::RGB32 => width.checked_mul(height).and_then(|p| p.checked_mul(4)),
+                        image_format::RGB32 => {
+                            width.checked_mul(height).and_then(|p| p.checked_mul(4))
+                        }
                         _ => return Err(status::BAD_DATA),
                     }
                     .ok_or(status::BAD_DATA)?;
@@ -514,9 +540,7 @@ fn check_data(buffer_len: usize, offset: u32, bytes: u64) -> Result<(), u32> {
     if offset % 4 != 0 {
         return Err(status::BAD_DATA);
     }
-    let end = (offset as u64)
-        .checked_add(bytes)
-        .ok_or(status::BAD_DATA)?;
+    let end = (offset as u64).checked_add(bytes).ok_or(status::BAD_DATA)?;
     if end > buffer_len as u64 {
         return Err(status::BAD_DATA);
     }
@@ -668,13 +692,7 @@ fn fill_rect(
 
 /// Clip a line segment to a rectangle (Liang-Barsky), with pixel centers at
 /// integer coordinates. The rectangle includes both ends: `[x0, x1 - 1]`.
-fn clip_line(
-    x0: i64,
-    y0: i64,
-    x1: i64,
-    y1: i64,
-    rect: Rect,
-) -> Option<(i64, i64, i64, i64)> {
+fn clip_line(x0: i64, y0: i64, x1: i64, y1: i64, rect: Rect) -> Option<(i64, i64, i64, i64)> {
     let left = f64::from(rect.x0);
     let right = f64::from(rect.x1 - 1);
     let top = f64::from(rect.y0);
@@ -842,7 +860,11 @@ fn image_blit(
                     image_format::GRAY4 => {
                         let stride = width.div_ceil(2);
                         let byte = buffer[data + source_y * stride + source_x / 2];
-                        let level = if source_x % 2 == 0 { byte & 0x0f } else { byte >> 4 };
+                        let level = if source_x % 2 == 0 {
+                            byte & 0x0f
+                        } else {
+                            byte >> 4
+                        };
                         (u32::from(level), true)
                     }
                     image_format::RGB32 => {

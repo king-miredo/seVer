@@ -72,7 +72,11 @@ impl fmt::Display for Trap {
         if code == cause::ILLEGAL_INSTRUCTION {
             write!(f, "{name} 0x{:08x} at pc 0x{:08x}", self.tval, self.pc)
         } else {
-            write!(f, "{name} at pc 0x{:08x} (tval 0x{:08x})", self.pc, self.tval)
+            write!(
+                f,
+                "{name} at pc 0x{:08x} (tval 0x{:08x})",
+                self.pc, self.tval
+            )
         }
     }
 }
@@ -577,13 +581,7 @@ impl Cpu {
         result.map_err(|_| Exception::new(cause::LOAD_ACCESS_FAULT, va))
     }
 
-    fn store(
-        &mut self,
-        bus: &mut Bus,
-        va: u32,
-        len: usize,
-        value: u32,
-    ) -> Result<(), Exception> {
+    fn store(&mut self, bus: &mut Bus, va: u32, len: usize, value: u32) -> Result<(), Exception> {
         let pa = self.translate(
             bus,
             va,

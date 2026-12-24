@@ -1,15 +1,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use sver_vm::ui::{UI_DOORBELL, UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 use sver_vm::{
     BusError, CONSOLE_ADDR, Console, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
-    DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DisplayMode, FRAMEBUFFER_BASE,
-    DebugEvent, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE, RAM_SIZE_ADDR, RunResult, TIMER_MTIMECMP_HI,
-    TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, Trap, WALL_CLOCK_BASE,
-    WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_SECONDS_HI,
-    WALL_CLOCK_SECONDS_LO, cause,
+    DISPLAY_MODE_GRAY, DISPLAY_PRESENT, DISPLAY_RAMP, DISPLAY_WIDTH, DebugEvent, DisplayMode,
+    FRAMEBUFFER_BASE, HALT_ADDR, LoadError, MAX_RAM_SIZE, Machine, Privilege, RAM_BASE,
+    RAM_SIZE_ADDR, RunResult, TIMER_MTIME_HI, TIMER_MTIME_LO, TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO,
+    Trap, WALL_CLOCK_BASE, WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_OFFSET_MIN,
+    WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO, cause,
 };
-use sver_vm::ui::{UI_DOORBELL, UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
 struct SharedConsole(Rc<RefCell<Vec<u8>>>);
 
@@ -185,10 +185,7 @@ fn m_extension_divide_and_remainder() {
 #[test]
 fn console_output_and_halt_code() {
     let output = Rc::new(RefCell::new(Vec::new()));
-    let mut machine = Machine::with_console(
-        64 * 1024,
-        Box::new(SharedConsole(Rc::clone(&output))),
-    );
+    let mut machine = Machine::with_console(64 * 1024, Box::new(SharedConsole(Rc::clone(&output))));
     let program = [
         u_type(0x1000_0000, 6, LUI), // x6 = CONSOLE_ADDR
         i_type(b'h' as i32, 0, 0, 7, ADDI),
@@ -221,13 +218,13 @@ fn branch_loop_counts_down() {
 #[test]
 fn jal_and_jalr() {
     let program = [
-        j_type(8, 1, JAL),            // jal x1, +8 -> pc = base + 8
-        i_type(99, 0, 0, 2, ADDI),    // skipped
-        i_type(1, 0, 0, 2, ADDI),     // x2 = 1
-        i_type(16, 1, 0, 3, JALR),    // jalr x3, 16(x1) -> base + 20
-        i_type(99, 0, 0, 2, ADDI),    // skipped
-        u_type(0x1000_0000, 6, LUI),  // x6 = CONSOLE_ADDR
-        s_type(4, 0, 6, 2, STORE),    // halt
+        j_type(8, 1, JAL),           // jal x1, +8 -> pc = base + 8
+        i_type(99, 0, 0, 2, ADDI),   // skipped
+        i_type(1, 0, 0, 2, ADDI),    // x2 = 1
+        i_type(16, 1, 0, 3, JALR),   // jalr x3, 16(x1) -> base + 20
+        i_type(99, 0, 0, 2, ADDI),   // skipped
+        u_type(0x1000_0000, 6, LUI), // x6 = CONSOLE_ADDR
+        s_type(4, 0, 6, 2, STORE),   // halt
     ];
     let (machine, result) = run(&program);
     assert_eq!(result, RunResult::Halted { code: 0, steps: 5 });
@@ -315,7 +312,10 @@ fn gray_framebuffer_is_readable_and_writable() {
         .bus
         .write32(FRAMEBUFFER_BASE + 4, 0xdead_beef)
         .unwrap();
-    assert_eq!(machine.bus.read32(FRAMEBUFFER_BASE + 4).unwrap(), 0xdead_beef);
+    assert_eq!(
+        machine.bus.read32(FRAMEBUFFER_BASE + 4).unwrap(),
+        0xdead_beef
+    );
     // Unaligned halfword access works.
     machine.bus.write16(FRAMEBUFFER_BASE + 9, 0x1234).unwrap();
     assert_eq!(machine.bus.read16(FRAMEBUFFER_BASE + 9).unwrap(), 0x1234);
@@ -369,7 +369,10 @@ fn screen_mode_and_ramp_registers() {
 
     // Switch to color mode: the framebuffer is resized and the gray pixel
     // becomes the color of its ramp entry.
-    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_COLOR)
+        .unwrap();
     assert_eq!(
         machine.bus.read32(DISPLAY_MODE).unwrap(),
         DISPLAY_MODE_COLOR
@@ -418,12 +421,17 @@ fn screen_mode_and_ramp_registers() {
     );
     assert_eq!(
         machine.bus.read32(DISPLAY_RAMP + 1),
-        Err(BusError::BadAccess { addr: DISPLAY_RAMP + 1 })
+        Err(BusError::BadAccess {
+            addr: DISPLAY_RAMP + 1
+        })
     );
 
     // Switch back to gray: the ramp is kept and color pixels become the
     // nearest gray level by brightness.
-    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_GRAY).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_GRAY)
+        .unwrap();
     let display = machine.bus.display();
     assert_eq!(display.mode(), DisplayMode::Gray);
     assert_eq!(display.stride(), 8);
@@ -458,7 +466,10 @@ fn ram_is_sparse_and_supports_the_full_range() {
     assert_eq!(machine.bus.read8(RAM_BASE + 4097).unwrap(), 0xaa);
     // The RAM size register reports the configured size and is read-only,
     // 32-bit access only.
-    assert_eq!(machine.bus.read32(RAM_SIZE_ADDR).unwrap(), MAX_RAM_SIZE as u32);
+    assert_eq!(
+        machine.bus.read32(RAM_SIZE_ADDR).unwrap(),
+        MAX_RAM_SIZE as u32
+    );
     assert!(machine.bus.write32(RAM_SIZE_ADDR, 0).is_err());
     assert!(machine.bus.read8(RAM_SIZE_ADDR).is_err());
     assert!(machine.bus.read16(RAM_SIZE_ADDR).is_err());
@@ -517,8 +528,14 @@ fn ui_wake_deadline_is_a_64_bit_word_pair() {
     assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_LO).unwrap(), 0);
     assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_HI).unwrap(), 0);
     let deadline = 0x0000_0001_0000_0002u64;
-    machine.bus.write32(UI_WAKE_MILLIS_LO, deadline as u32).unwrap();
-    machine.bus.write32(UI_WAKE_MILLIS_HI, (deadline >> 32) as u32).unwrap();
+    machine
+        .bus
+        .write32(UI_WAKE_MILLIS_LO, deadline as u32)
+        .unwrap();
+    machine
+        .bus
+        .write32(UI_WAKE_MILLIS_HI, (deadline >> 32) as u32)
+        .unwrap();
     assert_eq!(machine.bus.ui_wake_millis(), deadline);
     assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_LO).unwrap(), 2);
     assert_eq!(machine.bus.read32(UI_WAKE_MILLIS_HI).unwrap(), 1);
@@ -531,12 +548,12 @@ fn ui_wake_deadline_is_a_64_bit_word_pair() {
 fn ui_doorbell_stops_run_without_a_frame() {
     let mut machine = Machine::with_display(64 * 1024, Box::new(Vec::new()), 16, 4);
     let program = [
-        u_type(0x1000_0000, 6, LUI),       // x6 = 0x1000_0000
-        i_type(0x708, 6, 0, 6, ADDI),      // x6 = UI_DOORBELL
-        i_type(1, 0, 0, 3, ADDI),          // x3 = 1
-        s_type(0, 3, 6, 2, STORE),         // sw x3, 0(x6): ring doorbell
-        i_type(7, 0, 0, 4, ADDI),          // x4 = 7
-        j_type(0, 0, JAL),                 // spin until the step limit
+        u_type(0x1000_0000, 6, LUI),  // x6 = 0x1000_0000
+        i_type(0x708, 6, 0, 6, ADDI), // x6 = UI_DOORBELL
+        i_type(1, 0, 0, 3, ADDI),     // x3 = 1
+        s_type(0, 3, 6, 2, STORE),    // sw x3, 0(x6): ring doorbell
+        i_type(7, 0, 0, 4, ADDI),     // x4 = 7
+        j_type(0, 0, JAL),            // spin until the step limit
     ];
     machine.load_flat(&image(&program)).unwrap();
     let result = machine.run(100).unwrap();
@@ -581,9 +598,7 @@ fn device_registers_require_the_right_width() {
     assert_eq!(machine.bus.read8(CONSOLE_ADDR).unwrap(), 0);
     assert_eq!(
         machine.bus.write32(CONSOLE_ADDR, 65),
-        Err(BusError::BadAccess {
-            addr: CONSOLE_ADDR
-        })
+        Err(BusError::BadAccess { addr: CONSOLE_ADDR })
     );
     machine.bus.write8(CONSOLE_ADDR, b'A').unwrap();
     // Halt: 32-bit only.
@@ -723,31 +738,31 @@ fn timer_interrupt_reaches_the_handler() {
     let mut machine = Machine::new(64 * 1024);
     let handler = HANDLER_IDX * 4;
     let program = [
-        u_type(0x1000_0000, 1, LUI), // 0: x1 = 0x1000_0000
-        i_type(0x200, 1, 0, 1, ADDI), // 1: x1 = TIMER_BASE
-        s_type(12, 0, 1, 2, STORE),  // 2: mtimecmp_hi = 0
-        i_type(20, 0, 0, 3, ADDI),   // 3: x3 = 20
-        s_type(8, 3, 1, 2, STORE),   // 4: mtimecmp_lo = 20
-        i_type(0x20, 0, 0, 5, ADDI), // 5: x5 = STIE
-        csrrw(0, CSR_SIE, 5),        // 6: sie = STIE
-        u_type(0x8000_0000, 7, LUI), // 7: x7 = RAM_BASE
+        u_type(0x1000_0000, 1, LUI),    // 0: x1 = 0x1000_0000
+        i_type(0x200, 1, 0, 1, ADDI),   // 1: x1 = TIMER_BASE
+        s_type(12, 0, 1, 2, STORE),     // 2: mtimecmp_hi = 0
+        i_type(20, 0, 0, 3, ADDI),      // 3: x3 = 20
+        s_type(8, 3, 1, 2, STORE),      // 4: mtimecmp_lo = 20
+        i_type(0x20, 0, 0, 5, ADDI),    // 5: x5 = STIE
+        csrrw(0, CSR_SIE, 5),           // 6: sie = STIE
+        u_type(0x8000_0000, 7, LUI),    // 7: x7 = RAM_BASE
         i_type(handler, 7, 0, 7, ADDI), // 8: x7 = handler address
-        csrrw(0, CSR_STVEC, 7),      // 9: stvec = handler
-        i_type(2, 0, 0, 6, ADDI),    // 10: x6 = SIE
-        csrrs(0, CSR_SSTATUS, 6),    // 11: sstatus.SIE = 1
-        j_type(0, 0, JAL),           // 12: spin here
+        csrrw(0, CSR_STVEC, 7),         // 9: stvec = handler
+        i_type(2, 0, 0, 6, ADDI),       // 10: x6 = SIE
+        csrrs(0, CSR_SSTATUS, 6),       // 11: sstatus.SIE = 1
+        j_type(0, 0, JAL),              // 12: spin here
         // handler
-        csrrs(10, CSR_SCAUSE, 0),     // 13
-        u_type(0x8000_0000, 11, LUI), // 14
+        csrrs(10, CSR_SCAUSE, 0),       // 13
+        u_type(0x8000_0000, 11, LUI),   // 14
         i_type(0x100, 11, 0, 11, ADDI), // 15: x11 = RAM_BASE + 0x100
-        s_type(0, 10, 11, 2, STORE),  // 16: store scause
-        csrrs(12, CSR_SEPC, 0),       // 17
-        s_type(4, 12, 11, 2, STORE),  // 18: store sepc
-        i_type(-1, 0, 0, 13, ADDI),   // 19: x13 = 0xffff_ffff
-        s_type(8, 13, 1, 2, STORE),   // 20: mtimecmp_lo = max
-        s_type(12, 13, 1, 2, STORE),  // 21: mtimecmp_hi = max
-        u_type(0x1000_0000, 14, LUI), // 22
-        s_type(4, 0, 14, 2, STORE),   // 23: halt, code 0
+        s_type(0, 10, 11, 2, STORE),    // 16: store scause
+        csrrs(12, CSR_SEPC, 0),         // 17
+        s_type(4, 12, 11, 2, STORE),    // 18: store sepc
+        i_type(-1, 0, 0, 13, ADDI),     // 19: x13 = 0xffff_ffff
+        s_type(8, 13, 1, 2, STORE),     // 20: mtimecmp_lo = max
+        s_type(12, 13, 1, 2, STORE),    // 21: mtimecmp_hi = max
+        u_type(0x1000_0000, 14, LUI),   // 22
+        s_type(4, 0, 14, 2, STORE),     // 23: halt, code 0
     ];
     machine.load_flat(&image(&program)).unwrap();
     let result = machine.run(10_000).unwrap();
@@ -771,9 +786,9 @@ fn timer_interrupt_waits_for_sstatus_sie() {
         i_type(0x200, 1, 0, 1, ADDI),
         s_type(12, 0, 1, 2, STORE), // mtimecmp_hi = 0
         i_type(3, 2, 0, 2, ADDI),
-        s_type(8, 2, 1, 2, STORE),  // mtimecmp_lo = 3
+        s_type(8, 2, 1, 2, STORE), // mtimecmp_lo = 3
         i_type(0x20, 0, 0, 5, ADDI),
-        csrrw(0, CSR_SIE, 5),       // sie.STIE = 1, but sstatus.SIE stays 0
+        csrrw(0, CSR_SIE, 5), // sie.STIE = 1, but sstatus.SIE stays 0
     ];
     program.extend(std::iter::repeat_n(NOP, 20));
     program.push(u_type(0x1000_0000, 6, LUI));
@@ -781,13 +796,7 @@ fn timer_interrupt_waits_for_sstatus_sie() {
     machine.load_flat(&image(&program)).unwrap();
     // stvec is 0, so an interrupt would come back as an unhandled trap.
     let result = machine.run(10_000).unwrap();
-    assert_eq!(
-        result,
-        RunResult::Halted {
-            code: 0,
-            steps: 29
-        }
-    );
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 29 });
     assert!(machine.bus.timer_pending());
 }
 
@@ -819,10 +828,7 @@ fn pte(pa: u32, flags: u32) -> u32 {
 
 fn write_words(machine: &mut Machine, addr: u32, words: &[u32]) {
     for (i, word) in words.iter().enumerate() {
-        machine
-            .bus
-            .write32(addr + (i as u32) * 4, *word)
-            .unwrap();
+        machine.bus.write32(addr + (i as u32) * 4, *word).unwrap();
     }
 }
 
@@ -871,42 +877,39 @@ const KERNEL_HANDLER_IDX: i32 = 16;
 /// `SCRATCH`, then halts with code 0.
 fn kernel_enter_user() -> Vec<u32> {
     vec![
-        u_type(0x8000_0000, 1, LUI),   // 0
-        i_type(0x300, 1, 0, 1, ADDI),  // 1: x1 = SCRATCH
-        u_type(0x8000_0000, 2, LUI),   // 2
+        u_type(0x8000_0000, 1, LUI),                   // 0
+        i_type(0x300, 1, 0, 1, ADDI),                  // 1: x1 = SCRATCH
+        u_type(0x8000_0000, 2, LUI),                   // 2
         i_type(KERNEL_HANDLER_IDX * 4, 2, 0, 2, ADDI), // 3: x2 = handler
-        csrrw(0, CSR_STVEC, 2),        // 4
-        u_type(0x8008_0000, 3, LUI),   // 5
-        i_type(4, 3, 0, 3, ADDI),      // 6: x3 = Sv32 | (ROOT_PA >> 12)
-        csrrw(0, CSR_SATP, 3),         // 7
-        u_type(USER_CODE_VA, 4, LUI),  // 8
-        csrrw(0, CSR_SEPC, 4),         // 9
-        csrrw(0, CSR_SSTATUS, 0),      // 10: SPP = 0, SIE = 0, SUM = 0
-        SRET,                          // 11: enter user mode
-        NOP,                           // 12
-        NOP,                           // 13
-        NOP,                           // 14
-        NOP,                           // 15
-        csrrs(10, CSR_SCAUSE, 0),      // 16: handler
-        s_type(0, 10, 1, 2, STORE),    // 17
-        csrrs(10, CSR_SEPC, 0),        // 18
-        s_type(4, 10, 1, 2, STORE),    // 19
-        csrrs(10, CSR_STVAL, 0),       // 20
-        s_type(8, 10, 1, 2, STORE),    // 21
-        csrrs(10, CSR_SSTATUS, 0),     // 22
-        s_type(12, 10, 1, 2, STORE),   // 23
-        u_type(0x1000_0000, 11, LUI),  // 24
-        s_type(4, 0, 11, 2, STORE),    // 25: halt, code 0
+        csrrw(0, CSR_STVEC, 2),                        // 4
+        u_type(0x8008_0000, 3, LUI),                   // 5
+        i_type(4, 3, 0, 3, ADDI),                      // 6: x3 = Sv32 | (ROOT_PA >> 12)
+        csrrw(0, CSR_SATP, 3),                         // 7
+        u_type(USER_CODE_VA, 4, LUI),                  // 8
+        csrrw(0, CSR_SEPC, 4),                         // 9
+        csrrw(0, CSR_SSTATUS, 0),                      // 10: SPP = 0, SIE = 0, SUM = 0
+        SRET,                                          // 11: enter user mode
+        NOP,                                           // 12
+        NOP,                                           // 13
+        NOP,                                           // 14
+        NOP,                                           // 15
+        csrrs(10, CSR_SCAUSE, 0),                      // 16: handler
+        s_type(0, 10, 1, 2, STORE),                    // 17
+        csrrs(10, CSR_SEPC, 0),                        // 18
+        s_type(4, 10, 1, 2, STORE),                    // 19
+        csrrs(10, CSR_STVAL, 0),                       // 20
+        s_type(8, 10, 1, 2, STORE),                    // 21
+        csrrs(10, CSR_SSTATUS, 0),                     // 22
+        s_type(12, 10, 1, 2, STORE),                   // 23
+        u_type(0x1000_0000, 11, LUI),                  // 24
+        s_type(4, 0, 11, 2, STORE),                    // 25: halt, code 0
     ]
 }
 
 fn scratch(machine: &Machine) -> [u32; 4] {
     let mut out = [0; 4];
     for (i, slot) in out.iter_mut().enumerate() {
-        *slot = machine
-            .bus
-            .read32(SCRATCH + (i as u32) * 4)
-            .unwrap();
+        *slot = machine.bus.read32(SCRATCH + (i as u32) * 4).unwrap();
     }
     out
 }
@@ -972,7 +975,7 @@ fn debug_run_stops_before_a_breakpoint() {
 fn debug_run_traces_user_syscall_and_return_value() {
     const TRACE_HANDLER_IDX: u32 = 12;
     let kernel = [
-        u_type(0x8000_0000, 1, LUI),                          // 0
+        u_type(0x8000_0000, 1, LUI),                         // 0
         i_type(TRACE_HANDLER_IDX as i32 * 4, 1, 0, 1, ADDI), // 1
         csrrw(0, CSR_STVEC, 1),                              // 2
         u_type(0x8008_0000, 3, LUI),                         // 3
@@ -991,11 +994,11 @@ fn debug_run_traces_user_syscall_and_return_value() {
         SRET,                                                // 16: return to user
     ];
     let user_code = [
-        i_type(2, 0, 0, 17, ADDI), // a7 = 2
+        i_type(2, 0, 0, 17, ADDI),  // a7 = 2
         i_type(42, 0, 0, 10, ADDI), // a0 = 42
-        i_type(7, 0, 0, 11, ADDI), // a1 = 7
-        ECALL,                     // syscall
-        j_type(0, 0, JAL),         // spin
+        i_type(7, 0, 0, 11, ADDI),  // a1 = 7
+        ECALL,                      // syscall
+        j_type(0, 0, JAL),          // spin
     ];
     let mut machine = new_paged_machine();
     map_user_region(&mut machine, USER_CODE_FLAGS, USER_DATA_FLAGS);
@@ -1068,13 +1071,13 @@ fn user_cannot_read_supervisor_csrs() {
 
 fn probe_program() -> Vec<u32> {
     vec![
-        u_type(0x8008_0000, 3, LUI), // 0
-        i_type(4, 3, 0, 3, ADDI),    // 1: satp = Sv32 | ROOT_PA >> 12
-        csrrw(0, CSR_SATP, 3),       // 2
+        u_type(0x8008_0000, 3, LUI),  // 0
+        i_type(4, 3, 0, 3, ADDI),     // 1: satp = Sv32 | ROOT_PA >> 12
+        csrrw(0, CSR_SATP, 3),        // 2
         u_type(USER_DATA_VA, 4, LUI), // 3
-        i_type(0, 4, 2, 5, LOAD),    // 4: lw x5, 0(x4)
-        u_type(0x1000_0000, 6, LUI), // 5
-        s_type(4, 0, 6, 2, STORE),   // 6: halt, code 0
+        i_type(0, 4, 2, 5, LOAD),     // 4: lw x5, 0(x4)
+        u_type(0x1000_0000, 6, LUI),  // 5
+        s_type(4, 0, 6, 2, STORE),    // 6: halt, code 0
     ]
 }
 
@@ -1082,11 +1085,7 @@ fn probe_program() -> Vec<u32> {
 fn supervisor_needs_sum_to_read_user_pages() {
     // SUM = 0: the load faults and there is no handler (stvec is 0).
     let mut machine = new_paged_machine();
-    map_user_region(
-        &mut machine,
-        USER_CODE_FLAGS,
-        PTE_V | PTE_R | PTE_U,
-    );
+    map_user_region(&mut machine, USER_CODE_FLAGS, PTE_V | PTE_R | PTE_U);
     machine.load_flat(&image(&probe_program())).unwrap();
     let err = machine.run(1000).unwrap_err();
     assert_eq!(
@@ -1117,21 +1116,11 @@ fn supervisor_needs_sum_to_read_user_pages() {
     ];
     // Use a fresh table so the A bit starts clear.
     let mut machine = new_paged_machine();
-    map_user_region(
-        &mut machine,
-        USER_CODE_FLAGS,
-        PTE_V | PTE_R | PTE_U,
-    );
+    map_user_region(&mut machine, USER_CODE_FLAGS, PTE_V | PTE_R | PTE_U);
     machine.bus.write32(USER_DATA_PA, 0x1234_5678).unwrap();
     machine.load_flat(&image(&sum_program)).unwrap();
     let result = machine.run(1000).unwrap();
-    assert_eq!(
-        result,
-        RunResult::Halted {
-            code: 0,
-            steps: 12
-        }
-    );
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 12 });
     assert_eq!(machine.bus.read32(SCRATCH).unwrap(), 0x1234_5678);
     let data_pte = machine.bus.read32(L0_PA + 4).unwrap();
     assert!(data_pte & PTE_A != 0);
@@ -1208,13 +1197,7 @@ fn invalid_page_tables_fault() {
         m.bus.write32(USER_DATA_PA, 0xaabb_ccdd).unwrap();
     });
     let result = machine.run(1000).unwrap();
-    assert_eq!(
-        result,
-        RunResult::Halted {
-            code: 0,
-            steps: 7
-        }
-    );
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 7 });
     assert_eq!(machine.cpu.reg(5), 0xaabb_ccdd);
 }
 
@@ -1264,8 +1247,8 @@ fn misaligned_access_across_a_page_faults() {
         i_type(4, 3, 0, 3, ADDI),
         csrrw(0, CSR_SATP, 3),
         u_type(0x4000_1000, 4, LUI), // x4 = start of page 1
-        i_type(-1, 4, 0, 4, ADDI),    // x4 = last byte of page 0
-        i_type(0, 4, 5, 5, LOAD),     // lhu x5, 0(x4): crosses the page
+        i_type(-1, 4, 0, 4, ADDI),   // x4 = last byte of page 0
+        i_type(0, 4, 5, 5, LOAD),    // lhu x5, 0(x4): crosses the page
     ];
     machine.load_flat(&image(&program)).unwrap();
     let err = machine.run(100).unwrap_err();
@@ -1357,10 +1340,7 @@ fn create_app_surface(machine: &mut Machine, width: u32, height: u32) -> (u32, u
 }
 
 fn destroy_app_surface(machine: &mut Machine, handle: u32) -> (u32, u32) {
-    machine
-        .bus
-        .write32(draw::SURFACE_HANDLE, handle)
-        .unwrap();
+    machine.bus.write32(draw::SURFACE_HANDLE, handle).unwrap();
     machine
         .bus
         .write32(draw::SURFACE_CMD, draw::SURFACE_DESTROY)
@@ -1398,7 +1378,10 @@ fn draw_fill_respects_clips_and_surface_bounds() {
 
     // Clip count 0 means the whole surface, and out-of-surface parts are cut.
     let mut words = draw_header(0, &[]);
-    words.extend(op_bytes(draw::op::FILL, &[(-4i32) as u32, (-4i32) as u32, 8, 5, 5]));
+    words.extend(op_bytes(
+        draw::op::FILL,
+        &[(-4i32) as u32, (-4i32) as u32, 8, 5, 5],
+    ));
     words.extend(op_bytes(draw::op::FILL, &[14, 6, 4, 4, 7]));
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), 0);
@@ -1415,13 +1398,19 @@ fn draw_colors_follow_mode_and_ramp() {
     let mut machine = draw_machine(8, 4);
     // Gray mode: a logical RGB color becomes the nearest ramp level.
     let mut words = draw_header(0, &[]);
-    words.extend(op_bytes(draw::op::FILL, &[0, 0, 8, 4, draw::rgb(0, 255, 0)]));
+    words.extend(op_bytes(
+        draw::op::FILL,
+        &[0, 0, 8, 4, draw::rgb(0, 255, 0)],
+    ));
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), 0);
     assert_eq!(gray(&machine, 3, 2), 9);
 
     // Switch to color: the gray level keeps its ramp color on the screen.
-    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_COLOR)
+        .unwrap();
     assert_eq!(color(&machine, 3, 2), 0x0099_9999);
     machine
         .bus
@@ -1429,7 +1418,10 @@ fn draw_colors_follow_mode_and_ramp() {
         .unwrap();
     let mut words = draw_header(0, &[]);
     words.extend(op_bytes(draw::op::FILL, &[0, 0, 4, 4, draw::gray(5)]));
-    words.extend(op_bytes(draw::op::FILL, &[4, 0, 4, 4, draw::rgb(0x12, 0x34, 0x56)]));
+    words.extend(op_bytes(
+        draw::op::FILL,
+        &[4, 0, 4, 4, draw::rgb(0x12, 0x34, 0x56)],
+    ));
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), 0);
     assert_eq!(color(&machine, 1, 1), 0x0011_2233);
@@ -1470,7 +1462,10 @@ fn draw_copy_handles_overlap_and_surface_lifecycle() {
     assert_eq!(gray(&machine, 1, 1), 0);
 
     // A mode change keeps the handle and converts the surface content.
-    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_COLOR)
+        .unwrap();
     let mut words = draw_header(0, &[]);
     words.extend(op_bytes(draw::op::COPY, &[2, 1, 4, 2, app, 0, 0]));
     words.extend(op_bytes(draw::op::END, &[]));
@@ -1492,7 +1487,10 @@ fn draw_copy_handles_overlap_and_surface_lifecycle() {
     assert_ne!(new_app, app);
     // The screen surface itself cannot be destroyed.
     let (handle, status) = destroy_app_surface(&mut machine, 0);
-    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_SURFACE));
+    assert_eq!(
+        (handle, status),
+        (draw::NO_SURFACE, draw::status::BAD_SURFACE)
+    );
 }
 
 #[test]
@@ -1540,7 +1538,16 @@ fn draw_mask_blit_scales_bits() {
     let buffer = draw_bytes(&words, &[0x09, 0x06]);
     assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
 
-    let lit = [(0, 0), (1, 1), (6, 0), (7, 1), (2, 2), (3, 3), (4, 3), (5, 2)];
+    let lit = [
+        (0, 0),
+        (1, 1),
+        (6, 0),
+        (7, 1),
+        (2, 2),
+        (3, 3),
+        (4, 3),
+        (5, 2),
+    ];
     for &(x, y) in &lit {
         assert_eq!(gray(&machine, x, y), 11, "at ({x}, {y})");
     }
@@ -1599,7 +1606,10 @@ fn draw_image_blit_handles_formats_scales_and_modes() {
 
     // Color mode: RGB passes through, and a gray source uses the ramp.
     let mut machine = draw_machine(8, 4);
-    machine.bus.write32(DISPLAY_MODE, DISPLAY_MODE_COLOR).unwrap();
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_COLOR)
+        .unwrap();
     machine
         .bus
         .write32(DISPLAY_RAMP + 9 * 4, 0x0000_00aa)
@@ -1630,14 +1640,12 @@ fn draw_image_blit_handles_formats_scales_and_modes() {
 }
 
 const GLYPH_A: [u8; 16] = [
-    0x00, 0x00, 0x00, 0x00, 0x18, 0x24, 0x24, 0x42, 0x42, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x00,
-    0x00,
+    0x00, 0x00, 0x00, 0x00, 0x18, 0x24, 0x24, 0x42, 0x42, 0x7e, 0x42, 0x42, 0x42, 0x42, 0x00, 0x00,
 ];
 
 const GLYPH_WIDE_A: [u8; 32] = [
-    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x60, 0x1f, 0x80, 0x02, 0x00, 0x02, 0x20, 0x03,
-    0xf8, 0x06, 0x24, 0x0a, 0x42, 0x12, 0x82, 0x21, 0x02, 0x22, 0x04, 0x1c, 0x08, 0x00, 0x30,
-    0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x60, 0x1f, 0x80, 0x02, 0x00, 0x02, 0x20, 0x03, 0xf8,
+    0x06, 0x24, 0x0a, 0x42, 0x12, 0x82, 0x21, 0x02, 0x22, 0x04, 0x1c, 0x08, 0x00, 0x30, 0x00, 0x00,
 ];
 
 fn glyph_bit(bytes: &[u8], wide: bool, x: usize, row: usize) -> bool {
@@ -1656,10 +1664,7 @@ fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
     let data_offset =
         ((header.len() + draw::op::TEXT_WORDS as usize + draw::op::END_WORDS as usize) * 4) as u32;
     let mut words = header;
-    words.extend(op_bytes(
-        draw::op::TEXT,
-        &[0, 0, 15, data_offset, 1, 1],
-    ));
+    words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, data_offset, 1, 1]));
     words.extend(op_bytes(draw::op::END, &[]));
     let mut data = b"A".to_vec();
     while data.len() % 4 != 0 {
@@ -1669,7 +1674,11 @@ fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
     assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
     for row in 0..16 {
         for x in 0..8 {
-            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) {
+                15
+            } else {
+                0
+            };
             assert_eq!(gray(&machine, x, row), expected, "A at ({x}, {row})");
         }
         assert_eq!(gray(&machine, 8, row), 0, "no ink right of narrow A");
@@ -1679,10 +1688,7 @@ fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
     let mut words = draw_header(0, &[]);
     let data_offset =
         ((words.len() + draw::op::TEXT_WORDS as usize + draw::op::END_WORDS as usize) * 4) as u32;
-    words.extend(op_bytes(
-        draw::op::TEXT,
-        &[10, 0, 15, data_offset, 1, 2],
-    ));
+    words.extend(op_bytes(draw::op::TEXT, &[10, 0, 15, data_offset, 1, 2]));
     words.extend(op_bytes(draw::op::END, &[]));
     let mut data = b"A".to_vec();
     while data.len() % 4 != 0 {
@@ -1692,7 +1698,11 @@ fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
     assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
     for row in 0..16 {
         for x in 0..8 {
-            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) {
+                15
+            } else {
+                0
+            };
             for dy in 0..2 {
                 for dx in 0..2 {
                     assert_eq!(
@@ -1726,12 +1736,25 @@ fn draw_text_renders_unifont_ascii_scale_and_wide_japanese() {
     assert_eq!(draw_submit_bytes(&mut machine, &buffer), 0);
     for row in 0..16 {
         for x in 0..16 {
-            let expected = if glyph_bit(&GLYPH_WIDE_A, true, x, row) { 15 } else { 0 };
+            let expected = if glyph_bit(&GLYPH_WIDE_A, true, x, row) {
+                15
+            } else {
+                0
+            };
             assert_eq!(gray(&machine, x, row), expected, "wide A at ({x}, {row})");
         }
         for x in 0..8 {
-            let expected = if glyph_bit(&GLYPH_A, false, x, row) { 15 } else { 0 };
-            assert_eq!(gray(&machine, 16 + x, row), expected, "following A at x={}", 16 + x);
+            let expected = if glyph_bit(&GLYPH_A, false, x, row) {
+                15
+            } else {
+                0
+            };
+            assert_eq!(
+                gray(&machine, 16 + x, row),
+                expected,
+                "following A at x={}",
+                16 + x
+            );
         }
         assert_eq!(gray(&machine, 24, row), 0, "nothing after the two glyphs");
     }
@@ -1793,7 +1816,10 @@ fn draw_bad_lists_are_atomic_and_report_status() {
     words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 0, 0, 0]));
     words.extend(op_bytes(draw::op::END, &[]));
     let buffer = draw_bytes(&words, &[]);
-    assert_eq!(draw_submit_bytes(&mut machine, &buffer), draw::status::BAD_DATA);
+    assert_eq!(
+        draw_submit_bytes(&mut machine, &buffer),
+        draw::status::BAD_DATA
+    );
     let mut words = draw_header(0, &[]);
     words.extend(op_bytes(
         draw::op::IMAGE_BLIT,
@@ -1802,10 +1828,7 @@ fn draw_bad_lists_are_atomic_and_report_status() {
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
     let mut words = draw_header(0, &[]);
-    words.extend(op_bytes(
-        draw::op::IMAGE_BLIT,
-        &[0, 0, 1, 1, 0, 2, 1],
-    ));
+    words.extend(op_bytes(draw::op::IMAGE_BLIT, &[0, 0, 1, 1, 0, 2, 1]));
     words.extend(op_bytes(draw::op::END, &[]));
     assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
     // Unaligned data offset.
@@ -1813,7 +1836,10 @@ fn draw_bad_lists_are_atomic_and_report_status() {
     words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 2, 1, 1]));
     words.extend(op_bytes(draw::op::END, &[]));
     let buffer = draw_bytes(&words, b"A");
-    assert_eq!(draw_submit_bytes(&mut machine, &buffer), draw::status::BAD_DATA);
+    assert_eq!(
+        draw_submit_bytes(&mut machine, &buffer),
+        draw::status::BAD_DATA
+    );
     // Data length past the end of the buffer.
     let mut words = draw_header(0, &[]);
     words.extend(op_bytes(draw::op::TEXT, &[0, 0, 15, 0, 999, 1]));
@@ -1821,7 +1847,16 @@ fn draw_bad_lists_are_atomic_and_report_status() {
     assert_eq!(draw_submit(&mut machine, &words), draw::status::BAD_DATA);
 
     // Bad list register values.
-    machine.bus.load(DRAW_BUF, &draw_bytes(&[draw::LIST_MAGIC, draw::LIST_VERSION, 0, 0, draw::op::END, 2], &[])).unwrap();
+    machine
+        .bus
+        .load(
+            DRAW_BUF,
+            &draw_bytes(
+                &[draw::LIST_MAGIC, draw::LIST_VERSION, 0, 0, draw::op::END, 2],
+                &[],
+            ),
+        )
+        .unwrap();
     for &(addr, len) in &[
         (DRAW_BUF + 1, 24),
         (DRAW_BUF, 6),
@@ -1891,11 +1926,20 @@ fn draw_registers_are_strict_and_surface_limits_hold() {
 
     // Bad create dimensions and missing handles.
     let (handle, status) = create_app_surface(&mut machine, 0, 4);
-    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+    assert_eq!(
+        (handle, status),
+        (draw::NO_SURFACE, draw::status::BAD_COMMAND)
+    );
     let (handle, status) = create_app_surface(&mut machine, draw::MAX_SURFACE_SIDE + 1, 4);
-    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+    assert_eq!(
+        (handle, status),
+        (draw::NO_SURFACE, draw::status::BAD_COMMAND)
+    );
     let (handle, status) = destroy_app_surface(&mut machine, 0xdead_beef);
-    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_SURFACE));
+    assert_eq!(
+        (handle, status),
+        (draw::NO_SURFACE, draw::status::BAD_SURFACE)
+    );
 
     // The screen plus MAX_SURFACES - 1 app surfaces fill the table.
     let mut handles = Vec::new();
@@ -1907,7 +1951,10 @@ fn draw_registers_are_strict_and_surface_limits_hold() {
         handles.push(handle);
     }
     let (handle, status) = create_app_surface(&mut machine, 1, 1);
-    assert_eq!((handle, status), (draw::NO_SURFACE, draw::status::BAD_COMMAND));
+    assert_eq!(
+        (handle, status),
+        (draw::NO_SURFACE, draw::status::BAD_COMMAND)
+    );
 }
 
 #[test]
@@ -1995,13 +2042,20 @@ fn wall_clock_registers_are_read_only_and_32_bit() {
     assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 0);
     assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 0);
 
-    machine
-        .bus
-        .set_wall_time(0x1234_5678_9abc_def0, -300);
+    machine.bus.set_wall_time(0x1234_5678_9abc_def0, -300);
     machine.bus.set_monotonic_millis(0x0000_0001_0000_0002);
-    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(), 0x9abc_def0);
-    assert_eq!(machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(), 0x1234_5678);
-    assert_eq!(machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(), (-300_i32) as u32);
+    assert_eq!(
+        machine.bus.read32(WALL_CLOCK_SECONDS_LO).unwrap(),
+        0x9abc_def0
+    );
+    assert_eq!(
+        machine.bus.read32(WALL_CLOCK_SECONDS_HI).unwrap(),
+        0x1234_5678
+    );
+    assert_eq!(
+        machine.bus.read32(WALL_CLOCK_OFFSET_MIN).unwrap(),
+        (-300_i32) as u32
+    );
     assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_LO).unwrap(), 2);
     assert_eq!(machine.bus.read32(WALL_CLOCK_MILLIS_HI).unwrap(), 1);
 
@@ -2051,7 +2105,10 @@ fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
     // Create an app surface 32x16 and keep its handle.
     machine.bus.write32(draw::SURFACE_W, 32).unwrap();
     machine.bus.write32(draw::SURFACE_H, 16).unwrap();
-    machine.bus.write32(draw::SURFACE_CMD, draw::SURFACE_CREATE).unwrap();
+    machine
+        .bus
+        .write32(draw::SURFACE_CMD, draw::SURFACE_CREATE)
+        .unwrap();
     let handle = machine.bus.read32(draw::SURFACE_HANDLE).unwrap();
     assert_ne!(handle, draw::NO_SURFACE);
     let revision = machine.bus.display().content_revision();
@@ -2073,7 +2130,10 @@ fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
 
     // The app surface and its handle stay valid.
     machine.bus.write32(draw::SURFACE_HANDLE, handle).unwrap();
-    machine.bus.write32(draw::SURFACE_CMD, draw::SURFACE_DESTROY).unwrap();
+    machine
+        .bus
+        .write32(draw::SURFACE_CMD, draw::SURFACE_DESTROY)
+        .unwrap();
     assert_eq!(
         machine.bus.read32(draw::DRAW_STATUS).unwrap(),
         draw::status::OK
@@ -2081,14 +2141,18 @@ fn screen_resize_keeps_app_surfaces_and_clears_the_screen() {
 
     // Bad sizes fault and keep the size.
     assert!(machine.bus.write32(DISPLAY_SIZE_SET, 0).is_err());
-    assert!(machine
-        .bus
-        .write32(DISPLAY_SIZE_SET, (8193 << 16) | 640)
-        .is_err());
-    assert!(machine
-        .bus
-        .write32(DISPLAY_SIZE_SET, (600 << 16) | 0)
-        .is_err());
+    assert!(
+        machine
+            .bus
+            .write32(DISPLAY_SIZE_SET, (8193 << 16) | 640)
+            .is_err()
+    );
+    assert!(
+        machine
+            .bus
+            .write32(DISPLAY_SIZE_SET, (600 << 16) | 0)
+            .is_err()
+    );
     assert_eq!(machine.bus.read32(DISPLAY_WIDTH).unwrap(), 800);
     assert_eq!(machine.bus.read32(DISPLAY_HEIGHT).unwrap(), 500);
 

@@ -262,7 +262,13 @@ fn call(number: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
 /// `ERR_BAD_BUFFER` if the buffer is not readable user memory.
 #[cfg(target_arch = "riscv32")]
 pub fn console_write(bytes: &[u8]) -> u32 {
-    call(CONSOLE_WRITE, bytes.as_ptr() as u32, bytes.len() as u32, 0, 0)
+    call(
+        CONSOLE_WRITE,
+        bytes.as_ptr() as u32,
+        bytes.len() as u32,
+        0,
+        0,
+    )
 }
 
 /// Yield the CPU to the next runnable process.
@@ -367,13 +373,7 @@ pub fn file_open(path: &[u8], write: bool) -> u32 {
 /// Read into `buf` from an open file. Returns the byte count or an error.
 #[cfg(target_arch = "riscv32")]
 pub fn file_read(fd: u32, buf: &mut [u8]) -> u32 {
-    call(
-        FILE_READ,
-        fd,
-        buf.as_mut_ptr() as u32,
-        buf.len() as u32,
-        0,
-    )
+    call(FILE_READ, fd, buf.as_mut_ptr() as u32, buf.len() as u32, 0)
 }
 
 /// Write bytes from `buf` to an open file. Returns the byte count or an error.
@@ -678,13 +678,7 @@ pub fn menubar_set(window: u32, data: &[u8]) -> u32 {
 /// `DIALOG_BUTTON_NO` and `DIALOG_BUTTON_CANCEL` for confirm. Returns 0 or an
 /// error. The answer arrives as a `WINDOW_EVENT_DIALOG` event.
 #[cfg(target_arch = "riscv32")]
-pub fn dialog_request(
-    window: u32,
-    kind: u32,
-    buttons: u32,
-    title: &[u8],
-    message: &[u8],
-) -> u32 {
+pub fn dialog_request(window: u32, kind: u32, buttons: u32, title: &[u8], message: &[u8]) -> u32 {
     let desc = [
         title.as_ptr() as u32,
         title.len() as u32,

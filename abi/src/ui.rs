@@ -326,9 +326,18 @@ mod tests {
 
     #[test]
     fn app_table_entry_layout_is_word_sized() {
-        assert_eq!(APP_ENTRY_ID_OFFSET + APP_ENTRY_ID_MAX as u32, APP_ENTRY_NAME_OFFSET);
-        assert_eq!(APP_ENTRY_NAME_OFFSET + APP_ENTRY_NAME_MAX as u32 + 1, APP_ENTRY_BYTES);
+        assert_eq!(
+            APP_ENTRY_ID_OFFSET + APP_ENTRY_ID_MAX as u32,
+            APP_ENTRY_NAME_OFFSET
+        );
+        assert_eq!(
+            APP_ENTRY_NAME_OFFSET + APP_ENTRY_NAME_MAX as u32 + 1,
+            APP_ENTRY_BYTES
+        );
         assert_eq!(APP_ENTRY_BYTES % 4, 0);
-        assert_eq!(app_table_entry_offset(1), APP_TABLE_HEADER_BYTES + APP_ENTRY_BYTES);
+        assert_eq!(
+            app_table_entry_offset(1),
+            APP_TABLE_HEADER_BYTES + APP_ENTRY_BYTES
+        );
     }
 }

@@ -6,31 +6,26 @@
 //! window events into the guest's event ring. The guest kernel keeps only the
 //! app-facing syscalls and ownership checks.
 
-use sver_vm::draw::{
-    self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op,
-};
+use sver_vm::clip;
+use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
+use sver_vm::info;
+use sver_vm::input::{event_character, event_code, event_flags, key_code, key_flag, mouse_button};
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
     DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL, WINDOW_EVENT_CHANGE,
-    WINDOW_EVENT_CLOSE,
-    WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
-    WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
-    APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET, APP_TABLE_MAX,
-    CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX,
-    EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEMS_MAX,
-    MENUBAR_ITEM_TEXT_MAX, MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS,
-    REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN,
-    RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING,
-    UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset, request,
-    request_slot_offset, system_event, text_mode,
+    APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
+    APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
+    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX,
+    MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX,
+    REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ,
+    RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
+    UI_EVENT_RING, UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset,
+    request, request_slot_offset, system_event, text_mode,
 };
-use sver_vm::input::{
-    event_character, event_code, event_flags, key_code, key_flag, mouse_button,
-};
-use sver_vm::info;
-use sver_vm::clip;
 use sver_vm::{Bus, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
 const MAX_WINDOWS: usize = 8;
@@ -263,7 +258,12 @@ impl Window {
     }
 
     fn client_top(&self) -> i32 {
-        self.menubar_top() + if self.has_menubar() { MENUBAR_H as i32 } else { 0 }
+        self.menubar_top()
+            + if self.has_menubar() {
+                MENUBAR_H as i32
+            } else {
+                0
+            }
     }
 
     /// Position, width and visible title byte length of menu bar title `index`.
@@ -280,8 +280,7 @@ impl Window {
             if remaining <= 2 * MENUBAR_TITLE_PAD as i32 {
                 return None;
             }
-            let max_cells =
-                ((remaining - 2 * MENUBAR_TITLE_PAD as i32) / 8) as usize;
+            let max_cells = ((remaining - 2 * MENUBAR_TITLE_PAD as i32) / 8) as usize;
             let title = &self.menubar.menus[menu_index].title[..title_len];
             let visible = truncate_utf8_cells(title, max_cells);
             let len = visible.len();
@@ -534,12 +533,32 @@ pub struct SnapshotWindow {
 
 /// One agent action on the control tree.
 pub enum UiAction<'a> {
-    Focus { window: u32, control: u32 },
-    Press { window: u32, control: u32 },
-    Key { window: u32, event: u32 },
-    SetText { window: u32, control: u32, text: &'a str },
-    Select { window: u32, control: u32, index: usize },
-    Answer { window: u32, button: u32 },
+    Focus {
+        window: u32,
+        control: u32,
+    },
+    Press {
+        window: u32,
+        control: u32,
+    },
+    Key {
+        window: u32,
+        event: u32,
+    },
+    SetText {
+        window: u32,
+        control: u32,
+        text: &'a str,
+    },
+    Select {
+        window: u32,
+        control: u32,
+        index: usize,
+    },
+    Answer {
+        window: u32,
+        button: u32,
+    },
 }
 
 impl UiService {
@@ -606,7 +625,8 @@ impl UiService {
                         list = Some(SnapshotList { selected, items });
                     }
                     control_kind::SCROLL_AREA => {
-                        let (content_h, top) = match find_scroll(&self.scrolls, handle, control.id) {
+                        let (content_h, top) = match find_scroll(&self.scrolls, handle, control.id)
+                        {
                             Some(state) => (state.content_h, state.top),
                             None => (0, 0),
                         };
@@ -1211,14 +1231,12 @@ impl UiService {
                             ram_read_bytes(bus, stage_pa, &mut data);
                         }
                         if let Some(bar) = parse_menubar(&data) {
-                            let usable_h =
-                                bus.display().height().saturating_sub(TASKBAR_H) as i32;
+                            let usable_h = bus.display().height().saturating_sub(TASKBAR_H) as i32;
                             let bar_h = if bar.is_empty() { 0 } else { MENUBAR_H };
                             let new_h = self.windows[index].client_h + TITLE_BAR_H + BORDER + bar_h;
                             if new_h as i32 <= usable_h {
-                                self.windows[index].y = self.windows[index]
-                                    .y
-                                    .min((usable_h - new_h as i32).max(0));
+                                self.windows[index].y =
+                                    self.windows[index].y.min((usable_h - new_h as i32).max(0));
                                 self.windows[index].h = new_h;
                                 self.windows[index].menubar = bar;
                                 if matches!(
@@ -1233,10 +1251,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SET => {
                 let arg0 = words[3];
@@ -1290,8 +1305,7 @@ impl UiService {
                                 && kind == control_kind::TEXT_AREA;
                             let keep_checked = existing.is_some()
                                 && control.kind == kind
-                                && (kind == control_kind::CHECKBOX
-                                    || kind == control_kind::RADIO);
+                                && (kind == control_kind::CHECKBOX || kind == control_kind::RADIO);
                             let keep_group = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::RADIO;
@@ -1317,9 +1331,8 @@ impl UiService {
                                 control.anchor = 0;
                             }
                             if !keep_items {
-                                self.lists.retain(|list| {
-                                    !(list.window == handle && list.control == id)
-                                });
+                                self.lists
+                                    .retain(|list| !(list.window == handle && list.control == id));
                             }
                             if !keep_scroll {
                                 self.scrolls.retain(|state| {
@@ -1327,9 +1340,8 @@ impl UiService {
                                 });
                             }
                             if !keep_text_area {
-                                self.text_areas.retain(|area| {
-                                    !(area.window == handle && area.control == id)
-                                });
+                                self.text_areas
+                                    .retain(|area| !(area.window == handle && area.control == id));
                             }
                             let focusable = kind == control_kind::BUTTON
                                 || kind == control_kind::TEXT_FIELD
@@ -1359,10 +1371,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_REMOVE => {
                 let id = words[3];
@@ -1387,10 +1396,7 @@ impl UiService {
                         value = 1;
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_GET_TEXT => {
                 let id = words[3];
@@ -1414,14 +1420,12 @@ impl UiService {
                                 Some(item) => (&item[..], item.len()),
                                 None => (&[], 0),
                             },
-                            control_kind::TEXT_AREA => match find_text_area(
-                                &self.text_areas,
-                                handle,
-                                id,
-                            ) {
-                                Some(area) => (&area.text[..], area.text.len()),
-                                None => (&[], 0),
-                            },
+                            control_kind::TEXT_AREA => {
+                                match find_text_area(&self.text_areas, handle, id) {
+                                    Some(area) => (&area.text[..], area.text.len()),
+                                    None => (&[], 0),
+                                }
+                            }
                             _ => (&control.text[..control.text_len], control.text_len),
                         };
                         let count = text_len.min(cap);
@@ -1431,10 +1435,7 @@ impl UiService {
                         value = text_len as u32;
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SET_TEXT => {
                 let id = words[3];
@@ -1515,8 +1516,8 @@ impl UiService {
                                     area.anchor = area.caret;
                                     if keep_scroll {
                                         area.top_line = old_top;
-                                        let max_top = text_area_line_count(&area.text)
-                                            .saturating_sub(rows);
+                                        let max_top =
+                                            text_area_line_count(&area.text).saturating_sub(rows);
                                         if area.top_line > max_top {
                                             area.top_line = max_top;
                                         }
@@ -1558,10 +1559,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_LIST_CLEAR => {
                 let id = words[3];
@@ -1584,10 +1582,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_LIST_ADD => {
                 let id = words[3];
@@ -1638,10 +1633,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SCROLL_SET => {
                 let id = words[3];
@@ -1653,9 +1645,11 @@ impl UiService {
                         if window.controls[slot].kind == control_kind::SCROLL_AREA {
                             let view = scroll_view_h(window.controls[slot].h);
                             let max_top = content_h.saturating_sub(view);
-                            match self.scrolls.iter_mut().find(|state| {
-                                state.window == handle && state.control == id
-                            }) {
+                            match self
+                                .scrolls
+                                .iter_mut()
+                                .find(|state| state.window == handle && state.control == id)
+                            {
                                 Some(state) => {
                                     state.content_h = content_h;
                                     if state.top > max_top {
@@ -1674,10 +1668,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SCROLL_GET => {
                 let id = words[3];
@@ -1695,10 +1686,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SET_CHECKED => {
                 let id = words[3];
@@ -1721,10 +1709,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_GET_CHECKED => {
                 let id = words[3];
@@ -1740,10 +1725,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CONTROL_SET_GROUP => {
                 let id = words[3];
@@ -1761,10 +1743,7 @@ impl UiService {
                         }
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::INFO_TEXT => {
                 let name_len = words[3] as usize;
@@ -1798,10 +1777,7 @@ impl UiService {
                     ram_write_bytes(bus, stage_pa, text);
                     text.len() as u32
                 };
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CLIP_SET => {
                 let len = words[3] as usize;
@@ -1813,17 +1789,18 @@ impl UiService {
                     }
                     match std::str::from_utf8(&bytes) {
                         Ok(text) if !text.contains('\0') => {
-                            if self.clipboard_set(text) { 1 } else { 0 }
+                            if self.clipboard_set(text) {
+                                1
+                            } else {
+                                0
+                            }
                         }
                         _ => 0,
                     }
                 } else {
                     0
                 };
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::CLIP_GET => {
                 let capacity = words[3] as usize;
@@ -1846,10 +1823,7 @@ impl UiService {
                 } else {
                     ERR_BAD_COMMAND
                 };
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             request::DIALOG_REQUEST => {
                 let kind = words[3];
@@ -1871,10 +1845,7 @@ impl UiService {
                 if valid_buttons
                     && title_len <= DIALOG_TITLE_MAX
                     && message_len <= DIALOG_MESSAGE_MAX
-                    && !self
-                        .dialogs
-                        .iter()
-                        .any(|dialog| dialog.window == handle)
+                    && !self.dialogs.iter().any(|dialog| dialog.window == handle)
                 {
                     if let Some(index) = self.find_window(handle) {
                         let mut title = [0u8; DIALOG_TITLE_MAX];
@@ -1904,10 +1875,7 @@ impl UiService {
                         value = 1;
                     }
                 }
-                Reply {
-                    token: 0,
-                    value,
-                }
+                Reply { token: 0, value }
             }
             _ => Reply::none(),
         }
@@ -2077,13 +2045,18 @@ impl UiService {
             let mut bytes = [0u8; 4];
             let count = encode_utf8(character, &mut bytes);
             let control = &mut self.windows[index].controls[slot];
-            let (sel_start, sel_end) =
-                text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+            let (sel_start, sel_end) = text_selection(
+                &control.value[..control.value_len],
+                control.anchor,
+                control.caret,
+            );
             if control.value_len - (sel_end - sel_start) + count > CONTROL_TEXT_MAX {
                 return true;
             }
             if sel_end > sel_start {
-                control.value.copy_within(sel_end..control.value_len, sel_start);
+                control
+                    .value
+                    .copy_within(sel_end..control.value_len, sel_start);
                 control.value_len -= sel_end - sel_start;
                 control.caret = sel_start;
             }
@@ -2103,10 +2076,15 @@ impl UiService {
         match code {
             key_code::BACKSPACE => {
                 let control = &mut self.windows[index].controls[slot];
-                let (sel_start, sel_end) =
-                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                let (sel_start, sel_end) = text_selection(
+                    &control.value[..control.value_len],
+                    control.anchor,
+                    control.caret,
+                );
                 if sel_end > sel_start {
-                    control.value.copy_within(sel_end..control.value_len, sel_start);
+                    control
+                        .value
+                        .copy_within(sel_end..control.value_len, sel_start);
                     control.value_len -= sel_end - sel_start;
                     control.caret = sel_start;
                 } else {
@@ -2115,9 +2093,7 @@ impl UiService {
                         return true;
                     }
                     let start = prev_char_boundary(&control.value[..control.value_len], caret);
-                    control
-                        .value
-                        .copy_within(caret..control.value_len, start);
+                    control.value.copy_within(caret..control.value_len, start);
                     control.value_len -= caret - start;
                     control.caret = start;
                 }
@@ -2128,10 +2104,15 @@ impl UiService {
             }
             key_code::DELETE => {
                 let control = &mut self.windows[index].controls[slot];
-                let (sel_start, sel_end) =
-                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                let (sel_start, sel_end) = text_selection(
+                    &control.value[..control.value_len],
+                    control.anchor,
+                    control.caret,
+                );
                 if sel_end > sel_start {
-                    control.value.copy_within(sel_end..control.value_len, sel_start);
+                    control
+                        .value
+                        .copy_within(sel_end..control.value_len, sel_start);
                     control.value_len -= sel_end - sel_start;
                     control.caret = sel_start;
                 } else {
@@ -2140,9 +2121,7 @@ impl UiService {
                         return true;
                     }
                     let end = next_char_boundary(&control.value[..control.value_len], caret);
-                    control
-                        .value
-                        .copy_within(end..control.value_len, caret);
+                    control.value.copy_within(end..control.value_len, caret);
                     control.value_len -= end - caret;
                 }
                 control.anchor = control.caret;
@@ -2152,8 +2131,11 @@ impl UiService {
             }
             key_code::LEFT => {
                 let control = &mut self.windows[index].controls[slot];
-                let (sel_start, sel_end) =
-                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                let (sel_start, sel_end) = text_selection(
+                    &control.value[..control.value_len],
+                    control.anchor,
+                    control.caret,
+                );
                 if !shift && sel_end > sel_start {
                     control.caret = sel_start;
                     control.anchor = sel_start;
@@ -2171,8 +2153,11 @@ impl UiService {
             }
             key_code::RIGHT => {
                 let control = &mut self.windows[index].controls[slot];
-                let (sel_start, sel_end) =
-                    text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+                let (sel_start, sel_end) = text_selection(
+                    &control.value[..control.value_len],
+                    control.anchor,
+                    control.caret,
+                );
                 if !shift && sel_end > sel_start {
                     control.caret = sel_end;
                     control.anchor = sel_end;
@@ -2235,13 +2220,7 @@ impl UiService {
         }
     }
 
-    fn text_field_cut(
-        &mut self,
-        index: usize,
-        slot: usize,
-        bus: &mut Bus,
-        event_addr: u32,
-    ) {
+    fn text_field_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let text = {
@@ -2259,8 +2238,11 @@ impl UiService {
             return;
         }
         let control = &mut self.windows[index].controls[slot];
-        let (start, end) =
-            text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+        let (start, end) = text_selection(
+            &control.value[..control.value_len],
+            control.anchor,
+            control.caret,
+        );
         control.value.copy_within(end..control.value_len, start);
         control.value_len -= end - start;
         control.caret = start;
@@ -2270,13 +2252,7 @@ impl UiService {
         push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
     }
 
-    fn text_field_paste(
-        &mut self,
-        index: usize,
-        slot: usize,
-        bus: &mut Bus,
-        event_addr: u32,
-    ) {
+    fn text_field_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let Some(raw) = self.clipboard_get().ok() else {
             return;
         };
@@ -2287,8 +2263,11 @@ impl UiService {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let control = &mut self.windows[index].controls[slot];
-        let (start, end) =
-            text_selection(&control.value[..control.value_len], control.anchor, control.caret);
+        let (start, end) = text_selection(
+            &control.value[..control.value_len],
+            control.anchor,
+            control.caret,
+        );
         if control.value_len - (end - start) + bytes.len() > CONTROL_TEXT_MAX {
             return;
         }
@@ -2611,13 +2590,7 @@ impl UiService {
         }
     }
 
-    fn text_area_cut(
-        &mut self,
-        index: usize,
-        slot: usize,
-        bus: &mut Bus,
-        event_addr: u32,
-    ) {
+    fn text_area_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
@@ -2647,13 +2620,7 @@ impl UiService {
         push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
     }
 
-    fn text_area_paste(
-        &mut self,
-        index: usize,
-        slot: usize,
-        bus: &mut Bus,
-        event_addr: u32,
-    ) {
+    fn text_area_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let Some(raw) = self.clipboard_get().ok() else {
             return;
         };
@@ -2952,9 +2919,7 @@ impl UiService {
                                 );
                                 consumed = true;
                             }
-                        } else if kind == control_kind::CHECKBOX
-                            || kind == control_kind::RADIO
-                        {
+                        } else if kind == control_kind::CHECKBOX || kind == control_kind::RADIO {
                             let code = event_code(event);
                             let character = event_character(event);
                             if code == key_code::ENTER || character == b' ' as u32 {
@@ -2985,8 +2950,7 @@ impl UiService {
         let my = mouse_y as i32;
         let buttons = raw_buttons & 0x7;
         let left = buttons & mouse_button::LEFT != 0;
-        let changed =
-            mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
+        let changed = mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
         let screen_h = bus.display().height() as i32;
         if self.menu.is_some() {
             self.update_menu_hover(mx, my);
@@ -3073,12 +3037,7 @@ impl UiService {
                 if in_close {
                     self.focus_window(index);
                     let handle = self.windows[index].handle;
-                    push_event(
-                        bus,
-                        event_addr,
-                        handle,
-                        [WINDOW_EVENT_CLOSE, 0, 0, 0],
-                    );
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_CLOSE, 0, 0, 0]);
                 } else if self.dialog_index_for_window(window.handle).is_some() {
                     self.focus_window(index);
                 } else if my < window.y + TITLE_BAR_H as i32 {
@@ -3130,8 +3089,8 @@ impl UiService {
                                     if let Some(sb) =
                                         text_area_scrollbar(&control, &self.text_areas[area_pos])
                                     {
-                                        let sb_x = control.x + control.w as i32 - 1
-                                            - SCROLLBAR_W as i32;
+                                        let sb_x =
+                                            control.x + control.w as i32 - 1 - SCROLLBAR_W as i32;
                                         let sb_right = control.x + control.w as i32 - 1;
                                         if client_x >= sb_x && client_x < sb_right {
                                             on_scrollbar = true;
@@ -3197,10 +3156,11 @@ impl UiService {
                                     list.window == handle && list.control == control.id
                                 }) {
                                     let mut on_scrollbar = false;
-                                    if let Some(sb) = list_scrollbar(&control, &self.lists[list_pos])
+                                    if let Some(sb) =
+                                        list_scrollbar(&control, &self.lists[list_pos])
                                     {
-                                        let sb_x = control.x + control.w as i32 - 1
-                                            - SCROLLBAR_W as i32;
+                                        let sb_x =
+                                            control.x + control.w as i32 - 1 - SCROLLBAR_W as i32;
                                         let sb_right = control.x + control.w as i32 - 1;
                                         if client_x >= sb_x && client_x < sb_right {
                                             on_scrollbar = true;
@@ -3285,13 +3245,11 @@ impl UiService {
                                 if let Some(state_pos) = self.scrolls.iter().position(|state| {
                                     state.window == handle && state.control == control.id
                                 }) {
-                                    let sb = scroll_area_scrollbar(
-                                        &control,
-                                        &self.scrolls[state_pos],
-                                    );
+                                    let sb =
+                                        scroll_area_scrollbar(&control, &self.scrolls[state_pos]);
                                     if let Some(sb) = sb {
-                                        let sb_x = control.x + control.w as i32 - 1
-                                            - SCROLLBAR_W as i32;
+                                        let sb_x =
+                                            control.x + control.w as i32 - 1 - SCROLLBAR_W as i32;
                                         let sb_right = control.x + control.w as i32 - 1;
                                         if client_x >= sb_x && client_x < sb_right {
                                             let rel_y = client_y - control.y;
@@ -3404,7 +3362,8 @@ impl UiService {
                                     let top = ((clamped * sb.max_top as u64
                                         + track_range as u64 / 2)
                                         / track_range as u64)
-                                        .min(sb.max_top as u64) as usize;
+                                        .min(sb.max_top as u64)
+                                        as usize;
                                     let list = &mut self.lists[list_pos];
                                     if list.top != top {
                                         list.top = top;
@@ -3427,7 +3386,8 @@ impl UiService {
                                     let new_top = ((clamped * sb.max_top as u64
                                         + track_range as u64 / 2)
                                         / track_range as u64)
-                                        .min(sb.max_top as u64) as u32;
+                                        .min(sb.max_top as u64)
+                                        as u32;
                                     let changed = self.scrolls[state_pos].top != new_top;
                                     if changed {
                                         self.scrolls[state_pos].top = new_top;
@@ -3445,9 +3405,10 @@ impl UiService {
                             }
                         }
                     } else if control.kind == control_kind::TEXT_AREA {
-                        let area_pos = self.text_areas.iter().position(|area| {
-                            area.window == handle && area.control == control_id
-                        });
+                        let area_pos = self
+                            .text_areas
+                            .iter()
+                            .position(|area| area.window == handle && area.control == control_id);
                         if let Some(area_pos) = area_pos {
                             let sb = text_area_scrollbar(&control, &self.text_areas[area_pos]);
                             if let Some(sb) = sb {
@@ -3458,7 +3419,8 @@ impl UiService {
                                     let top = ((clamped * sb.max_top as u64
                                         + track_range as u64 / 2)
                                         / track_range as u64)
-                                        .min(sb.max_top as u64) as usize;
+                                        .min(sb.max_top as u64)
+                                        as usize;
                                     if self.text_areas[area_pos].top_line != top {
                                         self.text_areas[area_pos].top_line = top;
                                         self.dirty = true;
@@ -3480,8 +3442,7 @@ impl UiService {
         }
 
         let new_press = buttons & !self.prev_buttons != 0;
-        let stray_release =
-            self.mouse_capture == 0 && buttons != self.prev_buttons && !new_press;
+        let stray_release = self.mouse_capture == 0 && buttons != self.prev_buttons && !new_press;
         if changed && !stray_release && !menu_click_handled {
             if let Some(index) = self.mouse_target(mx, my) {
                 let window = &mut self.windows[index];
@@ -3511,7 +3472,9 @@ impl UiService {
     }
 
     fn dialog_index_for_window(&self, handle: u32) -> Option<usize> {
-        self.dialogs.iter().position(|dialog| dialog.window == handle)
+        self.dialogs
+            .iter()
+            .position(|dialog| dialog.window == handle)
     }
 
     fn dialog_layout(&self, dialog: &Dialog) -> DialogLayout {
@@ -3590,13 +3553,7 @@ impl UiService {
         None
     }
 
-    fn answer_dialog(
-        &mut self,
-        bus: &mut Bus,
-        event_addr: u32,
-        index: usize,
-        button: u32,
-    ) {
+    fn answer_dialog(&mut self, bus: &mut Bus, event_addr: u32, index: usize, button: u32) {
         if index >= self.dialogs.len() {
             return;
         }
@@ -3716,9 +3673,7 @@ impl UiService {
             return;
         }
         let w = (max_label as u32 * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
-        let x = title_x
-            .min((self.screen_width - w as i32).max(0))
-            .max(0);
+        let x = title_x.min((self.screen_width - w as i32).max(0)).max(0);
         let taskbar_y = self.screen_height - TASKBAR_H as i32;
         let max_rows = ((taskbar_y - menu_y).max(0) as u32 / MENU_ROW_H).max(1) as usize;
         if items.len() > max_rows {
@@ -3795,7 +3750,11 @@ impl UiService {
 
     fn menu_item_at(&self, mx: i32, my: i32) -> Option<usize> {
         let menu = self.menu.as_ref()?;
-        if mx < menu.x || mx >= menu.x + menu.w as i32 || my < menu.y || my >= menu.y + menu.h as i32 {
+        if mx < menu.x
+            || mx >= menu.x + menu.w as i32
+            || my < menu.y
+            || my >= menu.y + menu.h as i32
+        {
             return None;
         }
         if my < menu.y + 1 || my >= menu.y + menu.h as i32 - 1 {
@@ -3830,12 +3789,7 @@ impl UiService {
                 );
             }
             MenuAction::WindowItem { window, id } => {
-                push_event(
-                    bus,
-                    event_addr,
-                    window,
-                    [WINDOW_EVENT_MENU, id, 0, 0],
-                );
+                push_event(bus, event_addr, window, [WINDOW_EVENT_MENU, id, 0, 0]);
             }
         }
     }
@@ -3982,9 +3936,7 @@ impl UiService {
         }
         for index in 1..count {
             let mut cursor = index;
-            while cursor > 0
-                && self.windows[order[cursor - 1]].z > self.windows[order[cursor]].z
-            {
+            while cursor > 0 && self.windows[order[cursor - 1]].z > self.windows[order[cursor]].z {
                 order.swap(cursor - 1, cursor);
                 cursor -= 1;
             }
@@ -4039,12 +3991,7 @@ impl UiService {
             TASKBAR_H,
             apps_background,
         );
-        list.text(
-            TASKBAR_PAD + 4,
-            bar_y,
-            apps_foreground,
-            b"Apps",
-        );
+        list.text(TASKBAR_PAD + 4, bar_y, apps_foreground, b"Apps");
 
         let (windows, count) = self.ordered_windows();
         let (start, button_w) = self.taskbar_start_and_width(count);
@@ -4106,12 +4053,7 @@ impl UiService {
             };
             let label = truncate_utf8_cells(&item.label, max_cells);
             if !label.is_empty() {
-                list.text(
-                    menu.x + 1 + MENU_PAD_X as i32,
-                    y,
-                    foreground,
-                    label,
-                );
+                list.text(menu.x + 1 + MENU_PAD_X as i32, y, foreground, label);
             }
         }
     }
@@ -4496,7 +4438,12 @@ fn text_field_caret_at(control: &Control, client_x: i32, cols: usize) -> usize {
 }
 
 /// Caret byte index for a click at `client_x`, `client_y` in a text area.
-fn text_area_caret_at(area: &TextAreaState, control: &Control, client_x: i32, client_y: i32) -> usize {
+fn text_area_caret_at(
+    area: &TextAreaState,
+    control: &Control,
+    client_x: i32,
+    client_y: i32,
+) -> usize {
     let rel_y = client_y - (control.y + 1);
     let row = if rel_y < 0 {
         0
@@ -4634,7 +4581,11 @@ fn push_event(bus: &mut Bus, event_addr: u32, handle: u32, event: [u32; 4]) {
     for (index, &word) in words.iter().enumerate().take(EVENT_WORDS) {
         ram_write(bus, slot_addr + (index as u32) * 4, word);
     }
-    ram_write(bus, event_addr + (RING_WRITE as u32) * 4, write.wrapping_add(1));
+    ram_write(
+        bus,
+        event_addr + (RING_WRITE as u32) * 4,
+        write.wrapping_add(1),
+    );
 }
 
 /// True when the host UI service has written guest events that the kernel
@@ -4736,16 +4687,7 @@ impl List {
         self.push_op(op::FILL, &[x as u32, y as u32, w, h, color]);
     }
 
-    fn copy(
-        &mut self,
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-        source: u32,
-        source_x: i32,
-        source_y: i32,
-    ) {
+    fn copy(&mut self, x: i32, y: i32, w: u32, h: u32, source: u32, source_x: i32, source_y: i32) {
         self.push_op(
             op::COPY,
             &[
@@ -4841,12 +4783,7 @@ fn draw_window(
                     list.fill(x, bar_y, w, MENUBAR_H, draw::gray(15));
                 }
                 let title = &window.menubar.menus[index].title[..len];
-                list.text(
-                    x + MENUBAR_TITLE_PAD as i32,
-                    bar_y,
-                    draw::gray(0),
-                    title,
-                );
+                list.text(x + MENUBAR_TITLE_PAD as i32, bar_y, draw::gray(0), title);
             }
         }
     }
@@ -5002,10 +4939,8 @@ fn draw_control(
                             let seg_start = sel_start.max(line_start);
                             let seg_end = sel_end.min(line_end);
                             if seg_end > seg_start {
-                                let start_col =
-                                    text_cells(&text[line_start..seg_start]).min(cols);
-                                let end_col =
-                                    text_cells(&text[line_start..seg_end]).min(cols);
+                                let start_col = text_cells(&text[line_start..seg_start]).min(cols);
+                                let end_col = text_cells(&text[line_start..seg_end]).min(cols);
                                 if end_col > start_col {
                                     list.fill(
                                         inner_x + (start_col as i32) * 8,
@@ -5033,8 +4968,8 @@ fn draw_control(
                         let col = text_area_caret_col(&area.text, caret);
                         if caret_line >= top_line && caret_line - top_line < rows && col < cols {
                             let caret_x = inner_x + (col as i32) * 8;
-                            let caret_y = inner_y
-                                + ((caret_line - top_line) as i32) * TEXT_AREA_ROW_H as i32;
+                            let caret_y =
+                                inner_y + ((caret_line - top_line) as i32) * TEXT_AREA_ROW_H as i32;
                             list.fill(caret_x, caret_y, 2, 16, draw::gray(0));
                         }
                     }
@@ -5061,11 +4996,7 @@ fn draw_control(
             let has_scrollbar = entry
                 .map(|entry| entry.items.len() > visible && control.h > 2)
                 .unwrap_or(false);
-            let row_w = inner_w.saturating_sub(if has_scrollbar {
-                SCROLLBAR_W + 2
-            } else {
-                0
-            });
+            let row_w = inner_w.saturating_sub(if has_scrollbar { SCROLLBAR_W + 2 } else { 0 });
             let max_cells = (row_w.saturating_sub(padding + 4) / 8) as usize;
             match entry {
                 Some(entry) if !entry.items.is_empty() => {
@@ -5103,10 +5034,8 @@ fn draw_control(
                     }
                 }
                 _ => {
-                    let placeholder = truncate_utf8_cells(
-                        &control.text[..control.text_len],
-                        max_cells,
-                    );
+                    let placeholder =
+                        truncate_utf8_cells(&control.text[..control.text_len], max_cells);
                     if !placeholder.is_empty() {
                         list.text(x + padding as i32, y + 1, draw::gray(9), placeholder);
                     }
@@ -5131,18 +5060,11 @@ fn draw_control(
             let state = find_scroll(scrolls, window.handle, control.id);
             let sb = state.and_then(|state| scroll_area_scrollbar(control, state));
             let inner_w = control.w.saturating_sub(2);
-            let view_w = inner_w.saturating_sub(if sb.is_some() {
-                SCROLLBAR_W + 2
-            } else {
-                0
-            });
+            let view_w = inner_w.saturating_sub(if sb.is_some() { SCROLLBAR_W + 2 } else { 0 });
             let content_h = state.map(|state| state.content_h).unwrap_or(0);
             if content_h == 0 {
                 let max_cells = (view_w.saturating_sub(4) / 8) as usize;
-                let placeholder = truncate_utf8_cells(
-                    &control.text[..control.text_len],
-                    max_cells,
-                );
+                let placeholder = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
                 if !placeholder.is_empty() {
                     list.text(x + 2, y + 1, draw::gray(9), placeholder);
                 }
@@ -5253,7 +5175,13 @@ fn draw_radio_box(list: &mut List, x: i32, y: i32, checked: bool) {
 fn draw_scrollbar(list: &mut List, x: i32, y: i32, sb: &ScrollGeom, focused: bool) {
     list.fill(x, y + sb.up_y, SCROLLBAR_W, SCROLLBAR_BTN_H, draw::gray(12));
     list.fill(x, y + sb.track_y, SCROLLBAR_W, sb.track_h, draw::gray(13));
-    list.fill(x, y + sb.down_y, SCROLLBAR_W, SCROLLBAR_BTN_H, draw::gray(12));
+    list.fill(
+        x,
+        y + sb.down_y,
+        SCROLLBAR_W,
+        SCROLLBAR_BTN_H,
+        draw::gray(12),
+    );
     list.fill(x, y + sb.track_y - 1, SCROLLBAR_W, 1, draw::gray(8));
     list.fill(x, y + sb.down_y, SCROLLBAR_W, 1, draw::gray(8));
     draw_arrow(list, x, y + sb.up_y, true);
@@ -5484,7 +5412,10 @@ mod tests {
         for (index, &word) in words.iter().enumerate() {
             machine
                 .bus
-                .write_ram32(request_addr + request_slot_offset(0) + index as u32 * 4, word)
+                .write_ram32(
+                    request_addr + request_slot_offset(0) + index as u32 * 4,
+                    word,
+                )
                 .unwrap();
         }
         machine
@@ -6024,7 +5955,10 @@ mod tests {
         // Clicking an already-on radio does nothing and sends no change.
         let changes = event_count(&machine, event_addr, WINDOW_EVENT_CHANGE);
         click(&mut machine, &mut ui, 60, 130);
-        assert_eq!(event_count(&machine, event_addr, WINDOW_EVENT_CHANGE), changes);
+        assert_eq!(
+            event_count(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            changes
+        );
         assert_eq!(ui.snapshot()[0].controls[3].value, "1");
 
         // Group 2 is separate from group 1.
@@ -6082,7 +6016,10 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(event_count(&machine, event_addr, WINDOW_EVENT_CHANGE), changes);
+        assert_eq!(
+            event_count(&machine, event_addr, WINDOW_EVENT_CHANGE),
+            changes
+        );
 
         // App set turns on radio 3 and clears radio 4 in group 1.
         let before = event_write(&machine);
@@ -6348,7 +6285,10 @@ mod tests {
         // The press event comes before the mouse event for this click.
         let slot = event_addr + event_slot_offset(0);
         assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
-        assert_eq!(machine.bus.read_ram32(slot + 4).unwrap(), WINDOW_EVENT_PRESS);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            WINDOW_EVENT_PRESS
+        );
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 3);
         machine.bus.set_mouse(61, 66, 0);
         let _ = ui.service(&mut machine.bus, 0);
@@ -6653,7 +6593,10 @@ mod tests {
         click(&mut machine, &mut ui, top_y + 6);
         assert_eq!(read_top(&mut machine, &mut ui, req), 0);
         req += 1;
-        assert_eq!(last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3], 0);
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3],
+            0
+        );
 
         // Keys scroll the focused area: Down 16, PageDown clamps to 30, Home
         // returns to 0.
@@ -6670,7 +6613,10 @@ mod tests {
         // Track click below the thumb pages down to the end; drag back to 0.
         click(&mut machine, &mut ui, top_y + 55);
         assert_eq!(ui.scrolls[0].top, 30);
-        assert_eq!(last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3], 30);
+        assert_eq!(
+            last_event_of(&machine, event_addr, WINDOW_EVENT_SCROLL)[3],
+            30
+        );
         machine
             .bus
             .push_mouse_sample(sb_x, top_y + 40, mouse_button::LEFT);
@@ -6779,12 +6725,12 @@ mod tests {
 
         let mut req_index = 1u32;
         let dialog_request = |machine: &mut Machine,
-                                  ui: &mut UiService,
-                                  index: &mut u32,
-                                  kind: u32,
-                                  buttons: u32,
-                                  title: &[u8],
-                                  message: &[u8]|
+                              ui: &mut UiService,
+                              index: &mut u32,
+                              kind: u32,
+                              buttons: u32,
+                              title: &[u8],
+                              message: &[u8]|
          -> u32 {
             let mut text = Vec::new();
             text.extend_from_slice(title);
@@ -6907,9 +6853,7 @@ mod tests {
         machine
             .bus
             .push_mouse_sample(click_x as u32, click_y as u32, 0);
-        machine
-            .bus
-            .set_mouse(click_x as u32, click_y as u32, 0);
+        machine.bus.set_mouse(click_x as u32, click_y as u32, 0);
         let _ = ui.service(&mut machine.bus, 0);
         assert!(ui.dialogs.is_empty());
         assert_eq!(
@@ -6966,7 +6910,11 @@ mod tests {
         );
         push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
         assert_eq!(ui.dialogs[0].focus, 1);
-        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, key_flag::SHIFT));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::SHIFT),
+        );
         assert_eq!(ui.dialogs[0].focus, 0);
         push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
         push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
@@ -7002,15 +6950,7 @@ mod tests {
             0
         );
         assert_eq!(
-            dialog_request(
-                &mut machine,
-                &mut ui,
-                &mut req_index,
-                9,
-                0,
-                b"Bad",
-                b""
-            ),
+            dialog_request(&mut machine, &mut ui, &mut req_index, 9, 0, b"Bad", b""),
             0
         );
         assert_eq!(
@@ -7138,7 +7078,10 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         let slot = event_addr + event_slot_offset(0);
         assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
-        assert_eq!(machine.bus.read_ram32(slot + 4).unwrap(), WINDOW_EVENT_SELECT);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            WINDOW_EVENT_SELECT
+        );
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 4);
         assert_eq!(machine.bus.read_ram32(slot + 12).unwrap(), 1);
 
@@ -7384,7 +7327,10 @@ mod tests {
         assert!(ui.service(&mut machine.bus, 0));
         let slot = event_addr + event_slot_offset(0);
         assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
-        assert_eq!(machine.bus.read_ram32(slot + 4).unwrap(), WINDOW_EVENT_PRESS);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            WINDOW_EVENT_PRESS
+        );
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 2);
         assert_eq!(machine.bus.read_ram32(slot + 12).unwrap(), 1);
         machine.bus.set_mouse(54, 93, 0);
@@ -7407,7 +7353,10 @@ mod tests {
                 .unwrap(),
             2
         );
-        assert_eq!(machine.bus.read_ram32(stage_addr).unwrap(), u32::from_le_bytes(*b"Hi\0\0"));
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap(),
+            u32::from_le_bytes(*b"Hi\0\0")
+        );
 
         // Change the label text and read it back.
         write_stage_text(&mut machine, stage_addr, b"Hello");
@@ -7436,8 +7385,14 @@ mod tests {
                 .unwrap(),
             5
         );
-        assert_eq!(machine.bus.read_ram32(stage_addr).unwrap(), u32::from_le_bytes(*b"Hell"));
-        assert_eq!(machine.bus.read_ram32(stage_addr + 4).unwrap() & 0xff, b'o' as u32);
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr).unwrap(),
+            u32::from_le_bytes(*b"Hell")
+        );
+        assert_eq!(
+            machine.bus.read_ram32(stage_addr + 4).unwrap() & 0xff,
+            b'o' as u32
+        );
 
         // Remove the label; a read now reports a bad command.
         let mut remove = [0u32; REQUEST_WORDS];
@@ -7483,8 +7438,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
-        let event_write =
-            |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
+        let event_write = |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
 
         let mut req_index = 0u32;
         let mut words = [0u32; REQUEST_WORDS];
@@ -7504,15 +7458,15 @@ mod tests {
         assert_ne!(handle, 0);
 
         let set_control = |machine: &mut Machine,
-                               ui: &mut UiService,
-                               req_index: &mut u32,
-                               kind: u32,
-                               id: u32,
-                               x: u16,
-                               y: u16,
-                               w: u16,
-                               h: u16,
-                               label: &[u8]|
+                           ui: &mut UiService,
+                           req_index: &mut u32,
+                           kind: u32,
+                           id: u32,
+                           x: u16,
+                           y: u16,
+                           w: u16,
+                           h: u16,
+                           label: &[u8]|
          -> u32 {
             write_stage_text(machine, stage_addr, label);
             let mut words = [0u32; REQUEST_WORDS];
@@ -7609,10 +7563,10 @@ mod tests {
         );
 
         let add_item = |machine: &mut Machine,
-                            ui: &mut UiService,
-                            req_index: &mut u32,
-                            id: u32,
-                            text: &[u8]|
+                        ui: &mut UiService,
+                        req_index: &mut u32,
+                        id: u32,
+                        text: &[u8]|
          -> u32 {
             write_stage_text(machine, stage_addr, text);
             let mut words = [0u32; REQUEST_WORDS];
@@ -7645,12 +7599,12 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
 
         let open_dialog = |machine: &mut Machine,
-                               ui: &mut UiService,
-                               req_index: &mut u32,
-                               kind: u32,
-                               buttons: u32,
-                               title: &[u8],
-                               message: &[u8]|
+                           ui: &mut UiService,
+                           req_index: &mut u32,
+                           kind: u32,
+                           buttons: u32,
+                           title: &[u8],
+                           message: &[u8]|
          -> u32 {
             let mut text = Vec::new();
             text.extend_from_slice(title);
@@ -7822,83 +7776,99 @@ mod tests {
         let err = |ui: &mut UiService, machine: &mut Machine, action: UiAction| {
             ui.action(&mut machine.bus, action).unwrap_err()
         };
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Focus {
-                window: 99,
-                control: 1
-            }
-        )
-        .contains("no window"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Focus {
-                window: handle,
-                control: 99
-            }
-        )
-        .contains("no control"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Press {
-                window: handle,
-                control: 1
-            }
-        )
-        .contains("cannot be pressed"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::SetText {
-                window: handle,
-                control: 2,
-                text: "x"
-            }
-        )
-        .contains("not a text field"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Select {
-                window: handle,
-                control: 4,
-                index: 3
-            }
-        )
-        .contains("out of range"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Select {
-                window: handle,
-                control: 2,
-                index: 0
-            }
-        )
-        .contains("not a list"));
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Focus {
+                    window: 99,
+                    control: 1
+                }
+            )
+            .contains("no window")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Focus {
+                    window: handle,
+                    control: 99
+                }
+            )
+            .contains("no control")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Press {
+                    window: handle,
+                    control: 1
+                }
+            )
+            .contains("cannot be pressed")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::SetText {
+                    window: handle,
+                    control: 2,
+                    text: "x"
+                }
+            )
+            .contains("not a text field")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Select {
+                    window: handle,
+                    control: 4,
+                    index: 3
+                }
+            )
+            .contains("out of range")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Select {
+                    window: handle,
+                    control: 2,
+                    index: 0
+                }
+            )
+            .contains("not a list")
+        );
         let long = "x".repeat(CONTROL_TEXT_MAX + 1);
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::SetText {
-                window: handle,
-                control: 3,
-                text: &long
-            }
-        )
-        .contains("too long"));
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Answer {
-                window: handle,
-                button: DIALOG_BUTTON_YES
-            }
-        )
-        .contains("no open dialog"));
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::SetText {
+                    window: handle,
+                    control: 3,
+                    text: &long
+                }
+            )
+            .contains("too long")
+        );
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Answer {
+                    window: handle,
+                    button: DIALOG_BUTTON_YES
+                }
+            )
+            .contains("no open dialog")
+        );
 
         // An alert shows only OK; the snapshot names its focused button.
         assert_eq!(
@@ -7917,15 +7887,17 @@ mod tests {
         let dialog = windows[0].dialog.as_ref().unwrap();
         assert_eq!(dialog.buttons, ["OK"]);
         assert_eq!(dialog.focus, "OK");
-        assert!(err(
-            &mut ui,
-            &mut machine,
-            UiAction::Answer {
-                window: handle,
-                button: DIALOG_BUTTON_YES
-            }
-        )
-        .contains("no such button"));
+        assert!(
+            err(
+                &mut ui,
+                &mut machine,
+                UiAction::Answer {
+                    window: handle,
+                    button: DIALOG_BUTTON_YES
+                }
+            )
+            .contains("no such button")
+        );
         assert_eq!(
             ui.action(
                 &mut machine.bus,
@@ -7986,14 +7958,14 @@ mod tests {
 
         let set_control = |machine: &mut Machine,
                            ui: &mut UiService,
-                               req_index: &mut u32,
-                               kind: u32,
-                               id: u32,
-                               x: u16,
-                               y: u16,
-                               w: u16,
-                               h: u16,
-                               label: &[u8]|
+                           req_index: &mut u32,
+                           kind: u32,
+                           id: u32,
+                           x: u16,
+                           y: u16,
+                           w: u16,
+                           h: u16,
+                           label: &[u8]|
          -> u32 {
             write_stage_text(machine, stage_addr, label);
             let mut words = [0u32; REQUEST_WORDS];
@@ -8139,7 +8111,10 @@ mod tests {
         assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 306, 0]);
         let mut expected = big.clone();
         expected.insert(255, b'Z');
-        assert_eq!(ui.snapshot()[0].controls[0].value, String::from_utf8(expected.clone()).unwrap());
+        assert_eq!(
+            ui.snapshot()[0].controls[0].value,
+            String::from_utf8(expected.clone()).unwrap()
+        );
 
         // End of line, Enter and a character make a new line below the visible rows.
         push_key(&mut machine, &mut ui, key_event(0, key_code::END, 0));
@@ -8150,7 +8125,10 @@ mod tests {
         let event = last_event(&machine, event_addr);
         assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 308, 0]);
         expected.extend_from_slice(b"\na");
-        assert_eq!(ui.snapshot()[0].controls[0].value, String::from_utf8(expected.clone()).unwrap());
+        assert_eq!(
+            ui.snapshot()[0].controls[0].value,
+            String::from_utf8(expected.clone()).unwrap()
+        );
         // Caret line 6 with 3 rows visible scrolls the view to line 4.
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
         assert_eq!((area.caret, area.top_line), (308, 4));
@@ -8311,19 +8289,37 @@ mod tests {
         };
         // Down button moves one line, up button moves back.
         click(&mut machine, &mut ui, area_y + 42);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 1);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            1
+        );
         click(&mut machine, &mut ui, area_y + 42);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 2);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            2
+        );
         click(&mut machine, &mut ui, area_y + 6);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 1);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            1
+        );
         click(&mut machine, &mut ui, area_y + 6);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 0);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            0
+        );
         // Track below the thumb pages down; track above pages back up.
         click(&mut machine, &mut ui, area_y + 32);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 3);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            3
+        );
         assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((8, 3)));
         click(&mut machine, &mut ui, area_y + 14);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 0);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            0
+        );
         // Drag the thumb to the bottom of the track.
         machine
             .bus
@@ -8334,7 +8330,10 @@ mod tests {
         machine.bus.push_mouse_sample(sb_x, area_y + 40, 0);
         machine.bus.set_mouse(sb_x, area_y + 40, 0);
         let _ = ui.service(&mut machine.bus, 0);
-        assert_eq!(find_text_area(&ui.text_areas, handle, 6).unwrap().top_line, 5);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 6).unwrap().top_line,
+            5
+        );
         assert_eq!(ui.scroll_drag, 0);
         // A click on the text (not the bar) focuses the area and presses it;
         // the caret moves to the clicked column and the view follows it.
@@ -8377,10 +8376,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         machine.bus.write32(UI_APP_TABLE, table_addr).unwrap();
-        let apps: [(&[u8], &[u8]); 2] = [
-            (b"editor", b"Editor"),
-            (b"files", b"File Manager"),
-        ];
+        let apps: [(&[u8], &[u8]); 2] = [(b"editor", b"Editor"), (b"files", b"File Manager")];
         ram_write(&mut machine.bus, table_addr, apps.len() as u32);
         for (index, (id, name)) in apps.iter().enumerate() {
             let base = table_addr + app_table_entry_offset(index as u32);
@@ -8500,7 +8496,11 @@ mod tests {
             }
         };
         def.extend_from_slice(&2u32.to_le_bytes());
-        add_menu(&mut def, b"File", &[(1u32, &b"Save"[..]), (2u32, &b"Close"[..])]);
+        add_menu(
+            &mut def,
+            b"File",
+            &[(1u32, &b"Save"[..]), (2u32, &b"Close"[..])],
+        );
         add_menu(&mut def, b"Edit", &[(3u32, &b"Copy"[..])]);
         write_stage_text(&mut machine, stage_addr, &def);
         let mut menubar = [0u32; REQUEST_WORDS];
@@ -8540,7 +8540,13 @@ mod tests {
         };
         click(&mut machine, &mut ui, 50, 62);
         let menu = ui.menu.as_ref().unwrap();
-        assert_eq!(menu.source, MenuSource::Window { window: handle, menu: 0 });
+        assert_eq!(
+            menu.source,
+            MenuSource::Window {
+                window: handle,
+                menu: 0
+            }
+        );
         assert_eq!(menu.items[0].label, b"Save");
         assert_eq!(machine.bus.display().gray_pixel(42, 60), Some(15));
 
@@ -8556,12 +8562,21 @@ mod tests {
         click(&mut machine, &mut ui, 50, 62);
         assert_eq!(
             ui.menu.as_ref().unwrap().source,
-            MenuSource::Window { window: handle, menu: 0 }
+            MenuSource::Window {
+                window: handle,
+                menu: 0
+            }
         );
         machine.bus.set_mouse(90, 62, 0);
         let _ = ui.service(&mut machine.bus, 0);
         let menu = ui.menu.as_ref().unwrap();
-        assert_eq!(menu.source, MenuSource::Window { window: handle, menu: 1 });
+        assert_eq!(
+            menu.source,
+            MenuSource::Window {
+                window: handle,
+                menu: 1
+            }
+        );
         assert_eq!(menu.items[0].label, b"Copy");
         let item_x = menu.x as u32 + 10;
         let item_y = menu.y as u32 + 1 + 8;
@@ -8687,7 +8702,10 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 1);
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
-        assert_eq!(&area.text[..], &b"L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9"[..]);
+        assert_eq!(
+            &area.text[..],
+            &b"L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9"[..]
+        );
         assert_eq!((area.caret, area.top_line), (5, 2));
 
         // Append without keep flags moves the caret to the end and follows it.
@@ -8707,7 +8725,10 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 0);
         assert_eq!(
-            find_text_area(&ui.text_areas, handle, 6).unwrap().text.len(),
+            find_text_area(&ui.text_areas, handle, 6)
+                .unwrap()
+                .text
+                .len(),
             base.len() + 7
         );
 
@@ -8927,18 +8948,28 @@ mod tests {
         // Focus the field with a click.
         let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
         let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
-        machine.bus.push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
         machine.bus.push_mouse_sample(click_x, click_y, 0);
         machine.bus.set_mouse(click_x, click_y, 0);
         let _ = ui.service(&mut machine.bus, 0);
 
         // Ctrl+A selects all, Ctrl+C copies the selection to the host.
-        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
         {
             let field = &ui.windows[0].controls[0];
             assert_eq!((field.anchor, field.caret), (0, 5));
         }
-        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
         assert_eq!(*clip.borrow(), "hello");
 
         // Right collapses the selection to its end; Ctrl+V pastes there.
@@ -8948,7 +8979,11 @@ mod tests {
             assert_eq!((field.anchor, field.caret), (5, 5));
         }
         *clip.borrow_mut() = " world".to_string();
-        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
         {
             let field = &ui.windows[0].controls[0];
             assert_eq!(&field.value[..field.value_len], b"hello world");
@@ -8958,14 +8993,26 @@ mod tests {
         assert_eq!(event[3], 11);
 
         // Ctrl+X copies the selection and removes it.
-        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
-        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'x' as u32, 0, key_flag::CTRL),
+        );
         assert_eq!(*clip.borrow(), "hello world");
         assert_eq!(ui.windows[0].controls[0].value_len, 0);
 
         // Multi-line clipboard text goes in as spaces.
         *clip.borrow_mut() = "one\r\ntwo".to_string();
-        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
         {
             let field = &ui.windows[0].controls[0];
             assert_eq!(&field.value[..field.value_len], b"one two");
@@ -8977,7 +9024,9 @@ mod tests {
         let press_x = (wx + 8 + 4 + 8 + 4) as u32;
         let drag_x = (wx + 8 + 4 + 32 + 4) as u32;
         let y = (wy + 8 + 9) as u32;
-        machine.bus.push_mouse_sample(press_x, y, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(press_x, y, mouse_button::LEFT);
         machine.bus.push_mouse_sample(drag_x, y, mouse_button::LEFT);
         machine.bus.push_mouse_sample(drag_x, y, 0);
         machine.bus.set_mouse(drag_x, y, 0);
@@ -8986,7 +9035,11 @@ mod tests {
             let field = &ui.windows[0].controls[0];
             assert_eq!((field.anchor, field.caret), (1, 4));
         }
-        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
         assert_eq!(*clip.borrow(), "ne ");
     }
 
@@ -9046,18 +9099,32 @@ mod tests {
         // Focus the text area with a click.
         let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
         let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
-        machine.bus.push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
         machine.bus.push_mouse_sample(click_x, click_y, 0);
         machine.bus.set_mouse(click_x, click_y, 0);
         let _ = ui.service(&mut machine.bus, 0);
 
-        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, key_flag::CTRL));
-        push_key(&mut machine, &mut ui, key_event(b'c' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
         assert_eq!(*clip.borrow(), "one\ntwo\nthree");
 
         // Pasting replaces the selection; CRLF becomes LF.
         *clip.borrow_mut() = "X\r\nY".to_string();
-        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
         {
             let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
             assert_eq!(&area.text[..], b"X\nY");
@@ -9068,19 +9135,31 @@ mod tests {
         assert_eq!(event[3], 3);
 
         // Shift+Home selects "Y"; Ctrl+X copies it and deletes it.
-        push_key(&mut machine, &mut ui, key_event(0, key_code::HOME, key_flag::SHIFT));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::HOME, key_flag::SHIFT),
+        );
         {
             let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
             assert_eq!((area.anchor, area.caret), (3, 2));
         }
-        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'x' as u32, 0, key_flag::CTRL),
+        );
         assert_eq!(*clip.borrow(), "Y");
         {
             let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
             assert_eq!(&area.text[..], b"X\n");
             assert_eq!((area.anchor, area.caret), (2, 2));
         }
-        push_key(&mut machine, &mut ui, key_event(b'v' as u32, 0, key_flag::CTRL));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
         {
             let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
             assert_eq!(&area.text[..], b"X\nY");
