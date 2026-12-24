@@ -816,6 +816,7 @@ pub(crate) fn copy_user_bytes(root_pa: u32, ptr: u32, len: u32, dst: *mut u8) ->
     if !user_range_readable(root_pa, ptr, len) {
         return false;
     }
+    let word_copy = (ptr & 3) == 0 && (dst as usize & 3) == 0 && (len & 3) == 0;
     let mut addr = ptr;
     let mut copied = 0u32;
     let mut remaining = len;
@@ -827,10 +828,24 @@ pub(crate) fn copy_user_bytes(root_pa: u32, ptr: u32, len: u32, dst: *mut u8) ->
             Some(pa) => pa,
             None => return false,
         };
-        for i in 0..chunk {
-            let byte = read8(page_pa + offset + i);
-            unsafe {
-                core::ptr::write_volatile(dst.add((copied + i) as usize), byte);
+        if word_copy {
+            let mut i = 0u32;
+            while i < chunk {
+                let word = read32(page_pa + offset + i);
+                unsafe {
+                    core::ptr::write_volatile(
+                        dst.add((copied + i) as usize) as *mut u32,
+                        word,
+                    );
+                }
+                i += 4;
+            }
+        } else {
+            for i in 0..chunk {
+                let byte = read8(page_pa + offset + i);
+                unsafe {
+                    core::ptr::write_volatile(dst.add((copied + i) as usize), byte);
+                }
             }
         }
         addr += chunk;
@@ -850,6 +865,7 @@ pub(crate) fn copy_bytes_to_user(root_pa: u32, src: *const u8, ptr: u32, len: u3
     if !user_range_writable(root_pa, ptr, len) {
         return false;
     }
+    let word_copy = (ptr & 3) == 0 && (src as usize & 3) == 0 && (len & 3) == 0;
     let mut addr = ptr;
     let mut copied = 0u32;
     let mut remaining = len;
@@ -861,9 +877,19 @@ pub(crate) fn copy_bytes_to_user(root_pa: u32, src: *const u8, ptr: u32, len: u3
             Some(pa) => pa,
             None => return false,
         };
-        for i in 0..chunk {
-            let byte = unsafe { core::ptr::read_volatile(src.add((copied + i) as usize)) };
-            write8(page_pa + offset + i, byte);
+        if word_copy {
+            let mut i = 0u32;
+            while i < chunk {
+                let word =
+                    unsafe { core::ptr::read_volatile(src.add((copied + i) as usize) as *const u32) };
+                write32(page_pa + offset + i, word);
+                i += 4;
+            }
+        } else {
+            for i in 0..chunk {
+                let byte = unsafe { core::ptr::read_volatile(src.add((copied + i) as usize)) };
+                write8(page_pa + offset + i, byte);
+            }
         }
         addr += chunk;
         copied += chunk;
@@ -1032,6 +1058,95 @@ fn write32(addr: u32, value: u32) {
 
 fn read8(addr: u32) -> u8 {
     unsafe { core::ptr::read_volatile(addr as *const u8) }
+}
+
+/// Zero `len` bytes at a RAM address.
+pub(crate) fn zero_words(addr: u32, len: usize) {
+    let mut offset = 0usize;
+    while offset < len && ((addr + offset as u32) & 3) != 0 {
+        write8(addr + offset as u32, 0);
+        offset += 1;
+    }
+    let mut dst = addr + offset as u32;
+    let mut words = (len - offset) / 4;
+    while words >= 8 {
+        // SAFETY: `dst` is aligned RAM inside the kernel area and the loop
+        // stays inside the requested range.
+        unsafe {
+            asm!(
+                "sw zero, 0({d})",
+                "sw zero, 4({d})",
+                "sw zero, 8({d})",
+                "sw zero, 12({d})",
+                "sw zero, 16({d})",
+                "sw zero, 20({d})",
+                "sw zero, 24({d})",
+                "sw zero, 28({d})",
+                d = in(reg) dst,
+                options(nostack)
+            );
+        }
+        dst += 32;
+        words -= 8;
+    }
+    while words > 0 {
+        write32(dst, 0);
+        dst += 4;
+        words -= 1;
+    }
+    offset = len - (len - offset) % 4;
+    while offset < len {
+        write8(addr + offset as u32, 0);
+        offset += 1;
+    }
+}
+
+/// Copy `len` bytes from `src` to a RAM address `dst`. `src` is readable
+/// kernel memory, such as a staging buffer or another RAM address.
+pub(crate) fn copy_words(dst: u32, src: *const u8, len: usize) {
+    let mut offset = 0usize;
+    if (dst & 3) == 0 && (src as usize & 3) == 0 {
+        let mut d = dst;
+        let mut s = src as *const u32;
+        let mut words = len / 4;
+        while words >= 4 {
+            // SAFETY: `s` and `d` are aligned RAM ranges and the loop stays
+            // inside the requested length.
+            unsafe {
+                asm!(
+                    "lw t0, 0({s})",
+                    "lw t1, 4({s})",
+                    "lw t2, 8({s})",
+                    "lw t3, 12({s})",
+                    "sw t0, 0({d})",
+                    "sw t1, 4({d})",
+                    "sw t2, 8({d})",
+                    "sw t3, 12({d})",
+                    s = in(reg) s,
+                    d = in(reg) d,
+                    out("t0") _,
+                    out("t1") _,
+                    out("t2") _,
+                    out("t3") _,
+                    options(nostack)
+                );
+            }
+            s = unsafe { s.add(4) };
+            d += 16;
+            words -= 4;
+        }
+        while words > 0 {
+            write32(d, read32(s as u32));
+            s = unsafe { s.add(1) };
+            d += 4;
+            words -= 1;
+        }
+        offset = len - len % 4;
+    }
+    while offset < len {
+        write8(dst + offset as u32, unsafe { *src.add(offset) });
+        offset += 1;
+    }
 }
 
 fn write8(addr: u32, value: u8) {

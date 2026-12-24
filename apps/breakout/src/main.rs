@@ -406,13 +406,19 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
 
+    // Draw the first frame at once; later frames wait on the host frame clock.
+    let mut first_frame = true;
     loop {
-        let wait = match syscall::frame_ms() {
-            Ok(wait) => wait,
-            Err(_) => syscall::exit(1),
-        };
-        if wait > 0 && window.wait_event_timeout(wait).is_err() {
-            syscall::exit(1);
+        if first_frame {
+            first_frame = false;
+        } else {
+            let wait = match syscall::frame_ms() {
+                Ok(wait) => wait,
+                Err(_) => syscall::exit(1),
+            };
+            if wait > 0 && window.wait_event_timeout(wait).is_err() {
+                syscall::exit(1);
+            }
         }
 
         loop {

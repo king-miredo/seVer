@@ -115,13 +115,42 @@ fn step(balls: &mut [Ball; BALLS], dt_ms: u64) {
 }
 
 /// Floor of the square root of a small non-negative number.
-fn isqrt(n: i32) -> i32 {
-    let mut x = 0;
-    while (x + 1) * (x + 1) <= n {
-        x += 1;
+const fn isqrt(n: i32) -> i32 {
+    let mut num = if n > 0 { n as u32 } else { 0 };
+    let mut res = 0u32;
+    let mut bit = 1u32 << 30;
+    while bit > num {
+        bit >>= 2;
     }
-    x
+    while bit != 0 {
+        if num >= res + bit {
+            num -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    res as i32
 }
+
+/// Half width of each 2 px row for every ball radius, from the top down.
+const fn build_halves() -> [[i32; 16]; 17] {
+    let mut table = [[0i32; 16]; 17];
+    let mut r = 0i32;
+    while r < 17 {
+        let mut row = 0i32;
+        while row < r {
+            let dy = row * 2 + 1 - r;
+            table[r as usize][row as usize] = isqrt(r * r - dy * dy);
+            row += 1;
+        }
+        r += 1;
+    }
+    table
+}
+
+const HALVES: [[i32; 16]; 17] = build_halves();
 
 /// Draw one ball as horizontal 2 px rows.
 fn draw_ball(list: &mut DrawList, ball: &Ball) {
@@ -129,8 +158,7 @@ fn draw_ball(list: &mut DrawList, ball: &Ball) {
     let cy = ball.y >> Q;
     let r = ball.r;
     for row in 0..r {
-        let dy = row * 2 + 1 - r;
-        let half = isqrt(r * r - dy * dy);
+        let half = HALVES[r as usize][row as usize];
         if half > 0 {
             list.fill(cx - half, cy - r + row * 2, (half * 2) as u32, 2, ball.color);
         }
@@ -152,13 +180,19 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
 
+    // Draw the first frame at once; later frames wait on the host frame clock.
+    let mut first_frame = true;
     loop {
-        let wait = match syscall::frame_ms() {
-            Ok(wait) => wait,
-            Err(_) => syscall::exit(1),
-        };
-        if wait > 0 && window.wait_event_timeout(wait).is_err() {
-            syscall::exit(1);
+        if first_frame {
+            first_frame = false;
+        } else {
+            let wait = match syscall::frame_ms() {
+                Ok(wait) => wait,
+                Err(_) => syscall::exit(1),
+            };
+            if wait > 0 && window.wait_event_timeout(wait).is_err() {
+                syscall::exit(1);
+            }
         }
 
         loop {

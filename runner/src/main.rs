@@ -734,6 +734,7 @@ impl ui::HostClipboard for SdlClipboard {
 
 fn run(config: Config) -> Result<u8, String> {
     let mut stats = Stats::start();
+    stats.set_warmup(config.warmup);
     let result = run_machine(&config, &mut stats);
     if config.stats || config.stats_file.is_some() {
         let report = stats.report(Instant::now());
@@ -776,9 +777,21 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     };
     let mut pace_start = Instant::now();
     let mut pace_steps: u64 = 0;
+    let limit_start = Instant::now();
+    let deadline = match config.time_limit {
+        Some(limit) => Some(
+            limit_start
+                .checked_add(limit)
+                .ok_or_else(|| "time limit is too large".to_string())?,
+        ),
+        None => None,
+    };
     machine.bus.set_monotonic_millis(clock::monotonic_millis());
 
     loop {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(0);
+        }
         if total_steps >= config.max_steps {
             return Err(format!("step limit reached after {total_steps} steps"));
         }
@@ -792,9 +805,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
         let minute = ui::local_minute(seconds, offset_minutes);
         machine.bus.set_wall_time(seconds, offset_minutes);
         machine.bus.set_monotonic_millis(clock::monotonic_millis());
-        let result = machine
-            .run(budget)
-            .map_err(|trap| format!("trap: {trap}"))?;
+        let result = machine.run(budget);
+        stats.set_priv_steps(machine.user_steps(), machine.kernel_steps());
+        let result = result.map_err(|trap| format!("trap: {trap}"))?;
 
         match result {
             RunResult::Halted { code, steps } => {
@@ -847,6 +860,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 // The guest stopped in `wfi`. Service the host UI and wait for
                 // host work. Run the guest again when it has events to handle.
                 loop {
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Ok(0);
+                    }
                     if !poll_window(&mut window, &mut machine, &mut ui) {
                         return Ok(0);
                     }
@@ -875,7 +891,10 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                         break;
                     }
                     let frame_wait = ui.frame_wait(Instant::now());
-                    let timeout = idle_wait(now, wake, time_until_next_minute(), frame_wait);
+                    let mut timeout = idle_wait(now, wake, time_until_next_minute(), frame_wait);
+                    if let Some(deadline) = deadline {
+                        timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                    }
                     match window.as_mut() {
                         Some(win) => {
                             win.wait_event(timeout);

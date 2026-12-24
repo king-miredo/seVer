@@ -225,7 +225,7 @@ window is windowed again, the fit uses the usable host area. The kernel refits
 the current screen when the area changes.
 
 ```sh
-sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
+sver [--ram <bytes>] [--max-steps <n>] [--time-limit <seconds>] [--warmup <seconds>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
 sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>
 sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>
@@ -233,6 +233,13 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 
 - `--ram` takes a byte count with an optional `K`, `M` or `G` suffix (for example `1M` or `1G`). The maximum is 2 GB. RAM is allocated on demand in 4 KiB pages, so a large size does not commit host memory up front.
 - `--max-steps` stops the VM after the given number of instructions.
+- `--time-limit <seconds>` stops a normal run cleanly after the given time, in
+  seconds (a positive number, for example `5` or `2.5`). The run exits with
+  code 0, and `--stats` prints its summary. The debugger does not use this
+  option.
+- `--warmup <seconds>` ignores frames shown during the first part of a normal
+  run, so `--stats` measures steady frame pacing after app startup. The
+  default is 0. The debugger does not use this option.
 - `--clockspeed` runs the VM at a set clock rate in instructions per second,
   for example `--clockspeed 1M`. A `k`, `M` or `G` suffix is decimal (1,000,
   1,000,000, 1,000,000,000). The range is 1 to 1,000,000,000. One instruction
@@ -245,8 +252,8 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
   when SDL does not report one. The limit applies to screen updates, not to
   each window: several windows can update in the same shown frame.
 - `--stats` prints a summary to stderr when the run ends. It shows run time,
-  instructions and instructions per second, frames shown and the mean frame
-  time, the 1% and 0.1% low frame times with their rates in frames per second,
+  instructions and instructions per second, the user and kernel instruction
+  split, frames shown and the mean frame time, the 1% and 0.1% low frame times with their rates in frames per second,
   host CPU use, host peak memory and boot time. The 1% low is the mean of the
   slowest 1% of frame intervals; the 0.1% low uses the slowest 0.1% (at least
   one frame each). Host CPU and memory show `n/a` where the host does not
@@ -331,8 +338,8 @@ sver app install --image /tmp/disk.img [app-dir]
 ## Debugger
 
 `sver debug` starts the machine paused and reads text commands from stdin.
-It uses the same options as a normal run except `--clockspeed`, `--stats` and
-`--stats-file`.
+It uses the same options as a normal run except `--clockspeed`, `--time-limit`,
+`--warmup`, `--stats` and `--stats-file`.
 
 ```sh
 sver debug --folder /tmp/volume kernel/target/riscv32i-unknown-none-elf/release/kernel
@@ -665,6 +672,20 @@ for one run before the volume option:
 ```sh
 ./target/release/sver --scale 2 --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
+
+Check the 4M instruction budget of the stock apps:
+
+```sh
+./scripts/budget-check.sh
+```
+
+The script builds the runner, kernel and all eight stock apps into
+`tmp/budget-vol`, then runs each app alone at `--clockspeed 4M` for 5 s with
+`--stats` on the dummy display driver. Balls and Breakout must reach at least
+59.8 fps with a mean frame time of at most 16.7 ms after a 0.5 s warm-up. The
+other apps have no frame loop; the script checks that they run cleanly and
+show a frame. `SVER_BUDGET_SECONDS` and `SVER_BUDGET_CLOCKSPEED` change the
+run time and rate.
 
 ## Image tools
 

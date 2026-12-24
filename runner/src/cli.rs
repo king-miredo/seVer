@@ -1,4 +1,5 @@
 use std::fmt;
+use std::time::Duration;
 
 use sver_vm::{
     DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, DEFAULT_RAM_SIZE, DISPLAY_MODE_COLOR,
@@ -10,15 +11,19 @@ pub const MAX_PIXEL_SCALE: u32 = 8;
 pub const MAX_CLOCKSPEED: u64 = 1_000_000_000;
 pub const MAX_FPS: u32 = 1000;
 
-pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
+pub const USAGE: &str = "usage: sver [--ram <bytes>] [--max-steps <n>] [--time-limit <seconds>] [--warmup <seconds>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver debug [--ram <bytes>] [--max-steps <n>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>\n       sver app <new <dir> [--sdk <path>] | build [dir] | install --folder <dir> [app-dir] | install --image <file> [app-dir]>\n       sver image <mkimage <image> | import <image> <folder> | export <image> <folder> | compact <image>>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub path: String,
     pub ram_size: usize,
     pub max_steps: u64,
+    /// Stop a normal run cleanly after this much time.
+    pub time_limit: Option<Duration>,
     pub clockspeed: Option<u64>,
     pub max_fps: Option<u32>,
+    /// Ignore frames during this much time at the start of the run.
+    pub warmup: Duration,
     /// Print the run stats summary at exit.
     pub stats: bool,
     /// Append a TSV stats record to this file at exit.
@@ -53,6 +58,8 @@ pub enum CliError {
     BadRam(String),
     RamOutOfRange(String),
     BadSteps(String),
+    BadTimeLimit(String),
+    BadWarmup(String),
     BadClockspeed(String),
     ClockspeedOutOfRange(String),
     BadFps(String),
@@ -79,6 +86,12 @@ impl fmt::Display for CliError {
                 write!(f, "RAM size out of range (max 2G): {value}")
             }
             CliError::BadSteps(value) => write!(f, "bad step count: {value}"),
+            CliError::BadTimeLimit(value) => {
+                write!(f, "bad time limit: {value} (want positive seconds)")
+            }
+            CliError::BadWarmup(value) => {
+                write!(f, "bad warmup time: {value} (want seconds)")
+            }
             CliError::BadClockspeed(value) => write!(f, "bad clockspeed: {value}"),
             CliError::ClockspeedOutOfRange(value) => {
                 write!(f, "clockspeed out of range (1..={MAX_CLOCKSPEED}): {value}")
@@ -115,6 +128,8 @@ where
 {
     let mut ram_size = DEFAULT_RAM_SIZE;
     let mut max_steps = u64::MAX;
+    let mut time_limit: Option<Duration> = None;
+    let mut warmup = Duration::ZERO;
     let mut clockspeed: Option<u64> = None;
     let mut max_fps: Option<u32> = None;
     let mut stats = false;
@@ -146,6 +161,26 @@ where
                 max_steps = value
                     .parse()
                     .map_err(|_| CliError::BadSteps(value.clone()))?;
+            }
+            "--time-limit" => {
+                let value = args.next().ok_or(CliError::MissingValue("--time-limit"))?;
+                let seconds: f64 = value
+                    .parse()
+                    .map_err(|_| CliError::BadTimeLimit(value.clone()))?;
+                let duration = Duration::try_from_secs_f64(seconds)
+                    .map_err(|_| CliError::BadTimeLimit(value.clone()))?;
+                if duration.is_zero() {
+                    return Err(CliError::BadTimeLimit(value));
+                }
+                time_limit = Some(duration);
+            }
+            "--warmup" => {
+                let value = args.next().ok_or(CliError::MissingValue("--warmup"))?;
+                let seconds: f64 = value
+                    .parse()
+                    .map_err(|_| CliError::BadWarmup(value.clone()))?;
+                warmup = Duration::try_from_secs_f64(seconds)
+                    .map_err(|_| CliError::BadWarmup(value.clone()))?;
             }
             "--clockspeed" => {
                 let value = args.next().ok_or(CliError::MissingValue("--clockspeed"))?;
@@ -242,6 +277,8 @@ where
         path,
         ram_size,
         max_steps,
+        time_limit,
+        warmup,
         clockspeed,
         max_fps,
         stats,
@@ -339,6 +376,8 @@ mod tests {
         assert_eq!(config.path, "prog.bin");
         assert_eq!(config.ram_size, DEFAULT_RAM_SIZE);
         assert_eq!(config.max_steps, u64::MAX);
+        assert_eq!(config.time_limit, None);
+        assert_eq!(config.warmup, Duration::ZERO);
         assert_eq!(config.clockspeed, None);
         assert_eq!(config.max_fps, None);
         assert!(!config.stats);
@@ -458,6 +497,38 @@ mod tests {
     }
 
     #[test]
+    fn warmup_skips_leading_seconds() {
+        let config = run_config(&["--warmup", "0.5", "prog.bin"]);
+        assert_eq!(config.warmup, Duration::from_millis(500));
+        assert_eq!(
+            parse(args(&["--warmup", "soon", "a.bin"])),
+            Err(CliError::BadWarmup("soon".to_string()))
+        );
+        assert_eq!(
+            parse(args(&["--warmup"])),
+            Err(CliError::MissingValue("--warmup"))
+        );
+    }
+
+    #[test]
+    fn time_limit_takes_positive_seconds() {
+        let config = run_config(&["--time-limit", "5", "prog.bin"]);
+        assert_eq!(config.time_limit, Some(Duration::from_secs(5)));
+        let config = run_config(&["--time-limit", "2.5", "prog.bin"]);
+        assert_eq!(config.time_limit, Some(Duration::from_millis(2500)));
+        for bad in ["0", "-1", "nan", "inf", "soon"] {
+            assert_eq!(
+                parse(args(&["--time-limit", bad, "a.bin"])),
+                Err(CliError::BadTimeLimit(bad.to_string()))
+            );
+        }
+        assert_eq!(
+            parse(args(&["--time-limit"])),
+            Err(CliError::MissingValue("--time-limit"))
+        );
+    }
+
+    #[test]
     fn max_fps_is_checked() {
         let config = run_config(&["--max-fps", "120", "prog.bin"]);
         assert_eq!(config.max_fps, Some(120));
@@ -544,6 +615,8 @@ mod tests {
                 path: "a.bin".to_string(),
                 ram_size: 1024 * 1024 * 1024,
                 max_steps: u64::MAX,
+                time_limit: None,
+                warmup: Duration::ZERO,
                 clockspeed: None,
                 max_fps: None,
                 stats: false,
@@ -568,6 +641,8 @@ mod tests {
                 path: "a.bin".to_string(),
                 ram_size: DEFAULT_RAM_SIZE,
                 max_steps: u64::MAX,
+                time_limit: None,
+                warmup: Duration::ZERO,
                 clockspeed: None,
                 max_fps: None,
                 stats: false,

@@ -6,13 +6,16 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 /// Header for the tab-separated stats file.
-pub const TSV_HEADER: &str = "program\tclockspeed\twidth\theight\tscale\tmode\trun_ms\tinstructions\tips\tframes\tmean_ms\tlow1_ms\tlow0p1_ms\tcpu_pct\tmem_mb\tboot_ms";
+pub const TSV_HEADER: &str = "program\tclockspeed\twidth\theight\tscale\tmode\trun_ms\tinstructions\tips\tframes\tmean_ms\tlow1_ms\tlow0p1_ms\tcpu_pct\tmem_mb\tboot_ms\tuser_steps\tkernel_steps";
 
 /// Collects numbers during a normal run.
 pub struct Stats {
     start: Instant,
+    warmup: Duration,
     cpu_start_s: Option<f64>,
     total_steps: u64,
+    user_steps: u64,
+    kernel_steps: u64,
     frames: u64,
     first_frame: Option<Duration>,
     last_frame: Option<Instant>,
@@ -24,6 +27,8 @@ pub struct Stats {
 pub struct Report {
     pub run_time: Duration,
     pub total_steps: u64,
+    pub user_steps: u64,
+    pub kernel_steps: u64,
     pub instructions_per_second: Option<f64>,
     pub frames: u64,
     pub mean_frame: Option<Duration>,
@@ -40,8 +45,11 @@ impl Stats {
     pub fn start() -> Self {
         Self {
             start: Instant::now(),
+            warmup: Duration::ZERO,
             cpu_start_s: usage().map(|(cpu_s, _)| cpu_s),
             total_steps: 0,
+            user_steps: 0,
+            kernel_steps: 0,
             frames: 0,
             first_frame: None,
             last_frame: None,
@@ -50,15 +58,30 @@ impl Stats {
         }
     }
 
+    /// Ignore frames during the first `warmup` time after the run starts.
+    pub fn set_warmup(&mut self, warmup: Duration) {
+        self.warmup = warmup;
+    }
+
     /// Add executed guest instructions.
     pub fn add_steps(&mut self, steps: u64) {
         self.total_steps = self.total_steps.saturating_add(steps);
+    }
+
+    /// Set the guest instruction split between user mode and supervisor mode.
+    pub fn set_priv_steps(&mut self, user: u64, kernel: u64) {
+        self.user_steps = user;
+        self.kernel_steps = kernel;
     }
 
     /// Record one frame shown to the host, with the screen geometry at that
     /// time.
     pub fn record_frame(&mut self, width: u32, height: u32, scale: u32, mode: &'static str) {
         let now = Instant::now();
+        self.display = Some((width, height, scale, mode));
+        if now.saturating_duration_since(self.start) < self.warmup {
+            return;
+        }
         if self.first_frame.is_none() {
             self.first_frame = Some(now.saturating_duration_since(self.start));
         }
@@ -67,7 +90,6 @@ impl Stats {
         }
         self.last_frame = Some(now);
         self.frames = self.frames.saturating_add(1);
-        self.display = Some((width, height, scale, mode));
     }
 
     /// Build the report at `now`.
@@ -88,6 +110,8 @@ impl Stats {
         Report {
             run_time,
             total_steps: self.total_steps,
+            user_steps: self.user_steps,
+            kernel_steps: self.kernel_steps,
             instructions_per_second,
             frames: self.frames,
             mean_frame,
@@ -144,6 +168,8 @@ impl Stats {
             number(report.cpu_percent, 1),
             number(report.peak_memory_mb, 1),
             duration_ms(report.boot_time),
+            report.user_steps.to_string(),
+            report.kernel_steps.to_string(),
         ]
         .join("\t")
     }
@@ -162,6 +188,13 @@ impl Report {
             None => String::new(),
         };
         out.push_str(&format!("  instructions  {}{rate}\n", self.total_steps));
+        out.push_str(&format!(
+            "  split         user {} ({:.1}%), kernel {} ({:.1}%)\n",
+            self.user_steps,
+            share(self.user_steps, self.total_steps) * 100.0,
+            self.kernel_steps,
+            share(self.kernel_steps, self.total_steps) * 100.0
+        ));
         let frames = match (self.mean_frame, self.frames_per_second) {
             (Some(mean), Some(fps)) => format!(
                 "{} ({:.2} ms mean, {:.1}/s)",
@@ -199,6 +232,14 @@ impl Report {
         };
         out.push_str(&format!("  boot time     {boot}\n"));
         out
+    }
+}
+
+fn share(part: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        part as f64 / total as f64
     }
 }
 
@@ -343,8 +384,11 @@ mod tests {
     fn report_formats_summary_and_missing_values() {
         let stats = Stats {
             start: Instant::now(),
+            warmup: Duration::ZERO,
             cpu_start_s: None,
             total_steps: 1000,
+            user_steps: 600,
+            kernel_steps: 400,
             frames: 0,
             first_frame: None,
             last_frame: None,
@@ -360,6 +404,7 @@ mod tests {
         assert!(text.starts_with("sver stats:\n"));
         assert!(text.contains("  run time      2.00 s\n"));
         assert!(text.contains("  instructions  1000 (500/s)\n"));
+        assert!(text.contains("  split         user 600 (60.0%), kernel 400 (40.0%)\n"));
         assert!(text.contains("  frames        0\n"));
         assert!(text.contains("  frame lows    n/a\n"));
         assert!(text.contains("  boot time     n/a\n"));
@@ -372,6 +417,8 @@ mod tests {
         let report = Report {
             run_time: Duration::from_secs(10),
             total_steps: 12_345_678,
+            user_steps: 10_000_000,
+            kernel_steps: 2_345_678,
             instructions_per_second: Some(1_234_567.8),
             frames: 10,
             mean_frame: Some(Duration::from_millis(16)),
@@ -423,5 +470,7 @@ mod tests {
         assert_eq!(columns[10], "-");
         assert_eq!(columns[11], "-");
         assert_eq!(columns[12], "-");
+        assert_eq!(columns[16], "0");
+        assert_eq!(columns[17], "0");
     }
 }

@@ -841,6 +841,12 @@ pub fn run(config: Config) -> Result<u8, String> {
     if config.clockspeed.is_some() {
         return Err("--clockspeed is for normal runs only".to_string());
     }
+    if config.time_limit.is_some() {
+        return Err("--time-limit is for normal runs only".to_string());
+    }
+    if config.warmup != std::time::Duration::ZERO {
+        return Err("--warmup is for normal runs only".to_string());
+    }
     if config.stats || config.stats_file.is_some() {
         return Err("--stats is for normal runs only".to_string());
     }

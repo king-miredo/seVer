@@ -132,7 +132,7 @@ pub(crate) fn free_bytes() -> usize {
     free * USER_PAGE_SIZE
 }
 
-/// Allocate and zero a fresh set of user pages for one process.
+/// Allocate a fresh set of user pages for one process.
 pub(crate) fn alloc_user_pages(pages: &mut [u32; USER_PAGES_PER_PROC]) -> bool {
     let mut count = 0usize;
     while count < USER_PAGES_PER_PROC {
@@ -147,12 +147,20 @@ pub(crate) fn alloc_user_pages(pages: &mut [u32; USER_PAGES_PER_PROC]) -> bool {
             }
         }
     }
-    for &pa in pages.iter() {
-        for offset in (0..USER_PAGE_SIZE).step_by(4) {
-            crate::write32(pa + offset as u32, 0);
+    true
+}
+
+/// Zero the user pages that an app maps. Pages outside the app image are not
+/// mapped, so they cannot be reached and need no clear.
+pub(crate) fn zero_user_pages(
+    pages: &[u32; USER_PAGES_PER_PROC],
+    flags: &[u8; USER_PAGES_PER_PROC],
+) {
+    for (page, &pa) in pages.iter().enumerate() {
+        if flags[page] != 0 {
+            crate::zero_words(pa, USER_PAGE_SIZE);
         }
     }
-    true
 }
 
 /// Return the user pages of a process to the allocator.

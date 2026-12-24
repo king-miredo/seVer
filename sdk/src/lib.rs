@@ -75,11 +75,26 @@ mod imp {
             "add sp, sp, t0",
             "la t0, __bss_start",
             "la t1, __bss_end",
+            // Clear 32 bytes per loop. The linker aligns __bss_start to 16 and
+            // __bss_end to 4, so only whole words are left for the tail.
             "2:",
+            "addi t2, t0, 32",
+            "bgtu t2, t1, 5f",
+            "sw zero, 0(t0)",
+            "sw zero, 4(t0)",
+            "sw zero, 8(t0)",
+            "sw zero, 12(t0)",
+            "sw zero, 16(t0)",
+            "sw zero, 20(t0)",
+            "sw zero, 24(t0)",
+            "sw zero, 28(t0)",
+            "mv t0, t2",
+            "j 2b",
+            "5:",
             "bgeu t0, t1, 3f",
             "sw zero, 0(t0)",
             "addi t0, t0, 4",
-            "j 2b",
+            "j 5b",
             "3:",
             "call {main}",
             "li a7, 1",
@@ -200,7 +215,13 @@ mod imp {
         /// code on error.
         pub fn submit(&mut self) -> Result<(), u32> {
             self.push_op(op::END, &[]);
-            let length = DATA_BASE + ((self.data + 3) & !3);
+            // Text data sits at DATA_BASE, so with no text the list ends
+            // right after END and the padding is not sent.
+            let length = if self.data == 0 {
+                self.words * 4
+            } else {
+                DATA_BASE + ((self.data + 3) & !3)
+            };
             let list = unsafe { core::slice::from_raw_parts(self.base as *const u32, length / 4) };
             let status = syscall::draw_submit(list);
             if status == 0 { Ok(()) } else { Err(status) }

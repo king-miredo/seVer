@@ -128,22 +128,33 @@ pub(crate) fn kernel_open(path: &[u8]) -> u32 {
     result
 }
 
-/// Read up to `out.len()` bytes from a kernel file handle. Returns the byte
-/// count or an `ERR_*` code.
-pub(crate) fn kernel_read(handle: u32, out: &mut [u8]) -> u32 {
-    let count = out.len().min(file::FILE_IO_MAX) as u32;
+/// Read up to `max` bytes from a kernel file handle into the data staging
+/// buffer. Returns a slice of the staged bytes, or an `ERR_*` code. The
+/// slice is valid until the next bridge call.
+pub(crate) fn kernel_read_stage(handle: u32, max: usize) -> Result<&'static [u8], u32> {
+    let count = max.min(file::FILE_IO_MAX) as u32;
     if count == 0 {
-        return 0;
+        return Ok(&[]);
     }
     let result = bridge(file::op::READ, handle, data_ptr() as u32, count, 0);
     if is_error(result) {
-        return result;
+        return Err(result);
     }
     let n = result.min(count) as usize;
-    for (index, byte) in out[..n].iter_mut().enumerate() {
-        *byte = read_data_byte(index);
-    }
-    n as u32
+    // SAFETY: the staging buffer is kernel RAM and is not written until the
+    // next bridge call.
+    Ok(unsafe { core::slice::from_raw_parts(data_ptr() as *const u8, n) })
+}
+
+/// Read up to `out.len()` bytes from a kernel file handle. Returns the byte
+/// count or an `ERR_*` code.
+pub(crate) fn kernel_read(handle: u32, out: &mut [u8]) -> u32 {
+    let slice = match kernel_read_stage(handle, out.len()) {
+        Ok(slice) => slice,
+        Err(error) => return error,
+    };
+    crate::copy_words(out.as_mut_ptr() as u32, data_ptr(), slice.len());
+    slice.len() as u32
 }
 
 /// Close a kernel file handle.
@@ -170,9 +181,7 @@ pub(crate) fn kernel_list(path: &[u8], out: &mut [u8]) -> u32 {
         return result;
     }
     let n = result.min(count) as usize;
-    for (index, byte) in out[..n].iter_mut().enumerate() {
-        *byte = read_data_byte(index);
-    }
+    crate::copy_words(out.as_mut_ptr() as u32, data_ptr(), n);
     n as u32
 }
 

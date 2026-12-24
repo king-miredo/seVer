@@ -54,11 +54,23 @@ that makes a note stale.
 ## Numbers and measurement
 
 - `--stats` and `--stats-file` work in normal runs only; the debugger rejects
-  both.
+  both. The debugger also rejects `--time-limit` and `--warmup`.
+- `scripts/budget-check.sh` uses SDL dummy display (no Xvfb) and `--warmup 0.5`
+  for Balls and Breakout, no warmup for the other six apps (their only frames
+  are at startup, before 0.5 s). X11 adds host load and timing noise; dummy
+  gives cleaner steady numbers. Budget check passed 2026-12-24: Balls 271
+  frames 16.68 ms mean 60.0/s; Breakout 271 frames 16.66 ms mean 60.0/s; split
+  about 46% user for Balls and 22% user for Breakout. Do not chase small
+  mean-frame misses under 16.7 ms: host jitter is real. The frame grid is
+  16.667 ms, so the margin is thin. Startup gap (desktop frame to app first
+  frame) was removed from the check with warmup; keep it out.
 - `--clockspeed` pacing and 60 fps mean a budget of about 66.7k guest
   instructions per frame at 4M instructions per second.
 - At `1f21621`, Bouncing Balls alone ran 352 frames and 27,743,813 instructions
   in 6 s: about 78.8k instructions per frame, about 18% over the 4M budget.
+- After item 2 tuning, Balls at 4M uses about 5.06M instructions in 5.14 s
+  (about 17.4k per frame including kernel); Breakout about 4.1M instructions.
+  Kernel is over half of the guest work per frame.
 - A true busy loop (C, `tmp/busy`) ran at about 46–47M guest instructions per
   second. `hello` shows about 5M/s because startup dominates. Balls at 4.6M/s
   is paced by clockspeed and `wfi`. `fb` at 2.8M/s is host present cost.

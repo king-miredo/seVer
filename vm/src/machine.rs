@@ -58,6 +58,8 @@ pub enum DebugEvent {
 pub struct Machine {
     pub cpu: Cpu,
     pub bus: Bus,
+    user_steps: u64,
+    kernel_steps: u64,
 }
 
 impl Machine {
@@ -84,7 +86,19 @@ impl Machine {
         Self {
             cpu: Cpu::new(RAM_BASE),
             bus: Bus::with_display(ram_size, console, width, height),
+            user_steps: 0,
+            kernel_steps: 0,
         }
+    }
+
+    /// Guest instructions run in user mode since boot.
+    pub fn user_steps(&self) -> u64 {
+        self.user_steps
+    }
+
+    /// Guest instructions run in supervisor mode since boot.
+    pub fn kernel_steps(&self) -> u64 {
+        self.kernel_steps
     }
 
     /// Load a flat binary image at `RAM_BASE`.
@@ -217,6 +231,11 @@ impl Machine {
                     return Err(trap);
                 }
                 continue;
+            }
+            if self.cpu.privilege == Privilege::User {
+                self.user_steps += 1;
+            } else {
+                self.kernel_steps += 1;
             }
             match self.cpu.step(&mut self.bus) {
                 Ok(outcome) => {

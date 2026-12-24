@@ -41,6 +41,7 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 
+#[repr(align(4))]
 struct Buf<const N: usize>(UnsafeCell<[u8; N]>);
 
 // SAFETY: the kernel has one core. App loading runs before interrupts are
@@ -50,7 +51,6 @@ unsafe impl<const N: usize> Sync for Buf<N> {}
 static LIST_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
 static MANIFEST_BUF: Buf<MANIFEST_MAX> = Buf(UnsafeCell::new([0; MANIFEST_MAX]));
 static BOOT_BUF: Buf<BOOT_MAX> = Buf(UnsafeCell::new([0; BOOT_MAX]));
-static CHUNK_BUF: Buf<{ FILE_IO_MAX }> = Buf(UnsafeCell::new([0; FILE_IO_MAX]));
 
 #[repr(C)]
 struct TableEntry {
@@ -102,10 +102,6 @@ fn manifest_buf() -> &'static mut [u8] {
 
 fn boot_buf() -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(BOOT_BUF.0.get().cast::<u8>(), BOOT_MAX) }
-}
-
-fn chunk_buf() -> &'static mut [u8] {
-    unsafe { core::slice::from_raw_parts_mut(CHUNK_BUF.0.get().cast::<u8>(), FILE_IO_MAX) }
 }
 
 #[derive(Clone, Copy)]
@@ -334,12 +330,8 @@ fn elf_flags_to_pte(flags: u32) -> Result<u8, AppError> {
 fn clear_slot(slot: usize) {
     let root = &ROOT_TABLES[slot];
     let l0 = &L0_TABLES[slot];
-    unsafe {
-        for index in 0..1024 {
-            root.write(index, 0);
-            l0.write(index, 0);
-        }
-    }
+    crate::zero_words(root.0.get() as u32, 4096);
+    crate::zero_words(l0.0.get() as u32, 4096);
 }
 
 fn setup_root(slot: usize) {
@@ -370,21 +362,6 @@ fn setup_root(slot: usize) {
     }
 }
 
-fn read_full(handle: u32, buf: &mut [u8]) -> Result<usize, AppError> {
-    let mut total = 0usize;
-    while total < buf.len() {
-        let count = crate::files::kernel_read(handle, &mut buf[total..]);
-        if is_error(count) {
-            return Err(map_error(count));
-        }
-        if count == 0 {
-            break;
-        }
-        total += count as usize;
-    }
-    Ok(total)
-}
-
 fn copy_file_chunk(
     pages: &[u32; USER_PAGES_PER_PROC],
     segments: &[Segment],
@@ -402,13 +379,21 @@ fn copy_file_chunk(
         if start >= end {
             continue;
         }
-        for index in 0..(end - start) as usize {
-            let file_offset = start + index as u32;
-            let source = (file_offset - chunk_offset) as usize;
-            let va = segment.vaddr + (file_offset - segment.offset);
+        let mut va = segment.vaddr + (start - segment.offset);
+        let mut source = (start - chunk_offset) as usize;
+        let mut left = (end - start) as usize;
+        while left > 0 {
             let page = ((va - USER_SPACE_BASE) as usize) / USER_PAGE_SIZE;
-            let pa = pages[page] + (va & 0xfff);
-            crate::write8(pa, chunk[source]);
+            let in_page = (va & 0xfff) as usize;
+            let take = core::cmp::min(left, USER_PAGE_SIZE - in_page);
+            crate::copy_words(
+                pages[page] + in_page as u32,
+                unsafe { chunk.as_ptr().add(source) },
+                take,
+            );
+            va += take as u32;
+            source += take;
+            left -= take;
         }
     }
 }
@@ -437,9 +422,11 @@ fn load_elf_stream(
     if file_size < 52 || file_size as usize > MAX_ELF_FILE {
         return Err(AppError::BadCommand);
     }
-    let chunk = chunk_buf();
-    let first_want = core::cmp::min(file_size as usize, chunk.len());
-    let first_len = read_full(handle, &mut chunk[..first_want])?;
+    let chunk = match crate::files::kernel_read_stage(handle, file_size as usize) {
+        Ok(slice) => slice,
+        Err(error) => return Err(map_error(error)),
+    };
+    let first_len = chunk.len();
     if first_len < 52
         || &chunk[0..4] != b"\x7fELF"
         || chunk[4] != 1
@@ -551,18 +538,22 @@ fn load_elf_stream(
             }
         }
     }
+    crate::mem::zero_user_pages(pages, &page_flags);
 
     copy_file_chunk(pages, &segments[..segment_count], 0, &chunk[..first_len]);
     let mut file_pos = first_len as u32;
     while (file_pos as usize) < file_size as usize {
         let remaining = file_size as usize - file_pos as usize;
-        let want = core::cmp::min(remaining, chunk.len());
-        let count = read_full(handle, &mut chunk[..want])?;
-        if count == 0 {
+        let want = core::cmp::min(remaining, FILE_IO_MAX);
+        let next = match crate::files::kernel_read_stage(handle, want) {
+            Ok(slice) => slice,
+            Err(error) => return Err(map_error(error)),
+        };
+        if next.is_empty() {
             return Err(AppError::BadCommand);
         }
-        copy_file_chunk(pages, &segments[..segment_count], file_pos, &chunk[..count]);
-        file_pos += count as u32;
+        copy_file_chunk(pages, &segments[..segment_count], file_pos, next);
+        file_pos += next.len() as u32;
     }
     Ok(entry)
 }
