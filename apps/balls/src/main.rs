@@ -152,6 +152,47 @@ const fn build_halves() -> [[i32; 16]; 17] {
 
 const HALVES: [[i32; 16]; 17] = build_halves();
 
+fn push_decimal(buf: &mut [u8; 32], mut len: usize, mut value: u32) -> usize {
+    let mut digits = [0u8; 10];
+    let mut count = 0usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    while count > 0 {
+        count -= 1;
+        buf[len] = digits[count];
+        len += 1;
+    }
+    len
+}
+
+/// Fill `buf` with the frame time line, for example `frame 16 ms  60 fps`.
+fn frame_line(buf: &mut [u8; 32], have_frame: bool, dt_ms: u64) -> usize {
+    const PREFIX: &[u8] = b"frame ";
+    buf[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut len = PREFIX.len();
+    if !have_frame {
+        buf[len] = b'-';
+        buf[len + 1] = b'-';
+        return len + 2;
+    }
+    let dt = dt_ms.max(1);
+    len = push_decimal(buf, len, dt.min(u32::MAX as u64) as u32);
+    const UNIT: &[u8] = b" ms  ";
+    buf[len..len + UNIT.len()].copy_from_slice(UNIT);
+    len += UNIT.len();
+    let fps = ((2000 + dt) / (2 * dt)).min(u32::MAX as u64) as u32;
+    len = push_decimal(buf, len, fps);
+    const END: &[u8] = b" fps";
+    buf[len..len + END.len()].copy_from_slice(END);
+    len + END.len()
+}
+
 /// Draw one ball as horizontal 2 px rows.
 fn draw_ball(list: &mut DrawList, ball: &Ball) {
     let cx = ball.x >> Q;
@@ -182,6 +223,7 @@ pub extern "C" fn sver_main() -> ! {
 
     // Draw the first frame at once; later frames wait on the host frame clock.
     let mut first_frame = true;
+    let mut have_frame = false;
     loop {
         if first_frame {
             first_frame = false;
@@ -213,12 +255,18 @@ pub extern "C" fn sver_main() -> ! {
         if dt > 0 {
             step(&mut balls, dt);
         }
+        let mut text_buf = [0u8; 32];
+        let text_len = frame_line(&mut text_buf, have_frame, dt);
+        have_frame = true;
 
         list.begin(handle);
         list.fill(0, 0, WIN_W as u32, WIN_H as u32, rgb(16, 20, 36));
         for ball in &balls {
             draw_ball(&mut list, ball);
         }
+        // Cover the text row so a passing ball never hides the numbers.
+        list.fill(0, 0, 176, 20, rgb(16, 20, 36));
+        list.text(4, 4, rgb(210, 220, 240), &text_buf[..text_len], 1);
         if list.submit().is_err() || window.present().is_err() {
             syscall::exit(1);
         }
