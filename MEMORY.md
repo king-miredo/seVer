@@ -27,7 +27,7 @@ that makes a note stale.
   (last changed 2026-12-20). Do not edit files in `old-docs/`.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/` and `tmp/` stay untracked.
   Scratch files and screenshots go in `tmp/`.
-- HEAD at the time of this doc review: `e2ced68` (Editor uses the file dialog).
+- HEAD at the time of this doc review: `6eb1d75` (layout kit); resizable windows and the host theme table come next.
 
 ## Checks
 
@@ -36,8 +36,8 @@ that makes a note stale.
 - `scripts/fmt-check.sh` checks only the workspace crates. `kernel/` and apps
   are outside it. `kernel/src/settings.rs` had old rustfmt differences before
   the plan work; do not treat them as new breakage.
-- At the layout kit commit: `cargo test -q -p sver-runner` has 93 tests and
-  `cargo test -q -p sver-abi` has 28. Numbers change as tests are added.
+- At the resizable windows commit: `cargo test -q -p sver-runner` has 98 tests
+  and `cargo test -q -p sver-abi` has 29. Numbers change as tests are added.
 - Release binary path: `./target/release/sver`.
 - Kernel build: `cd kernel && cargo build --release && cd ..`.
 - App build and install:
@@ -91,9 +91,10 @@ that makes a note stale.
 - The UI request header is `[opcode, owner, handle, arg0, arg1, arg2, arg3, 0]`.
   `owner` is the kernel process slot index, not the app id. Header word 7 is
   spare now and is planned for the app table index.
-- UI request opcodes go through `FILE_DIALOG_PATH` (24). Planned opcodes
-  start at 25. Syscall numbers go through `file_dialog_path` (46); planned
-  calls start at 47 (`control_set_slider`). Errors are down to `ERR_NO_FIT`
+- UI request opcodes go through `WINDOW_GET_SIZE` (25); 21 is reserved for
+  `SET_THEME` in item 5. Syscall numbers go through `file_dialog_path` (46)
+  plus `window_get_size` (52); planned calls 47-51 are item 5
+  (`control_set_slider` and the theme calls). Errors are down to `ERR_NO_FIT`
   (`0xFFFF_FFF5`); `ERR_DENIED` (`0xFFFF_FFF4`) is planned.
 - Host file dialog (milestone 11 item 3): the kernel stores the app id per
   process and sends it with `request::FILE_DIALOG` (23) after the title bytes
@@ -128,14 +129,31 @@ that makes a note stale.
   9-12 (`CONTROL_SET_*_WORD`), after word 8 = label stage address. Kinds 10 row
   and 11 column; anchors bits in `ui::anchor`; padding and spacing up to 65535.
   Children stack in creation order (`Control::order`) with padding/spacing.
-  Overflow is not an error. Anchors are stored but do nothing for stack
-  children; no window resize path exists yet. Removing a container removes its
-  children. Window Tab/Shift+Tab focus moves in creation order over focusable
+  Overflow is not an error. Anchors apply to free controls on client resize:
+  left+right stretches width, right alone moves x, top+bottom stretches
+  height, bottom alone moves y; stretched sizes stop at 1, moved positions at
+  0. Stack children ignore anchors; containers anchor first, then children
+  re-layout. Removing a container removes its children. Window Tab/Shift+Tab
+  focus moves in creation order over focusable
   controls and wraps; labels and containers are skipped; Tab is intercepted
   before control keys, so text areas do not insert tabs.
-- Host chrome constants live at the top of `runner/src/ui.rs`: `BORDER` 1,
-  `TITLE_BAR_H` 16, `TASKBAR_H` 16, `TASKBAR_APPS_W` 40. Current chrome colors
-  are `draw::gray(...)` calls in `composite`, `draw_window` and `draw_taskbar`.
+- `runner/src/ui.rs` keeps chrome sizes and colors in `Theme` (`Theme::new`
+  has the classic defaults: border 1, title 16, taskbar 16, colors
+  2/15/8/13/7/0/11/0/15/0 plus taskbar button 7/14). `TASKBAR_APPS_W` 40 and
+  other layout constants stay at the top. `Window` geometry helpers take
+  `&Theme` (`menubar_top`, `client_top`, `client_left`, `sync_outer`,
+  `close_box`, `resize_edges_at`); the resize hit zone is `RESIZE_ZONE` 4 px
+  inside the outer rectangle, not tied to the border width.
+- Resizable windows: `window_create` `a3` (host `WINDOW_CREATE` words[6]) is
+  `ui::window_resize` (bit 31 resizable, min width bits 0-15, min height bits
+  16-30; non-zero min must not exceed the initial client size; fixed windows
+  pass 0). `request::WINDOW_GET_SIZE` (25) / syscall 52 reply
+  `(height << 16) | width`; `WINDOW_EVENT_RESIZE` (11) has width in word 1 and
+  height in word 2. Host resizes the surface with `Bus::ui_resize_surface` ->
+  `DrawEngine::resize_surface` (keeps handle and generation, clears content).
+  In tests, a mouse drag must call `bus.set_mouse` as well as
+  `push_mouse_sample`, or the trailing `ui_mouse()` sample clears the drag or
+  resize state.
 - `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `e2ced68`.
   Milestone 11 item 5 raises `SETTINGS_MAX` to 512 with the theme keys.
 - `sver app` JSON parsing handles `\u` surrogate pairs.

@@ -32,7 +32,7 @@ use sver_abi::syscall::{
     ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_PATH,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
     WINDOW_CREATE,
-    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
+    WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
 use sver_abi::{
     TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
@@ -657,11 +657,12 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         CONSOLE_WRITE => console_write(root_pa(state, current), arg0, arg1),
         DRAW_SUBMIT => window::submit_draw(current, root_pa(state, current), arg0, arg1),
-        WINDOW_CREATE => window::create(current, root_pa(state, current), arg0, arg1, arg2),
+        WINDOW_CREATE => window::create(current, root_pa(state, current), arg0, arg1, arg2, arg3),
         WINDOW_SET_TITLE => {
             window::set_title(current, root_pa(state, current), arg0, arg1, arg2)
         }
         WINDOW_PRESENT => window::present(current, arg0),
+        WINDOW_GET_SIZE => window::get_size(current, arg0),
         WINDOW_GET_EVENT => {
             window::get_event(current, root_pa(state, current), arg0, arg1, arg2)
         }

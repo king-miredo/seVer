@@ -23,7 +23,7 @@ use sver_abi::ui::{
     FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
-    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event, text_mode,
+    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event, text_mode, window_resize,
 };
 
 const MAX_WINDOWS: usize = 8;
@@ -357,8 +357,16 @@ fn put_data_bytes(words: &mut [u32; REQUEST_WORDS], bytes: &[u8]) {
 }
 
 /// Create a window and its private client surface in the host UI service.
-/// Returns the surface handle used as the window handle.
-pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, title_len: u32) -> u32 {
+/// Returns the surface handle used as the window handle. `resize` is the
+/// packed `ui::window_resize` word.
+pub fn create(
+    owner: usize,
+    root_pa: u32,
+    packed_dims: u32,
+    title_ptr: u32,
+    title_len: u32,
+    resize: u32,
+) -> u32 {
     let width = packed_dims & 0xffff;
     let height = (packed_dims >> 16) & 0xffff;
     if width == 0
@@ -366,6 +374,15 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
         || title_len > WINDOW_TITLE_MAX
         || title_len as usize > REQUEST_TITLE_MAX
     {
+        return ERR_BAD_COMMAND;
+    }
+    if window_resize::is_resizable(resize) {
+        let min_w = window_resize::min_w(resize);
+        let min_h = window_resize::min_h(resize);
+        if min_w == 0 || min_h == 0 || min_w > width || min_h > height {
+            return ERR_BAD_COMMAND;
+        }
+    } else if resize != 0 {
         return ERR_BAD_COMMAND;
     }
     let mut title = [0u8; TITLE_MAX];
@@ -392,7 +409,7 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
         packed_dims,
         title_len,
         token,
-        0,
+        resize,
     );
     put_data_bytes(&mut words, &title[..title_len as usize]);
     let handle = match post_create_and_wait(&words, token) {
@@ -405,6 +422,17 @@ pub fn create(owner: usize, root_pa: u32, packed_dims: u32, title_ptr: u32, titl
     window.handle = handle;
     table.windows[slot] = window;
     handle
+}
+
+/// Read the client size of window `handle` owned by `owner` as
+/// `(height << 16) | width`, or an error.
+pub fn get_size(owner: usize, handle: u32) -> u32 {
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::WINDOW_GET_SIZE, owner, handle, 0, 0, 0, 0);
+    post_and_wait(&words)
 }
 
 /// Set the title of a window owned by `owner`.

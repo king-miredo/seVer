@@ -175,6 +175,42 @@ pub mod anchor {
     pub const MASK: u32 = 0xf;
 }
 
+/// Packed resize word of `window_create` (`a3`). Bit 31 is the resizable
+/// flag. Bits 0–15 hold the minimum client width and bits 16–30 the minimum
+/// client height. A fixed window passes 0. A resizable window needs a
+/// non-zero minimum width and height that do not exceed the initial client
+/// size.
+pub mod window_resize {
+    /// Resizable window flag.
+    pub const RESIZABLE: u32 = 1 << 31;
+    /// Mask of the minimum client width in bits 0–15.
+    pub const MIN_W_MASK: u32 = 0xffff;
+    /// Mask of the minimum client height in bits 16–30.
+    pub const MIN_H_MASK: u32 = 0x7fff_0000;
+    /// Shift of the minimum client height.
+    pub const MIN_H_SHIFT: u32 = 16;
+
+    /// Pack a resizable flag and minimum client size into the resize word.
+    pub const fn pack(min_w: u16, min_h: u16) -> u32 {
+        RESIZABLE | (min_w as u32) | (((min_h as u32) & 0x7fff) << MIN_H_SHIFT)
+    }
+
+    /// True when the word has the resizable flag.
+    pub const fn is_resizable(word: u32) -> bool {
+        word & RESIZABLE != 0
+    }
+
+    /// Minimum client width from the resize word.
+    pub const fn min_w(word: u32) -> u32 {
+        word & MIN_W_MASK
+    }
+
+    /// Minimum client height from the resize word.
+    pub const fn min_h(word: u32) -> u32 {
+        (word & MIN_H_MASK) >> MIN_H_SHIFT
+    }
+}
+
 /// Host-to-kernel system events. These use handle 0 in the event ring.
 pub mod system_event {
     /// Start app `word 1` from the app table with an empty argument.
@@ -202,9 +238,10 @@ pub const fn app_table_entry_offset(index: u32) -> u32 {
 /// rest is op-specific data.
 pub mod request {
     /// Create a window. `arg0` packs `(height << 16) | width`, `arg1` is the
-    /// title byte length, `arg2` is the reply token, and the title bytes start
-    /// at word `REQUEST_HEADER_WORDS`. The host replies with the window handle,
-    /// or 0 on failure.
+    /// title byte length, `arg2` is the reply token, `arg3` is the packed
+    /// resize word from `window_resize`, and the title bytes start at word
+    /// `REQUEST_HEADER_WORDS`. The host replies with the window handle, or 0
+    /// on failure.
     pub const WINDOW_CREATE: u32 = 1;
     /// Set the title of `handle`. `arg0` is the title byte length; title bytes
     /// start at word `REQUEST_HEADER_WORDS`.
@@ -324,6 +361,9 @@ pub mod request {
     /// path there and replies with its byte count, `ERR_BAD_COMMAND` when no
     /// path is chosen, or `ERR_TOO_SMALL` when the capacity is too small.
     pub const FILE_DIALOG_PATH: u32 = 24;
+    /// Read the client size of `handle`. The host replies with
+    /// `(height << 16) | width` in client pixels, or `ERR_BAD_WINDOW`.
+    pub const WINDOW_GET_SIZE: u32 = 25;
 }
 
 /// Request data word index of the parent control id in `CONTROL_SET`.
@@ -381,6 +421,18 @@ mod tests {
     }
 
     #[test]
+    fn window_resize_word_packs_flag_and_minimum_size() {
+        assert_eq!(window_resize::pack(240, 140), 0x8000_00f0 | (140 << 16));
+        let word = window_resize::pack(320, 200);
+        assert!(window_resize::is_resizable(word));
+        assert_eq!(window_resize::min_w(word), 320);
+        assert_eq!(window_resize::min_h(word), 200);
+        assert!(!window_resize::is_resizable(0));
+        assert_eq!(window_resize::min_w(0), 0);
+        assert_eq!(window_resize::min_h(0), 0);
+    }
+
+    #[test]
     fn info_text_request_opcode_is_stable() {
         assert_eq!(request::INFO_TEXT, 18);
         assert_eq!(request::CLIP_SET, 19);
@@ -388,6 +440,7 @@ mod tests {
         assert_eq!(request::FRAME_MS, 22);
         assert_eq!(request::FILE_DIALOG, 23);
         assert_eq!(request::FILE_DIALOG_PATH, 24);
+        assert_eq!(request::WINDOW_GET_SIZE, 25);
         assert_eq!(FRAME_MARGIN_MS, 6);
     }
 

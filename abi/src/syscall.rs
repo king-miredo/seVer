@@ -17,7 +17,8 @@ pub const CONSOLE_WRITE: u32 = 2;
 /// Submit a draw list at user address `a0` with byte length `a1`.
 pub const DRAW_SUBMIT: u32 = 3;
 /// Create a window. `a0` packs `(height << 16) | width`, `a1` is the title
-/// address and `a2` the title length. Returns the window handle.
+/// address, `a2` the title length and `a3` is the packed resize word from
+/// `ui::window_resize` (0 for a fixed window). Returns the window handle.
 pub const WINDOW_CREATE: u32 = 4;
 /// Set the title of window `a0` from the user address `a1`, length `a2`.
 pub const WINDOW_SET_TITLE: u32 = 5;
@@ -180,6 +181,9 @@ pub const FILE_DIALOG: u32 = 45;
 /// into the user buffer at `a1`, length `a2`. Returns the byte count or an
 /// error. The path is relative to the volume root and at most 255 bytes.
 pub const FILE_DIALOG_PATH: u32 = 46;
+/// Read the client size of window `a0`. Returns `(height << 16) | width` in
+/// client pixels, or an error.
+pub const WINDOW_GET_SIZE: u32 = 52;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -258,6 +262,12 @@ pub const WINDOW_EVENT_MENU: u32 = 9;
 /// A file dialog finished. Word 1 is 1 for a chosen path or 0 for cancel;
 /// words 2 and 3 are 0. Read the path with `file_dialog_path`.
 pub const WINDOW_EVENT_FILE_DIALOG: u32 = 10;
+/// The user resized the window. Word 1 is the new client width in pixels,
+/// word 2 is the new client height in pixels and word 3 is 0. The host has
+/// already resized the client surface, applied control anchors and re-laid
+/// out row and column containers. The surface content is cleared; the app
+/// must redraw it.
+pub const WINDOW_EVENT_RESIZE: u32 = 11;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -323,17 +333,49 @@ pub fn draw_submit(words: &[u32]) -> u32 {
     )
 }
 
-/// Create a window with a private client surface. Returns the window handle,
-/// or a negative syscall error.
+/// Create a fixed window with a private client surface. Returns the window
+/// handle, or a negative syscall error.
 #[cfg(target_arch = "riscv32")]
 pub fn window_create(width: u16, height: u16, title: &[u8]) -> u32 {
+    window_create_with(width, height, 0, title)
+}
+
+/// Create a resizable window with a private client surface. The user can
+/// resize it down to `min_w` by `min_h` client pixels. Returns the window
+/// handle, or a negative syscall error. The minimum must be non-zero and must
+/// not exceed the initial client size.
+#[cfg(target_arch = "riscv32")]
+pub fn window_create_resizable(
+    width: u16,
+    height: u16,
+    min_w: u16,
+    min_h: u16,
+    title: &[u8],
+) -> u32 {
+    window_create_with(
+        width,
+        height,
+        crate::ui::window_resize::pack(min_w, min_h),
+        title,
+    )
+}
+
+/// Create a window with a packed `ui::window_resize` word.
+#[cfg(target_arch = "riscv32")]
+pub fn window_create_with(width: u16, height: u16, resize: u32, title: &[u8]) -> u32 {
     call(
         WINDOW_CREATE,
         ((height as u32) << 16) | width as u32,
         title.as_ptr() as u32,
         title.len() as u32,
-        0,
+        resize,
     )
+}
+
+/// Read the client size of window `handle` as `(width, height)` in pixels.
+#[cfg(target_arch = "riscv32")]
+pub fn window_get_size(handle: u32) -> u32 {
+    call(WINDOW_GET_SIZE, handle, 0, 0, 0)
 }
 
 /// Set the window title. Returns 0 or a negative syscall error.

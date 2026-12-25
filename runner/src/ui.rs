@@ -15,10 +15,11 @@ use sver_vm::info;
 use sver_vm::input::{event_character, event_code, event_flags, key_code, key_flag, mouse_button};
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
-    FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG,
-    WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
-    WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL,
+    FILE_DIALOG_OPEN, FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
+    WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
+    WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
@@ -29,17 +30,14 @@ use sver_vm::ui::{
     MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
     UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_kind,
-    event_slot_offset, request, request_slot_offset, system_event, text_mode,
+    event_slot_offset, request, request_slot_offset, system_event, text_mode, window_resize,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
 const MAX_WINDOWS: usize = 8;
 const TITLE_MAX: usize = 31;
-const TITLE_BAR_H: u32 = 16;
 const MENUBAR_H: u32 = 16;
 const MENUBAR_TITLE_PAD: u32 = 4;
-const BORDER: u32 = 1;
-const TASKBAR_H: u32 = 16;
 const TASKBAR_PAD: i32 = 4;
 const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
@@ -65,6 +63,53 @@ const FILE_DIALOG_PAD: u32 = 8;
 const FILE_DIALOG_ROWS: usize = 8;
 const FILE_DIALOG_ROW_H: u32 = 16;
 const FILE_DIALOG_FIELD_H: u32 = 20;
+/// Width of the inner border strip that starts a window resize drag.
+const RESIZE_ZONE: i32 = 4;
+
+/// Chrome sizes and colors of the host UI service. The defaults match the
+/// classic seVer look. Theme syscalls and settings keys come in milestone 11
+/// item 5; until then the service uses these defaults.
+#[derive(Clone, Copy)]
+struct Theme {
+    desktop: u32,
+    border_w: u32,
+    title_h: u32,
+    taskbar_h: u32,
+    border_on: u32,
+    border_off: u32,
+    title_on: u32,
+    title_off: u32,
+    title_fg: u32,
+    taskbar_bg: u32,
+    taskbar_fg: u32,
+    control_bg: u32,
+    control_fg: u32,
+    /// Fill and text of a task bar button that is not focused or open.
+    taskbar_button_bg: u32,
+    taskbar_button_fg: u32,
+}
+
+impl Theme {
+    const fn new() -> Self {
+        Self {
+            desktop: 2,
+            border_w: 1,
+            title_h: 16,
+            taskbar_h: 16,
+            border_on: 15,
+            border_off: 8,
+            title_on: 13,
+            title_off: 7,
+            title_fg: 0,
+            taskbar_bg: 11,
+            taskbar_fg: 0,
+            control_bg: 15,
+            control_fg: 0,
+            taskbar_button_bg: 7,
+            taskbar_button_fg: 14,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Control {
@@ -97,9 +142,8 @@ struct Control {
     padding: u32,
     /// Spacing in pixels between children of a row or column container.
     spacing: u32,
-    /// Anchor bits from `anchor`. Stored for client area resize; stack
+    /// Anchor bits from `anchor`. Applied when the client area changes; stack
     /// children ignore them.
-    #[allow(dead_code)]
     anchors: u32,
     /// Creation order for stacking and Tab focus. An update keeps the order.
     order: u32,
@@ -278,6 +322,11 @@ struct Window {
     focus_control: u32,
     next_control_order: u32,
     menubar: Menubar,
+    /// True when the user can resize the window from its edges.
+    resizable: bool,
+    /// Minimum client size of a resizable window, in pixels.
+    min_w: u32,
+    min_h: u32,
 }
 
 impl Window {
@@ -300,6 +349,9 @@ impl Window {
             focus_control: 0,
             next_control_order: 0,
             menubar: Menubar::empty(),
+            resizable: false,
+            min_w: 0,
+            min_h: 0,
         }
     }
 
@@ -307,12 +359,12 @@ impl Window {
         !self.menubar.is_empty()
     }
 
-    fn menubar_top(&self) -> i32 {
-        self.y + TITLE_BAR_H as i32
+    fn menubar_top(&self, theme: &Theme) -> i32 {
+        self.y + theme.title_h as i32
     }
 
-    fn client_top(&self) -> i32 {
-        self.menubar_top()
+    fn client_top(&self, theme: &Theme) -> i32 {
+        self.menubar_top(theme)
             + if self.has_menubar() {
                 MENUBAR_H as i32
             } else {
@@ -320,13 +372,75 @@ impl Window {
             }
     }
 
+    fn client_left(&self, theme: &Theme) -> i32 {
+        self.x + theme.border_w as i32
+    }
+
+    fn outer_width(&self, theme: &Theme) -> u32 {
+        self.client_w + 2 * theme.border_w
+    }
+
+    fn outer_height(&self, theme: &Theme) -> u32 {
+        self.client_h
+            + theme.title_h
+            + theme.border_w
+            + if self.has_menubar() { MENUBAR_H } else { 0 }
+    }
+
+    /// Update the outer size from the client size, menu bar and theme.
+    fn sync_outer(&mut self, theme: &Theme) {
+        self.w = self.outer_width(theme);
+        self.h = self.outer_height(theme);
+    }
+
+    /// Close box rectangle in screen pixels: a `title_h` square at the right
+    /// end of the title bar.
+    fn close_box(&self, theme: &Theme) -> (i32, i32, u32) {
+        let size = theme.title_h;
+        (self.x + self.w as i32 - size as i32, self.y, size)
+    }
+
+    /// True when the pointer is inside the close box.
+    fn in_close_box(&self, theme: &Theme, mx: i32, my: i32) -> bool {
+        let (x, y, size) = self.close_box(theme);
+        mx >= x && mx < x + size as i32 && my >= y && my < y + size as i32
+    }
+
+    /// Resize edges under the pointer: bits from `anchor` (`LEFT`, `RIGHT`,
+    /// `TOP`, `BOTTOM`), or 0. Only resizable windows have edge zones. The
+    /// zones lie `RESIZE_ZONE` pixels inside the outer rectangle.
+    fn resize_edges_at(&self, _theme: &Theme, mx: i32, my: i32) -> u32 {
+        if !self.resizable {
+            return 0;
+        }
+        let x = self.x;
+        let y = self.y;
+        let right = x + self.w as i32;
+        let bottom = y + self.h as i32;
+        if mx < x || mx >= right || my < y || my >= bottom {
+            return 0;
+        }
+        let mut edges = 0;
+        if mx < x + RESIZE_ZONE {
+            edges |= anchor::LEFT;
+        } else if mx >= right - RESIZE_ZONE {
+            edges |= anchor::RIGHT;
+        }
+        if my < y + RESIZE_ZONE {
+            edges |= anchor::TOP;
+        } else if my >= bottom - RESIZE_ZONE {
+            edges |= anchor::BOTTOM;
+        }
+        edges
+    }
+
     /// Position, width and visible title byte length of menu bar title `index`.
     /// Titles that do not fit in the window width are clipped.
-    fn menubar_title_rect(&self, index: usize) -> Option<(i32, u32, usize)> {
+    fn menubar_title_rect(&self, theme: &Theme, index: usize) -> Option<(i32, u32, usize)> {
         if index >= self.menubar.count as usize {
             return None;
         }
-        let mut x = self.x + BORDER as i32;
+        let mut x = self.client_left(theme);
         let right = x + self.client_w as i32;
         for menu_index in 0..=index {
             let title_len = self.menubar.menus[menu_index].title_len as usize;
@@ -350,13 +464,13 @@ impl Window {
         None
     }
 
-    fn menubar_title_at(&self, mx: i32, my: i32) -> Option<usize> {
-        let bar_y = self.menubar_top();
+    fn menubar_title_at(&self, theme: &Theme, mx: i32, my: i32) -> Option<usize> {
+        let bar_y = self.menubar_top(theme);
         if !self.has_menubar() || my < bar_y || my >= bar_y + MENUBAR_H as i32 {
             return None;
         }
         for index in 0..self.menubar.count as usize {
-            if let Some((x, w, _)) = self.menubar_title_rect(index) {
+            if let Some((x, w, _)) = self.menubar_title_rect(theme, index) {
                 if mx >= x && mx < x + w as i32 {
                     return Some(index);
                 }
@@ -478,6 +592,10 @@ impl Reply {
     fn none() -> Self {
         Self { token: 0, value: 0 }
     }
+
+    fn value(value: u32) -> Self {
+        Self { token: 0, value }
+    }
 }
 
 /// Host clipboard access for the UI service.
@@ -586,6 +704,17 @@ pub struct UiService {
     drag_handle: u32,
     drag_dx: i32,
     drag_dy: i32,
+    /// Chrome sizes and colors.
+    theme: Theme,
+    /// Window, edges and start geometry of an active resize drag.
+    resize_handle: u32,
+    resize_edges: u32,
+    resize_start_mx: i32,
+    resize_start_my: i32,
+    resize_start_x: i32,
+    resize_start_y: i32,
+    resize_start_cw: u32,
+    resize_start_ch: u32,
     prev_left: bool,
     prev_x: i32,
     prev_y: i32,
@@ -786,8 +915,8 @@ impl UiService {
                     role,
                     name,
                     value,
-                    x: window.x + BORDER as i32 + control.x,
-                    y: window.client_top() + control.y,
+                    x: window.client_left(&self.theme) + control.x,
+                    y: window.client_top(&self.theme) + control.y,
                     w: control.w,
                     h: control.h,
                     focus: window.focus_control == control.id,
@@ -1215,6 +1344,15 @@ impl UiService {
             drag_handle: 0,
             drag_dx: 0,
             drag_dy: 0,
+            theme: Theme::new(),
+            resize_handle: 0,
+            resize_edges: 0,
+            resize_start_mx: 0,
+            resize_start_my: 0,
+            resize_start_x: 0,
+            resize_start_y: 0,
+            resize_start_cw: 0,
+            resize_start_ch: 0,
             prev_left: false,
             prev_x: 0,
             prev_y: 0,
@@ -1463,13 +1601,25 @@ impl UiService {
                 let height = (packed >> 16) & 0xffff;
                 let title_len = (words[4] as usize).min(TITLE_MAX).min(REQUEST_TITLE_MAX);
                 let token = words[5];
+                let resize = words[6];
                 let mut title = [0u8; TITLE_MAX];
                 title[..title_len].copy_from_slice(&slot_data(words)[..title_len]);
-                let created = self.create_window(bus, owner, width, height, &title[..title_len]);
+                let created =
+                    self.create_window(bus, owner, width, height, resize, &title[..title_len]);
                 Reply {
                     token,
                     value: created,
                 }
+            }
+            request::WINDOW_GET_SIZE => {
+                let value = match self.find_window(handle) {
+                    Some(index) => {
+                        let window = &self.windows[index];
+                        ((window.client_h & 0xffff) << 16) | (window.client_w & 0xffff)
+                    }
+                    None => ERR_BAD_WINDOW,
+                };
+                Reply::value(value)
             }
             request::WINDOW_SET_TITLE => {
                 let title_len = (words[3] as usize).min(TITLE_MAX).min(REQUEST_TITLE_MAX);
@@ -1510,14 +1660,19 @@ impl UiService {
                             ram_read_bytes(bus, stage_pa, &mut data);
                         }
                         if let Some(bar) = parse_menubar(&data) {
-                            let usable_h = bus.display().height().saturating_sub(TASKBAR_H) as i32;
+                            let theme = self.theme;
+                            let usable_h =
+                                bus.display().height().saturating_sub(theme.taskbar_h) as i32;
                             let bar_h = if bar.is_empty() { 0 } else { MENUBAR_H };
-                            let new_h = self.windows[index].client_h + TITLE_BAR_H + BORDER + bar_h;
+                            let new_h = self.windows[index].client_h
+                                + theme.title_h
+                                + theme.border_w
+                                + bar_h;
                             if new_h as i32 <= usable_h {
-                                self.windows[index].y =
-                                    self.windows[index].y.min((usable_h - new_h as i32).max(0));
-                                self.windows[index].h = new_h;
-                                self.windows[index].menubar = bar;
+                                let window = &mut self.windows[index];
+                                window.y = window.y.min((usable_h - new_h as i32).max(0));
+                                window.menubar = bar;
+                                window.sync_outer(&theme);
                                 if matches!(
                                     self.menu.as_ref().map(|menu| menu.source),
                                     Some(MenuSource::Window { window, .. }) if window == handle
@@ -2256,7 +2411,7 @@ impl UiService {
 
     /// Keep open windows inside the screen after the screen shrinks.
     fn clamp_windows(&mut self, screen_width: i32, screen_height: i32) {
-        let usable_h = (screen_height - TASKBAR_H as i32).max(0);
+        let usable_h = (screen_height - self.theme.taskbar_h as i32).max(0);
         for window in self.windows.iter_mut() {
             if !window.open {
                 continue;
@@ -2274,15 +2429,27 @@ impl UiService {
         owner: u32,
         width: u32,
         height: u32,
+        resize: u32,
         title: &[u8],
     ) -> u32 {
         if width == 0 || height == 0 {
             return 0;
         }
+        let resizable = window_resize::is_resizable(resize);
+        let min_w = window_resize::min_w(resize);
+        let min_h = window_resize::min_h(resize);
+        if resizable {
+            if min_w == 0 || min_h == 0 || min_w > width || min_h > height {
+                return 0;
+            }
+        } else if resize != 0 {
+            return 0;
+        }
+        let theme = self.theme;
         let screen_w = bus.display().width() as i32;
-        let usable_h = bus.display().height().saturating_sub(TASKBAR_H) as i32;
-        let outer_w = width + 2 * BORDER;
-        let outer_h = height + TITLE_BAR_H + BORDER;
+        let usable_h = bus.display().height().saturating_sub(theme.taskbar_h) as i32;
+        let outer_w = width + 2 * theme.border_w;
+        let outer_h = height + theme.title_h + theme.border_w;
         if outer_w as i32 > screen_w || outer_h as i32 > usable_h {
             return 0;
         }
@@ -2310,6 +2477,9 @@ impl UiService {
         window.h = outer_h;
         window.client_w = width;
         window.client_h = height;
+        window.resizable = resizable;
+        window.min_w = min_w;
+        window.min_h = min_h;
         window.title[..title.len()].copy_from_slice(title);
         window.title_len = title.len();
         window.z = z;
@@ -2338,6 +2508,9 @@ impl UiService {
         }
         if self.drag_handle == handle {
             self.drag_handle = 0;
+        }
+        if self.resize_handle == handle {
+            self.resize_handle = 0;
         }
         if self.mouse_capture == handle {
             self.mouse_capture = 0;
@@ -2907,6 +3080,7 @@ impl UiService {
 
     /// Move the caret to the pointer while a mouse drag selects text.
     fn update_text_drag(&mut self, mx: i32, my: i32) {
+        let theme = self.theme;
         let handle = self.text_drag;
         let control_id = self.text_drag_control;
         let Some(index) = self.find_window(handle) else {
@@ -2918,8 +3092,8 @@ impl UiService {
             return;
         };
         let control = window.controls[slot];
-        let client_x = mx - (window.x + BORDER as i32);
-        let client_y = my - window.client_top();
+        let client_x = mx - window.client_left(&theme);
+        let client_y = my - window.client_top(&theme);
         if control.kind == control_kind::TEXT_FIELD {
             let cols = text_field_cols(control.w);
             let caret = text_field_caret_at(&control, client_x, cols);
@@ -3183,6 +3357,115 @@ impl UiService {
         })
     }
 
+    /// Start a resize drag for window `index` with the pointer at `(mx, my)`
+    /// on `edges`.
+    fn begin_resize(&mut self, index: usize, edges: u32, mx: i32, my: i32) {
+        self.focus_window(index);
+        let window = self.windows[index];
+        self.resize_handle = window.handle;
+        self.resize_edges = edges;
+        self.resize_start_mx = mx;
+        self.resize_start_my = my;
+        self.resize_start_x = window.x;
+        self.resize_start_y = window.y;
+        self.resize_start_cw = window.client_w;
+        self.resize_start_ch = window.client_h;
+        self.drag_handle = 0;
+        self.mouse_capture = 0;
+    }
+
+    /// Apply the active resize drag at pointer `(mx, my)`.
+    fn update_resize(&mut self, bus: &mut Bus, event_addr: u32, mx: i32, my: i32) {
+        let handle = self.resize_handle;
+        if handle == 0 {
+            return;
+        }
+        let Some(index) = self.find_window(handle) else {
+            self.resize_handle = 0;
+            return;
+        };
+        let theme = self.theme;
+        let screen_w = bus.display().width() as i32;
+        let usable_h = bus.display().height().saturating_sub(theme.taskbar_h) as i32;
+        let window = self.windows[index];
+        let edges = self.resize_edges;
+        let dx = mx - self.resize_start_mx;
+        let dy = my - self.resize_start_my;
+        let min_w = window.min_w.max(1) as i32;
+        let min_h = window.min_h.max(1) as i32;
+        let start_cw = self.resize_start_cw as i32;
+        let start_ch = self.resize_start_ch as i32;
+        let chrome_w = 2 * theme.border_w as i32;
+        let chrome_h = theme.title_h as i32
+            + theme.border_w as i32
+            + if window.has_menubar() {
+                MENUBAR_H as i32
+            } else {
+                0
+            };
+        let mut cw = start_cw;
+        let mut ch = start_ch;
+        let mut x = self.resize_start_x;
+        let mut y = self.resize_start_y;
+        if edges & anchor::RIGHT != 0 {
+            let max_cw = (screen_w - self.resize_start_x - chrome_w).max(min_w);
+            cw = (start_cw + dx).clamp(min_w, max_cw);
+        } else if edges & anchor::LEFT != 0 {
+            let max_cw = (self.resize_start_x + start_cw).max(min_w);
+            cw = (start_cw - dx).clamp(min_w, max_cw);
+            x = self.resize_start_x + (start_cw - cw);
+        }
+        if edges & anchor::BOTTOM != 0 {
+            let max_ch = (usable_h - self.resize_start_y - chrome_h).max(min_h);
+            ch = (start_ch + dy).clamp(min_h, max_ch);
+        } else if edges & anchor::TOP != 0 {
+            let max_ch = (self.resize_start_y + start_ch).max(min_h);
+            ch = (start_ch - dy).clamp(min_h, max_ch);
+            y = self.resize_start_y + (start_ch - ch);
+        }
+        let cw = cw as u32;
+        let ch = ch as u32;
+        if cw == window.client_w && ch == window.client_h && x == window.x && y == window.y {
+            return;
+        }
+        self.apply_client_size(bus, event_addr, index, x, y, cw, ch);
+    }
+
+    /// Set a window position and client size, resize its surface, apply
+    /// anchors and container layout, and send `WINDOW_EVENT_RESIZE`.
+    fn apply_client_size(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        index: usize,
+        x: i32,
+        y: i32,
+        cw: u32,
+        ch: u32,
+    ) {
+        let theme = self.theme;
+        let (old_cw, old_ch, handle) = {
+            let window = &mut self.windows[index];
+            let old_cw = window.client_w;
+            let old_ch = window.client_h;
+            window.x = x;
+            window.y = y;
+            window.client_w = cw;
+            window.client_h = ch;
+            window.sync_outer(&theme);
+            if old_cw != cw || old_ch != ch {
+                apply_anchors(window, old_cw, old_ch, cw, ch);
+                relayout_window(window);
+            }
+            (old_cw, old_ch, window.handle)
+        };
+        if old_cw != cw || old_ch != ch {
+            bus.ui_resize_surface(handle, cw, ch);
+            push_event(bus, event_addr, handle, [WINDOW_EVENT_RESIZE, cw, ch, 0]);
+        }
+        self.dirty = true;
+    }
+
     fn focus_window(&mut self, index: usize) {
         let handle = self.windows[index].handle;
         let z = self.next_z;
@@ -3218,7 +3501,7 @@ impl UiService {
     }
 
     fn mouse_target(&self, mx: i32, my: i32) -> Option<usize> {
-        if self.drag_handle != 0 {
+        if self.drag_handle != 0 || self.resize_handle != 0 {
             return None;
         }
         if self.focused != 0 && self.has_open_dialog(self.focused) {
@@ -3232,8 +3515,8 @@ impl UiService {
         if window.handle != self.focused {
             return None;
         }
-        let client_x = window.x + BORDER as i32;
-        let client_y = window.client_top();
+        let client_x = window.client_left(&self.theme);
+        let client_y = window.client_top(&self.theme);
         if mx < client_x
             || mx >= client_x + window.client_w as i32
             || my < client_y
@@ -3417,29 +3700,33 @@ impl UiService {
             self.handle_file_dialog_click(bus, event_addr, file_index, hit);
         } else if left && !self.prev_left {
             self.mouse_capture = 0;
-            let bar_y = screen_h - TASKBAR_H as i32;
+            let theme = self.theme;
+            let bar_y = screen_h - theme.taskbar_h as i32;
             if my >= bar_y {
                 if self.taskbar_apps_at(mx, my) {
                     self.open_apps_menu();
                 } else if let Some(index) = self.taskbar_button_at(mx, my) {
                     self.focus_window(index);
                 }
-            } else if let Some((window_index, menu_index)) = title_click {
-                self.open_window_menu(window_index, menu_index);
             } else if let Some(index) = self.top_window_at(mx, my) {
                 let window = self.windows[index];
-                let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
-                let in_close = mx >= close_x
-                    && mx < close_x + TITLE_BAR_H as i32
-                    && my >= window.y
-                    && my < window.y + TITLE_BAR_H as i32;
-                if in_close {
+                let edges = if self.has_open_dialog(window.handle) {
+                    0
+                } else {
+                    window.resize_edges_at(&theme, mx, my)
+                };
+                let in_close = window.in_close_box(&theme, mx, my);
+                if edges != 0 {
+                    self.begin_resize(index, edges, mx, my);
+                } else if let Some((window_index, menu_index)) = title_click {
+                    self.open_window_menu(window_index, menu_index);
+                } else if in_close {
                     self.focus_window(index);
                     let handle = self.windows[index].handle;
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_CLOSE, 0, 0, 0]);
                 } else if self.has_open_dialog(window.handle) {
                     self.focus_window(index);
-                } else if my < window.y + TITLE_BAR_H as i32 {
+                } else if my < window.menubar_top(&theme) {
                     self.focus_window(index);
                     self.drag_handle = window.handle;
                     self.drag_dx = mx - window.x;
@@ -3447,8 +3734,8 @@ impl UiService {
                 } else {
                     self.focus_window(index);
                     self.mouse_capture = window.handle;
-                    let client_x = mx - (window.x + BORDER as i32);
-                    let client_y = my - window.client_top();
+                    let client_x = mx - window.client_left(&theme);
+                    let client_y = my - window.client_top(&theme);
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
                         match control.kind {
@@ -3719,9 +4006,10 @@ impl UiService {
                     let dx = self.drag_dx;
                     let dy = self.drag_dy;
                     let screen_w = bus.display().width() as i32;
+                    let taskbar_h = self.theme.taskbar_h as i32;
                     let window = &mut self.windows[index];
                     let max_x = (screen_w - window.w as i32).max(0);
-                    let max_y = (screen_h - TASKBAR_H as i32 - window.h as i32).max(0);
+                    let max_y = (screen_h - taskbar_h - window.h as i32).max(0);
                     let old_x = window.x;
                     let old_y = window.y;
                     window.x = (mx - dx).clamp(0, max_x);
@@ -3737,13 +4025,20 @@ impl UiService {
             self.drag_handle = 0;
         }
 
+        if left && self.resize_handle != 0 {
+            self.update_resize(bus, event_addr, mx, my);
+        } else if !left {
+            self.resize_handle = 0;
+        }
+
         if left && self.scroll_drag != 0 {
             let handle = self.scroll_drag;
             let control_id = self.scroll_drag_control;
             let offset = self.scroll_drag_offset;
             if let Some(index) = self.find_window(handle) {
+                let theme = self.theme;
                 let window = self.windows[index];
-                let client_y = my - window.client_top();
+                let client_y = my - window.client_top(&theme);
                 if let Some(slot) = find_control(&window, control_id) {
                     let control = window.controls[slot];
                     if control.kind == control_kind::LIST {
@@ -3844,10 +4139,11 @@ impl UiService {
         let stray_release = self.mouse_capture == 0 && buttons != self.prev_buttons && !new_press;
         if changed && !stray_release && !menu_click_handled {
             if let Some(index) = self.mouse_target(mx, my) {
+                let theme = self.theme;
                 let window = &mut self.windows[index];
                 let handle = window.handle;
-                let client_x = mx - (window.x + BORDER as i32);
-                let client_y = my - window.client_top();
+                let client_x = mx - window.client_left(&theme);
+                let client_y = my - window.client_top(&theme);
                 push_event(
                     bus,
                     event_addr,
@@ -3892,7 +4188,7 @@ impl UiService {
         let width = FILE_DIALOG_W.min((self.screen_width - 8).max(64) as u32);
         let list_w = width.saturating_sub(2 * FILE_DIALOG_PAD);
         let list_h = FILE_DIALOG_ROWS as u32 * FILE_DIALOG_ROW_H + 2;
-        let height = TITLE_BAR_H
+        let height = self.theme.title_h
             + FILE_DIALOG_PAD
             + LIST_ROW_H
             + 4
@@ -3902,10 +4198,10 @@ impl UiService {
             + 8
             + DIALOG_BUTTON_H
             + FILE_DIALOG_PAD;
-        let usable_h = (self.screen_height - TASKBAR_H as i32).max(0);
+        let usable_h = (self.screen_height - self.theme.taskbar_h as i32).max(0);
         let x = (self.screen_width - width as i32) / 2;
         let y = ((usable_h - height as i32) / 2).max(0);
-        let dir_y = y + TITLE_BAR_H as i32 + FILE_DIALOG_PAD as i32;
+        let dir_y = y + self.theme.title_h as i32 + FILE_DIALOG_PAD as i32;
         let list_x = x + FILE_DIALOG_PAD as i32;
         let list_y = dir_y + LIST_ROW_H as i32 + 4;
         let field_x = list_x;
@@ -4299,17 +4595,17 @@ impl UiService {
         let text_cols = ((width.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
         let lines = wrap_dialog_message(&dialog.message[..dialog.message_len], text_cols);
         let line_count = lines.len().max(1) as u32;
-        let height = TITLE_BAR_H
+        let height = self.theme.title_h
             + DIALOG_PAD
             + line_count * LIST_ROW_H
             + DIALOG_PAD
             + DIALOG_BUTTON_H
             + DIALOG_PAD;
-        let usable_h = (self.screen_height - TASKBAR_H as i32).max(0);
+        let usable_h = (self.screen_height - self.theme.taskbar_h as i32).max(0);
         let x = (self.screen_width - width as i32) / 2;
         let y = ((usable_h - height as i32) / 2).max(0);
         let text_x = x + DIALOG_PAD as i32;
-        let text_y = y + TITLE_BAR_H as i32 + DIALOG_PAD as i32;
+        let text_y = y + self.theme.title_h as i32 + DIALOG_PAD as i32;
         let button_y = text_y + line_count as i32 * LIST_ROW_H as i32 + DIALOG_PAD as i32;
         let (values, count) = dialog_buttons(dialog);
         let mut widths = [0u32; 3];
@@ -4452,12 +4748,13 @@ impl UiService {
         if self.has_open_dialog(window.handle) {
             return None;
         }
-        let menu = window.menubar_title_at(mx, my)?;
+        let menu = window.menubar_title_at(&self.theme, mx, my)?;
         Some((index, menu))
     }
 
     /// Open the popup for window menu bar title `menu_index`.
     fn open_window_menu(&mut self, index: usize, menu_index: usize) {
+        let theme = self.theme;
         let window = &self.windows[index];
         let Some(menu) = window.menubar.menus.get(menu_index) else {
             return;
@@ -4465,12 +4762,12 @@ impl UiService {
         if menu_index >= window.menubar.count as usize {
             return;
         }
-        let Some((title_x, _, _)) = window.menubar_title_rect(menu_index) else {
+        let Some((title_x, _, _)) = window.menubar_title_rect(&theme, menu_index) else {
             return;
         };
         let handle = window.handle;
         let window_top = window.y;
-        let menu_y = window.client_top();
+        let menu_y = window.client_top(&theme);
         let item_count = menu.item_count as usize;
         let mut items = Vec::with_capacity(item_count);
         let mut max_label = 0usize;
@@ -4491,7 +4788,7 @@ impl UiService {
         }
         let w = (max_label as u32 * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
         let x = title_x.min((self.screen_width - w as i32).max(0)).max(0);
-        let taskbar_y = self.screen_height - TASKBAR_H as i32;
+        let taskbar_y = self.screen_height - theme.taskbar_h as i32;
         let max_rows = ((taskbar_y - menu_y).max(0) as u32 / MENU_ROW_H).max(1) as usize;
         if items.len() > max_rows {
             items.truncate(max_rows);
@@ -4545,7 +4842,7 @@ impl UiService {
             .max()
             .unwrap_or(0) as u32;
         let w = (max_label * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
-        let bar_y = self.screen_height - TASKBAR_H as i32;
+        let bar_y = self.screen_height - self.theme.taskbar_h as i32;
         let max_rows = ((bar_y.max(0) as u32) / MENU_ROW_H).max(1) as usize;
         if items.len() > max_rows {
             items.truncate(max_rows);
@@ -4672,16 +4969,16 @@ impl UiService {
     }
 
     fn taskbar_apps_at(&self, mx: i32, my: i32) -> bool {
-        let bar_y = self.screen_height - TASKBAR_H as i32;
+        let bar_y = self.screen_height - self.theme.taskbar_h as i32;
         my >= bar_y
-            && my < bar_y + TASKBAR_H as i32
+            && my < bar_y + self.theme.taskbar_h as i32
             && mx >= TASKBAR_PAD
             && mx < TASKBAR_PAD + TASKBAR_APPS_W
     }
 
     fn taskbar_button_at(&self, mx: i32, my: i32) -> Option<usize> {
-        let bar_y = self.screen_height - TASKBAR_H as i32;
-        if my < bar_y || my >= bar_y + TASKBAR_H as i32 {
+        let bar_y = self.screen_height - self.theme.taskbar_h as i32;
+        if my < bar_y || my >= bar_y + self.theme.taskbar_h as i32 {
             return None;
         }
         let (windows, count) = self.ordered_windows();
@@ -4740,7 +5037,7 @@ impl UiService {
             0,
             self.screen_width as u32,
             self.screen_height as u32,
-            draw::gray(2),
+            self.theme.desktop,
         );
 
         let mut order = [0usize; MAX_WINDOWS];
@@ -4772,15 +5069,16 @@ impl UiService {
                 &self.lists,
                 &self.scrolls,
                 &self.text_areas,
+                &self.theme,
             );
         }
         for dialog in &self.dialogs {
             let layout = self.dialog_layout(dialog);
-            draw_dialog(&mut list, dialog, &layout);
+            draw_dialog(&mut list, dialog, &layout, &self.theme);
         }
         for dialog in &self.file_dialogs {
             let layout = self.file_dialog_layout(dialog);
-            draw_file_dialog(&mut list, dialog, &layout);
+            draw_file_dialog(&mut list, dialog, &layout, &self.theme);
         }
         self.draw_taskbar(&mut list, clock_minute);
         self.draw_menu(&mut list);
@@ -4796,20 +5094,30 @@ impl UiService {
     }
 
     fn draw_taskbar(&self, list: &mut List, clock_minute: u32) {
+        let theme = self.theme;
+        let bar_h = theme.taskbar_h;
         let width = self.screen_width;
-        let bar_y = self.screen_height - TASKBAR_H as i32;
-        list.fill(0, bar_y, width as u32, TASKBAR_H, draw::gray(11));
+        let bar_y = self.screen_height - bar_h as i32;
+        list.fill(0, bar_y, width as u32, bar_h, theme.taskbar_bg);
         let apps_open = matches!(
             self.menu.as_ref().map(|menu| menu.source),
             Some(MenuSource::Apps)
         );
-        let apps_background = draw::gray(if apps_open { 15 } else { 7 });
-        let apps_foreground = draw::gray(if apps_open { 0 } else { 14 });
+        let apps_background = if apps_open {
+            theme.control_bg
+        } else {
+            theme.taskbar_button_bg
+        };
+        let apps_foreground = if apps_open {
+            theme.control_fg
+        } else {
+            theme.taskbar_button_fg
+        };
         list.fill(
             TASKBAR_PAD,
             bar_y,
             TASKBAR_APPS_W as u32,
-            TASKBAR_H,
+            bar_h,
             apps_background,
         );
         list.text(TASKBAR_PAD + 4, bar_y, apps_foreground, b"Apps");
@@ -4820,9 +5128,17 @@ impl UiService {
             let window = &self.windows[windows[index]];
             let x = start + index as i32 * (button_w + TASKBAR_GAP);
             let focused = window.handle == self.focused;
-            let background = draw::gray(if focused { 15 } else { 7 });
-            let foreground = draw::gray(if focused { 0 } else { 14 });
-            list.fill(x, bar_y, button_w as u32, TASKBAR_H, background);
+            let background = if focused {
+                theme.control_bg
+            } else {
+                theme.taskbar_button_bg
+            };
+            let foreground = if focused {
+                theme.control_fg
+            } else {
+                theme.taskbar_button_fg
+            };
+            list.fill(x, bar_y, button_w as u32, bar_h, background);
             let max_cells = if button_w > 8 {
                 ((button_w - 8) / 8) as usize
             } else {
@@ -4838,7 +5154,7 @@ impl UiService {
         list.text(
             width - TASKBAR_PAD - CLOCK_WIDTH,
             bar_y,
-            draw::gray(0),
+            theme.taskbar_fg,
             &clock,
         );
     }
@@ -5393,6 +5709,35 @@ fn parent_allowed(window: &Window, id: u32, kind: u32, parent: u32) -> bool {
     false
 }
 
+/// Apply anchor bits to free controls after a client size change from
+/// `old_cw` x `old_ch` to `new_cw` x `new_ch`. Children of containers and
+/// controls with anchors 0 keep their rectangles. Stretched widths and heights
+/// stay at least 1; moved controls do not cross the top or left edge.
+fn apply_anchors(window: &mut Window, old_cw: u32, old_ch: u32, new_cw: u32, new_ch: u32) {
+    let dx = new_cw as i32 - old_cw as i32;
+    let dy = new_ch as i32 - old_ch as i32;
+    for control in window.controls.iter_mut() {
+        if !control.used || control.parent != 0 || control.anchors == 0 {
+            continue;
+        }
+        let a = control.anchors;
+        let left = a & anchor::LEFT != 0;
+        let right = a & anchor::RIGHT != 0;
+        let top = a & anchor::TOP != 0;
+        let bottom = a & anchor::BOTTOM != 0;
+        if left && right {
+            control.w = (control.w as i32 + dx).max(1) as u32;
+        } else if right {
+            control.x = (control.x + dx).max(0);
+        }
+        if top && bottom {
+            control.h = (control.h as i32 + dy).max(1) as u32;
+        } else if bottom {
+            control.y = (control.y + dy).max(0);
+        }
+    }
+}
+
 /// Recompute child rectangles for every row and column in `window`. Children
 /// stack in creation order; overflow is allowed.
 fn relayout_window(window: &mut Window) {
@@ -5695,50 +6040,67 @@ fn draw_window(
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
     text_areas: &[TextAreaState],
+    theme: &Theme,
 ) {
     if !window.open {
         return;
     }
-    let border = draw::gray(if focused { 15 } else { 8 });
-    let title = draw::gray(if focused { 13 } else { 7 });
+    let border = if focused {
+        theme.border_on
+    } else {
+        theme.border_off
+    };
+    let title_bg = if focused {
+        theme.title_on
+    } else {
+        theme.title_off
+    };
     list.fill(window.x, window.y, window.w, window.h, border);
-    list.fill(window.x, window.y, window.w, TITLE_BAR_H, title);
+    list.fill(window.x, window.y, window.w, theme.title_h, title_bg);
 
-    let max_cells = if window.w > 24 {
-        ((window.w - 24) / 8) as usize
+    let title_h = theme.title_h as i32;
+    let title_y = window.y + ((title_h - 16).max(0) / 2);
+    let max_cells = if window.w > theme.title_h + 8 {
+        ((window.w - theme.title_h - 8) / 8) as usize
     } else {
         0
     };
     let title = truncate_utf8_cells(&window.title[..window.title_len], max_cells);
-    list.text(window.x + 4, window.y, draw::gray(0), title);
+    list.text(window.x + 4, title_y, theme.title_fg, title);
 
-    let close_x = window.x + window.w as i32 - TITLE_BAR_H as i32;
-    list.fill(close_x, window.y, TITLE_BAR_H, TITLE_BAR_H, draw::gray(12));
-    list.text(close_x + 4, window.y, draw::gray(0), b"x");
+    let (close_x, close_y, close_size) = window.close_box(theme);
+    list.fill(close_x, close_y, close_size, theme.title_h, draw::gray(12));
+    let close_text_x = close_x + ((close_size as i32 - 8) / 2).max(0);
+    list.text(close_text_x, title_y, theme.title_fg, b"x");
 
     if window.has_menubar() {
-        let bar_y = window.menubar_top();
+        let bar_y = window.menubar_top(theme);
         list.fill(
-            window.x + BORDER as i32,
+            window.client_left(theme),
             bar_y,
             window.client_w,
             MENUBAR_H,
-            draw::gray(if focused { 13 } else { 7 }),
+            title_bg,
         );
         for index in 0..window.menubar.count as usize {
-            if let Some((x, w, len)) = window.menubar_title_rect(index) {
+            if let Some((x, w, len)) = window.menubar_title_rect(theme, index) {
                 let open = open_menubar == Some((window.handle, index));
                 if open {
-                    list.fill(x, bar_y, w, MENUBAR_H, draw::gray(15));
+                    list.fill(x, bar_y, w, MENUBAR_H, theme.control_bg);
                 }
                 let title = &window.menubar.menus[index].title[..len];
-                list.text(x + MENUBAR_TITLE_PAD as i32, bar_y, draw::gray(0), title);
+                let color = if open {
+                    theme.control_fg
+                } else {
+                    theme.title_fg
+                };
+                list.text(x + MENUBAR_TITLE_PAD as i32, bar_y, color, title);
             }
         }
     }
 
-    let client_x = window.x + BORDER as i32;
-    let client_y = window.client_top();
+    let client_x = window.client_left(theme);
+    let client_y = window.client_top(theme);
     list.copy(
         client_x,
         client_y,
@@ -5750,7 +6112,9 @@ fn draw_window(
     );
     for control in &window.controls {
         if control.used {
-            draw_control(list, window, control, focused, lists, scrolls, text_areas);
+            draw_control(
+                list, window, control, focused, lists, scrolls, text_areas, theme,
+            );
         }
     }
 }
@@ -5763,21 +6127,26 @@ fn draw_control(
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
     text_areas: &[TextAreaState],
+    theme: &Theme,
 ) {
-    let x = window.x + BORDER as i32 + control.x;
-    let y = window.client_top() + control.y;
+    let x = window.client_left(theme) + control.x;
+    let y = window.client_top(theme) + control.y;
     let text_y = y + (control.h.saturating_sub(16) / 2) as i32;
     match control.kind {
         control_kind::LABEL => {
             let max_cells = (control.w / 8) as usize;
             let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
             if !visible.is_empty() {
-                list.text(x, text_y, draw::gray(0), visible);
+                list.text(x, text_y, theme.control_fg, visible);
             }
         }
         control_kind::BUTTON => {
             let focused = window_focused && window.focus_control == control.id;
-            let border = draw::gray(if focused { 0 } else { 8 });
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
             let fill = draw::gray(if focused { 14 } else { 12 });
             list.fill(x, y, control.w, control.h, border);
             if control.w > 2 && control.h > 2 {
@@ -5787,21 +6156,25 @@ fn draw_control(
             let max_cells = (control.w.saturating_sub(padding + 4) / 8) as usize;
             let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
             if !visible.is_empty() {
-                list.text(x + padding as i32, text_y, draw::gray(0), visible);
+                list.text(x + padding as i32, text_y, theme.control_fg, visible);
             }
         }
         control_kind::TEXT_FIELD => {
             let focused = window_focused && window.focus_control == control.id;
-            let border = draw::gray(if focused { 0 } else { 8 });
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
             list.fill(x, y, control.w, control.h, border);
             if control.w > 2 && control.h > 2 {
-                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, theme.control_bg);
             }
             let padding = 4u32;
             let cols = text_field_cols(control.w);
             let value = &control.value[..control.value_len];
             let (display, color) = if control.value_len > 0 {
-                (value, draw::gray(0))
+                (value, theme.control_fg)
             } else {
                 (&control.text[..control.text_len], draw::gray(9))
             };
@@ -5836,15 +6209,19 @@ fn draw_control(
                 let caret_cell = text_cells(&value[..caret]);
                 let col = caret_cell.saturating_sub(start_cell).min(cols);
                 let caret_x = x + padding as i32 + (col as i32) * 8;
-                list.fill(caret_x, text_y, 2, 16, draw::gray(0));
+                list.fill(caret_x, text_y, 2, 16, theme.control_fg);
             }
         }
         control_kind::TEXT_AREA => {
             let focused = window_focused && window.focus_control == control.id;
-            let border = draw::gray(if focused { 0 } else { 8 });
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
             list.fill(x, y, control.w, control.h, border);
             if control.w > 2 && control.h > 2 {
-                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, theme.control_bg);
             }
             let cols = text_area_cols(control.w);
             let rows = text_area_rows(control.h);
@@ -5903,7 +6280,7 @@ fn draw_control(
                         }
                     }
                     if !visible.is_empty() {
-                        list.text(inner_x, line_y, draw::gray(0), visible);
+                        list.text(inner_x, line_y, theme.control_fg, visible);
                     }
                     if line_end >= text.len() {
                         break;
@@ -5919,7 +6296,7 @@ fn draw_control(
                             let caret_x = inner_x + (col as i32) * 8;
                             let caret_y =
                                 inner_y + ((caret_line - top_line) as i32) * TEXT_AREA_ROW_H as i32;
-                            list.fill(caret_x, caret_y, 2, 16, draw::gray(0));
+                            list.fill(caret_x, caret_y, 2, 16, theme.control_fg);
                         }
                     }
                 }
@@ -5933,10 +6310,14 @@ fn draw_control(
         }
         control_kind::LIST => {
             let focused = window_focused && window.focus_control == control.id;
-            let border = draw::gray(if focused { 0 } else { 8 });
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
             list.fill(x, y, control.w, control.h, border);
             if control.w > 2 && control.h > 2 {
-                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, theme.control_bg);
             }
             let padding = 4u32;
             let visible = list_visible_rows(control.h);
@@ -5972,7 +6353,11 @@ fn draw_control(
                             list.text(
                                 x + padding as i32,
                                 row_y,
-                                draw::gray(if selected && focused { 15 } else { 0 }),
+                                if selected && focused {
+                                    theme.control_bg
+                                } else {
+                                    theme.control_fg
+                                },
                                 visible,
                             );
                         }
@@ -5993,18 +6378,23 @@ fn draw_control(
             if focused && control.w > 2 && control.h > 2 {
                 let frame_w = control.w - 2;
                 let frame_h = control.h - 2;
-                list.fill(x + 1, y + 1, frame_w, 1, draw::gray(0));
-                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, draw::gray(0));
-                list.fill(x + 1, y + 1, 1, frame_h, draw::gray(0));
-                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
+                let c = theme.control_fg;
+                list.fill(x + 1, y + 1, frame_w, 1, c);
+                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, c);
+                list.fill(x + 1, y + 1, 1, frame_h, c);
+                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, c);
             }
         }
         control_kind::SCROLL_AREA => {
             let focused = window_focused && window.focus_control == control.id;
-            let border = draw::gray(if focused { 0 } else { 8 });
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
             list.fill(x, y, control.w, control.h, border);
             if control.w > 2 && control.h > 2 {
-                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, draw::gray(15));
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, theme.control_bg);
             }
             let state = find_scroll(scrolls, window.handle, control.id);
             let sb = state.and_then(|state| scroll_area_scrollbar(control, state));
@@ -6042,19 +6432,21 @@ fn draw_control(
             if focused && control.w > 2 && control.h > 2 {
                 let frame_w = control.w - 2;
                 let frame_h = control.h - 2;
-                list.fill(x + 1, y + 1, frame_w, 1, draw::gray(0));
-                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, draw::gray(0));
-                list.fill(x + 1, y + 1, 1, frame_h, draw::gray(0));
-                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, draw::gray(0));
+                let c = theme.control_fg;
+                list.fill(x + 1, y + 1, frame_w, 1, c);
+                list.fill(x + 1, y + control.h as i32 - 2, frame_w, 1, c);
+                list.fill(x + 1, y + 1, 1, frame_h, c);
+                list.fill(x + control.w as i32 - 2, y + 1, 1, frame_h, c);
             }
         }
         control_kind::CHECKBOX | control_kind::RADIO => {
             let focused = window_focused && window.focus_control == control.id;
             if focused && control.w > 2 && control.h > 2 {
-                list.fill(x, y, control.w, 1, draw::gray(0));
-                list.fill(x, y + control.h as i32 - 1, control.w, 1, draw::gray(0));
-                list.fill(x, y, 1, control.h, draw::gray(0));
-                list.fill(x + control.w as i32 - 1, y, 1, control.h, draw::gray(0));
+                let c = theme.control_fg;
+                list.fill(x, y, control.w, 1, c);
+                list.fill(x, y + control.h as i32 - 1, control.w, 1, c);
+                list.fill(x, y, 1, control.h, c);
+                list.fill(x + control.w as i32 - 1, y, 1, control.h, c);
             }
             if control.w >= 12 && control.h >= 12 {
                 let box_x = x + 1;
@@ -6068,7 +6460,7 @@ fn draw_control(
             let max_cells = (control.w.saturating_sub(18) / 8) as usize;
             let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
             if !visible.is_empty() {
-                list.text(x + 18, text_y, draw::gray(0), visible);
+                list.text(x + 18, text_y, theme.control_fg, visible);
             }
         }
         _ => {}
@@ -6257,15 +6649,21 @@ fn wrap_dialog_message(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
     lines
 }
 
-fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLayout) {
+fn draw_file_dialog(
+    list: &mut List,
+    dialog: &FileDialog,
+    layout: &FileDialogLayout,
+    theme: &Theme,
+) {
     let x = layout.x;
     let y = layout.y;
-    list.fill(x, y, layout.w, layout.h, draw::gray(15));
-    list.fill(x, y, layout.w, TITLE_BAR_H, draw::gray(13));
+    let title_y = y + ((theme.title_h as i32 - 16).max(0) / 2);
+    list.fill(x, y, layout.w, layout.h, theme.control_bg);
+    list.fill(x, y, layout.w, theme.title_h, theme.title_on);
     let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
     let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
     if !title.is_empty() {
-        list.text(x + 4, y, draw::gray(0), title);
+        list.text(x + 4, title_y, theme.title_fg, title);
     }
     let dir_x = x + FILE_DIALOG_PAD as i32;
     let focus = if dialog.overwrite {
@@ -6277,7 +6675,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
         let name = String::from_utf8_lossy(&dialog.name);
         let message = format!("Overwrite {name}?");
         let visible = truncate_utf8_cells(message.as_bytes(), max_cells);
-        list.text(dir_x, layout.dir_y, draw::gray(0), visible);
+        list.text(dir_x, layout.dir_y, theme.control_fg, visible);
     } else {
         let dir_text = if dialog.dir.is_empty() {
             "/".to_string()
@@ -6285,13 +6683,13 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
             format!("{}/", dialog.dir)
         };
         let visible = truncate_utf8_cells(dir_text.as_bytes(), max_cells);
-        list.text(dir_x, layout.dir_y, draw::gray(0), visible);
+        list.text(dir_x, layout.dir_y, theme.control_fg, visible);
         list.fill(
             layout.list_x,
             layout.list_y,
             layout.list_w,
             layout.list_h,
-            draw::gray(8),
+            theme.border_off,
         );
         if layout.list_w > 2 && layout.list_h > 2 {
             list.fill(
@@ -6299,7 +6697,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
                 layout.list_y + 1,
                 layout.list_w - 2,
                 layout.list_h - 2,
-                draw::gray(15),
+                theme.control_bg,
             );
         }
         let cols = ((layout.list_w.saturating_sub(10)) / 8) as usize;
@@ -6316,7 +6714,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
                     row_y,
                     layout.list_w.saturating_sub(2),
                     FILE_DIALOG_ROW_H,
-                    draw::gray(0),
+                    theme.control_fg,
                 );
             }
             let label = if entry.name == ".." {
@@ -6331,7 +6729,11 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
                 list.text(
                     layout.list_x + 5,
                     row_y,
-                    draw::gray(if selected { 15 } else { 0 }),
+                    if selected {
+                        theme.control_bg
+                    } else {
+                        theme.control_fg
+                    },
                     visible,
                 );
             }
@@ -6362,7 +6764,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
             layout.field_y,
             layout.field_w,
             layout.field_h,
-            draw::gray(0),
+            theme.control_fg,
         );
         if layout.field_w > 2 && layout.field_h > 2 {
             list.fill(
@@ -6370,7 +6772,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
                 layout.field_y + 1,
                 layout.field_w - 2,
                 layout.field_h - 2,
-                draw::gray(15),
+                theme.control_bg,
             );
         }
         let padding = 4u32;
@@ -6380,7 +6782,7 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
         let (display, color) = if field.is_empty() {
             (&b"Name"[..], draw::gray(9))
         } else {
-            (field, draw::gray(0))
+            (field, theme.control_fg)
         };
         let caret = field.len();
         let (start, start_cell) = field_view(field, caret, cols);
@@ -6394,12 +6796,16 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
             text_y,
             2,
             16,
-            draw::gray(0),
+            theme.control_fg,
         );
     }
     for &(button, button_x, button_w) in &layout.buttons {
         let focused = button as usize == focus;
-        let border = draw::gray(if focused { 0 } else { 8 });
+        let border = if focused {
+            theme.control_fg
+        } else {
+            theme.border_off
+        };
         let fill = draw::gray(if focused { 14 } else { 12 });
         list.fill(button_x, layout.button_y, button_w, DIALOG_BUTTON_H, border);
         if button_w > 2 && DIALOG_BUTTON_H > 2 {
@@ -6416,30 +6822,31 @@ fn draw_file_dialog(list: &mut List, dialog: &FileDialog, layout: &FileDialogLay
             list.text(
                 button_x + DIALOG_BUTTON_PAD as i32,
                 layout.button_y + 2,
-                draw::gray(0),
+                theme.control_fg,
                 label,
             );
         }
     }
 }
 
-fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
+fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout, theme: &Theme) {
     let x = layout.x;
     let y = layout.y;
-    list.fill(x, y, layout.w, layout.h, draw::gray(15));
-    list.fill(x + 1, y + 1, layout.w - 2, layout.h - 2, draw::gray(15));
-    list.fill(x, y, layout.w, TITLE_BAR_H, draw::gray(13));
+    let title_y = y + ((theme.title_h as i32 - 16).max(0) / 2);
+    list.fill(x, y, layout.w, layout.h, theme.control_bg);
+    list.fill(x + 1, y + 1, layout.w - 2, layout.h - 2, theme.control_bg);
+    list.fill(x, y, layout.w, theme.title_h, theme.title_on);
     let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
     let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
     if !title.is_empty() {
-        list.text(x + 4, y, draw::gray(0), title);
+        list.text(x + 4, title_y, theme.title_fg, title);
     }
     for (line_index, &(start, len)) in layout.lines.iter().enumerate() {
         if len > 0 {
             list.text(
                 layout.text_x,
                 layout.text_y + line_index as i32 * LIST_ROW_H as i32,
-                draw::gray(0),
+                theme.control_fg,
                 &dialog.message[start..start + len],
             );
         }
@@ -6447,7 +6854,11 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
     for button_index in 0..layout.button_count {
         let (value, button_x, button_w) = layout.buttons[button_index];
         let focused = button_index == dialog.focus;
-        let border = draw::gray(if focused { 0 } else { 8 });
+        let border = if focused {
+            theme.control_fg
+        } else {
+            theme.border_off
+        };
         let fill = draw::gray(if focused { 14 } else { 12 });
         list.fill(button_x, layout.button_y, button_w, DIALOG_BUTTON_H, border);
         if button_w > 2 && DIALOG_BUTTON_H > 2 {
@@ -6464,7 +6875,7 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout) {
             list.text(
                 button_x + DIALOG_BUTTON_PAD as i32,
                 layout.button_y + 2,
-                draw::gray(0),
+                theme.control_fg,
                 label,
             );
         }
@@ -10450,8 +10861,8 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
 
         // Focus the field with a click.
-        let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
-        let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
+        let click_x = (ui.windows[0].client_left(&ui.theme) + 8 + 10) as u32;
+        let click_y = (ui.windows[0].client_top(&ui.theme) + 8 + 9) as u32;
         machine
             .bus
             .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
@@ -10523,8 +10934,8 @@ mod tests {
         }
 
         // A mouse drag from column 1 to column 4 selects "ne ".
-        let wx = ui.windows[0].x + BORDER as i32;
-        let wy = ui.windows[0].client_top();
+        let wx = ui.windows[0].client_left(&ui.theme);
+        let wy = ui.windows[0].client_top(&ui.theme);
         let press_x = (wx + 8 + 4 + 8 + 4) as u32;
         let drag_x = (wx + 8 + 4 + 32 + 4) as u32;
         let y = (wy + 8 + 9) as u32;
@@ -10601,8 +11012,8 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
 
         // Focus the text area with a click.
-        let click_x = (ui.windows[0].x + BORDER as i32 + 8 + 10) as u32;
-        let click_y = (ui.windows[0].client_top() + 8 + 9) as u32;
+        let click_x = (ui.windows[0].client_left(&ui.theme) + 8 + 10) as u32;
+        let click_y = (ui.windows[0].client_top(&ui.theme) + 8 + 9) as u32;
         machine
             .bus
             .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
@@ -11250,5 +11661,461 @@ mod tests {
         // Arrow keys stay in the focused control.
         push_key(&mut machine, &mut ui, key_event(0, key_code::RIGHT, 0));
         assert_eq!(focused(&ui), 24);
+    }
+
+    fn drag_mouse(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        from: (u32, u32),
+        to: (u32, u32),
+    ) {
+        use sver_vm::input::mouse_button;
+        machine.bus.set_mouse(from.0, from.1, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(from.0, from.1, mouse_button::LEFT);
+        let _ = ui.service(&mut machine.bus, 0);
+        machine.bus.set_mouse(to.0, to.1, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(to.0, to.1, mouse_button::LEFT);
+        let _ = ui.service(&mut machine.bus, 0);
+        machine.bus.set_mouse(to.0, to.1, 0);
+        machine.bus.push_mouse_sample(to.0, to.1, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+    }
+
+    fn test_machine() -> (sver_vm::Machine, u32, u32, UiService) {
+        let mut machine =
+            sver_vm::Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        (machine, request_addr, event_addr, UiService::new())
+    }
+
+    fn create_window_request(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        request_addr: u32,
+        index: u32,
+        width: u16,
+        height: u16,
+        resize: u32,
+    ) -> u32 {
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::WINDOW_CREATE;
+        words[1] = 1;
+        words[3] = ((height as u32) << 16) | width as u32;
+        words[4] = 4;
+        words[5] = index as u32 + 1;
+        words[6] = resize;
+        words[REQUEST_HEADER_WORDS] = u32::from_le_bytes(*b"Test");
+        write_request(machine, request_addr, index, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn control_request(
+        machine: &mut sver_vm::Machine,
+        request_addr: u32,
+        index: u32,
+        handle: u32,
+        kind: u32,
+        id: u32,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        parent: u32,
+        padding: u32,
+        spacing: u32,
+        anchors: u32,
+    ) {
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::CONTROL_SET;
+        words[1] = 1;
+        words[2] = handle;
+        words[3] = kind;
+        words[4] = id;
+        words[5] = ((y as u32) << 16) | x as u32;
+        words[6] = ((h as u32) << 16) | w as u32;
+        words[REQUEST_HEADER_WORDS] = 0x8001_4000;
+        words[CONTROL_SET_PARENT_WORD] = parent;
+        words[CONTROL_SET_PADDING_WORD] = padding;
+        words[CONTROL_SET_SPACING_WORD] = spacing;
+        words[CONTROL_SET_ANCHORS_WORD] = anchors;
+        write_request(machine, request_addr, index, &words);
+    }
+
+    #[test]
+    fn theme_defaults_match_classic_chrome() {
+        let theme = Theme::new();
+        assert_eq!(theme.desktop, 2);
+        assert_eq!(theme.border_w, 1);
+        assert_eq!(theme.title_h, 16);
+        assert_eq!(theme.taskbar_h, 16);
+        assert_eq!(theme.border_on, 15);
+        assert_eq!(theme.border_off, 8);
+        assert_eq!(theme.title_on, 13);
+        assert_eq!(theme.title_off, 7);
+        assert_eq!(theme.title_fg, 0);
+        assert_eq!(theme.taskbar_bg, 11);
+        assert_eq!(theme.taskbar_fg, 0);
+        assert_eq!(theme.control_bg, 15);
+        assert_eq!(theme.control_fg, 0);
+    }
+
+    #[test]
+    fn theme_controls_window_geometry_and_resize_zones() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        ui.theme.border_w = 3;
+        ui.theme.title_h = 20;
+        ui.theme.taskbar_h = 24;
+        let handle = create_window_request(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            0,
+            200,
+            100,
+            window_resize::pack(100, 50),
+        );
+        assert_ne!(handle, 0);
+        let window = &ui.windows[0];
+        assert_eq!((window.x, window.y), (40, 40));
+        assert_eq!((window.w, window.h), (206, 123));
+        assert_eq!(window.client_left(&ui.theme), 43);
+        assert_eq!(window.menubar_top(&ui.theme), 60);
+        assert_eq!(window.client_top(&ui.theme), 60);
+        let (close_x, close_y, close_size) = window.close_box(&ui.theme);
+        assert_eq!((close_x, close_y, close_size), (40 + 206 - 20, 40, 20));
+        // The resize zone is 4px inside the outer rectangle whatever the border.
+        let window = &ui.windows[0];
+        assert_eq!(window.resize_edges_at(&ui.theme, 41, 100), anchor::LEFT);
+        assert_eq!(window.resize_edges_at(&ui.theme, 244, 100), anchor::RIGHT);
+        assert_eq!(window.resize_edges_at(&ui.theme, 100, 41), anchor::TOP);
+        assert_eq!(window.resize_edges_at(&ui.theme, 100, 161), anchor::BOTTOM);
+        assert_eq!(
+            window.resize_edges_at(&ui.theme, 41, 41),
+            anchor::LEFT | anchor::TOP
+        );
+        assert_eq!(
+            window.resize_edges_at(&ui.theme, 244, 161),
+            anchor::RIGHT | anchor::BOTTOM
+        );
+        assert_eq!(window.resize_edges_at(&ui.theme, 100, 100), 0);
+        // Compositing uses the theme sizes: a taller task bar starts higher.
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(machine.bus.display().gray_pixel(1, 360 - 24 - 1), Some(2));
+        assert_eq!(machine.bus.display().gray_pixel(1, 360 - 24 + 1), Some(11));
+    }
+
+    #[test]
+    fn resize_request_rejects_bad_resize_words() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        // Flag without a minimum, a non-zero word without the flag, and a
+        // minimum larger than the initial client size are rejected.
+        assert_eq!(
+            create_window_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                0,
+                200,
+                100,
+                window_resize::RESIZABLE
+            ),
+            0
+        );
+        assert_eq!(
+            create_window_request(&mut machine, &mut ui, request_addr, 1, 200, 100, 1),
+            0
+        );
+        assert_eq!(
+            create_window_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                2,
+                200,
+                100,
+                window_resize::pack(201, 50)
+            ),
+            0
+        );
+        assert_eq!(ui.open_count(), 0);
+    }
+
+    #[test]
+    fn resizable_window_drags_edges_with_limits_and_sends_resize_event() {
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let handle = create_window_request(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            0,
+            200,
+            100,
+            window_resize::pack(120, 80),
+        );
+        assert_ne!(handle, 0);
+        assert!(ui.windows[0].resizable);
+        assert_eq!((ui.windows[0].min_w, ui.windows[0].min_h), (120, 80));
+        // Outer rectangle is 202x117 at (40, 40).
+        drag_mouse(&mut machine, &mut ui, (240, 90), (260, 90));
+        assert_eq!(ui.windows[0].client_w, 220);
+        assert_eq!(ui.windows[0].w, 222);
+        assert_eq!(ui.windows[0].x, 40);
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_RESIZE);
+        assert_eq!(&event[..5], &[handle, WINDOW_EVENT_RESIZE, 220, 100, 0]);
+        assert!(machine.bus.ui_resize_surface(handle, 220, 100));
+        // Left edge: the right edge stays at 262.
+        drag_mouse(&mut machine, &mut ui, (41, 90), (31, 90));
+        assert_eq!(ui.windows[0].client_w, 230);
+        assert_eq!(ui.windows[0].x, 30);
+        // Bottom edge grows the client height.
+        drag_mouse(&mut machine, &mut ui, (100, 155), (100, 165));
+        assert_eq!(ui.windows[0].client_h, 110);
+        // Top-left corner moves the origin and grows both sides.
+        drag_mouse(&mut machine, &mut ui, (31, 41), (21, 31));
+        assert_eq!(ui.windows[0].client_w, 240);
+        assert_eq!(ui.windows[0].client_h, 120);
+        assert_eq!((ui.windows[0].x, ui.windows[0].y), (20, 30));
+        // Dragging the right edge left stops at the minimum width.
+        drag_mouse(&mut machine, &mut ui, (260, 100), (30, 100));
+        assert_eq!(ui.windows[0].client_w, 120);
+        assert_eq!(ui.windows[0].x, 20);
+        // Dragging past the screen edge stops at the screen width.
+        drag_mouse(&mut machine, &mut ui, (140, 100), (639, 100));
+        assert_eq!(ui.windows[0].client_w, 618);
+        assert_eq!(ui.windows[0].x + ui.windows[0].w as i32, 640);
+        // An open dialog blocks resize drags.
+        ui.dialogs.push(Dialog {
+            window: handle,
+            kind: DIALOG_ALERT,
+            buttons: 0,
+            title: [0; DIALOG_TITLE_MAX],
+            title_len: 0,
+            message: [0; DIALOG_MESSAGE_MAX],
+            message_len: 0,
+            focus: 0,
+        });
+        drag_mouse(&mut machine, &mut ui, (638, 100), (600, 100));
+        assert_eq!(ui.windows[0].client_w, 618);
+        ui.dialogs.clear();
+        // A size request replies with the packed client size.
+        let mut size_req = [0u32; REQUEST_WORDS];
+        size_req[0] = request::WINDOW_GET_SIZE;
+        size_req[1] = 1;
+        size_req[2] = handle;
+        write_request(&mut machine, request_addr, 1, &size_req);
+        let _ = ui.service(&mut machine.bus, 0);
+        let packed = machine
+            .bus
+            .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+            .unwrap();
+        assert_eq!(packed, (120u32 << 16) | 618);
+        // A fixed window keeps its size when its edge is dragged.
+        let fixed = create_window_request(&mut machine, &mut ui, request_addr, 2, 200, 100, 0);
+        assert_ne!(fixed, 0);
+        let index = ui.find_window(fixed).unwrap();
+        let before = (ui.windows[index].x, ui.windows[index].y);
+        let right = before.0 + ui.windows[index].w as i32;
+        drag_mouse(
+            &mut machine,
+            &mut ui,
+            ((right - 2) as u32, (before.1 + 80) as u32),
+            ((right + 20) as u32, (before.1 + 80) as u32),
+        );
+        assert_eq!(ui.windows[index].client_w, 200);
+        assert_eq!((ui.windows[index].x, ui.windows[index].y), before);
+    }
+
+    #[test]
+    fn anchors_apply_on_client_resize_and_containers_relayout() {
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        assert_ne!(handle, 0);
+        let mut index = 1u32;
+        let set = |machine: &mut sver_vm::Machine,
+                   ui: &mut UiService,
+                   index: &mut u32,
+                   kind: u32,
+                   id: u32,
+                   x: u16,
+                   y: u16,
+                   w: u16,
+                   h: u16,
+                   parent: u32,
+                   padding: u32,
+                   spacing: u32,
+                   anchors: u32| {
+            control_request(
+                machine,
+                request_addr,
+                *index,
+                handle,
+                kind,
+                id,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                padding,
+                spacing,
+                anchors,
+            );
+            *index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            assert_eq!(
+                machine
+                    .bus
+                    .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                    .unwrap(),
+                1
+            );
+        };
+        // 1: fixed top-left label.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::LABEL,
+            1,
+            4,
+            4,
+            50,
+            16,
+            0,
+            0,
+            0,
+            anchor::LEFT | anchor::TOP,
+        );
+        // 2: bottom-right label follows the corner.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::LABEL,
+            2,
+            100,
+            50,
+            40,
+            16,
+            0,
+            0,
+            0,
+            anchor::RIGHT | anchor::BOTTOM,
+        );
+        // 3: text area stretches on all sides.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::TEXT_AREA,
+            3,
+            4,
+            24,
+            192,
+            70,
+            0,
+            0,
+            0,
+            anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM,
+        );
+        // 4: column container anchored bottom-right with padding 2, spacing 3.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::COLUMN,
+            4,
+            10,
+            10,
+            60,
+            80,
+            0,
+            2,
+            3,
+            anchor::RIGHT | anchor::BOTTOM,
+        );
+        // 5 and 6: stack children. Anchors on a stack child are ignored.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::BUTTON,
+            5,
+            0,
+            0,
+            40,
+            20,
+            4,
+            0,
+            0,
+            anchor::RIGHT | anchor::BOTTOM,
+        );
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::LABEL,
+            6,
+            0,
+            0,
+            30,
+            16,
+            4,
+            0,
+            0,
+            0,
+        );
+        // 7: no anchors keeps its rectangle.
+        set(
+            &mut machine,
+            &mut ui,
+            &mut index,
+            control_kind::LABEL,
+            7,
+            8,
+            8,
+            20,
+            16,
+            0,
+            0,
+            0,
+            0,
+        );
+        let control = |ui: &UiService, id: u32| {
+            let slot = find_control(&ui.windows[0], id).unwrap();
+            let c = &ui.windows[0].controls[slot];
+            (c.x, c.y, c.w, c.h)
+        };
+        assert_eq!(control(&ui, 5), (12, 12, 40, 20));
+        assert_eq!(control(&ui, 6), (12, 35, 30, 16));
+        // Grow the client from 200x100 to 240x130.
+        ui.apply_client_size(&mut machine.bus, event_addr, 0, 40, 40, 240, 130);
+        assert_eq!((ui.windows[0].client_w, ui.windows[0].client_h), (240, 130));
+        assert_eq!(control(&ui, 1), (4, 4, 50, 16));
+        assert_eq!(control(&ui, 2), (140, 80, 40, 16));
+        assert_eq!(control(&ui, 3), (4, 24, 232, 100));
+        assert_eq!(control(&ui, 4), (50, 40, 60, 80));
+        assert_eq!(control(&ui, 5), (52, 42, 40, 20));
+        assert_eq!(control(&ui, 6), (52, 65, 30, 16));
+        assert_eq!(control(&ui, 7), (8, 8, 20, 16));
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_RESIZE);
+        assert_eq!(&event[..5], &[handle, WINDOW_EVENT_RESIZE, 240, 130, 0]);
+        // Shrink: stretched sizes stay at least 1 and moved controls clamp at 0.
+        ui.apply_client_size(&mut machine.bus, event_addr, 0, 40, 40, 100, 60);
+        assert_eq!(control(&ui, 3), (4, 24, 92, 30));
+        assert_eq!(control(&ui, 2), (0, 10, 40, 16));
+        assert_eq!(control(&ui, 5), (2, 2, 40, 20));
     }
 }

@@ -32,7 +32,8 @@ mod imp {
     use sver_abi::syscall::{
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
         WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
-        WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
+        WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -288,6 +289,13 @@ mod imp {
         FileDialog {
             chosen: bool,
         },
+        /// The user resized the window. `width` and `height` are the new
+        /// client size in pixels. Control anchors and stack layout are
+        /// already applied and the client surface is cleared; redraw it.
+        Resize {
+            width: u32,
+            height: u32,
+        },
     }
 
     /// Full descriptor for `Window::control_set_desc`.
@@ -344,6 +352,30 @@ mod imp {
             }
         }
 
+        /// A fixed control with anchors from `abi::ui::anchor`.
+        pub const fn anchored(
+            kind: u32,
+            id: u32,
+            x: u16,
+            y: u16,
+            w: u16,
+            h: u16,
+            anchors: u32,
+        ) -> Self {
+            Self {
+                kind,
+                id,
+                x,
+                y,
+                w,
+                h,
+                parent: 0,
+                padding: 0,
+                spacing: 0,
+                anchors,
+            }
+        }
+
         /// A row or column container with its own rectangle, edge padding
         /// and spacing between children.
         pub const fn container(
@@ -384,6 +416,33 @@ mod imp {
                 Err(handle)
             } else {
                 Ok(Self { handle })
+            }
+        }
+
+        /// Create a resizable window. The user can resize it down to
+        /// `min_w` by `min_h` client pixels.
+        pub fn create_resizable(
+            width: u16,
+            height: u16,
+            min_w: u16,
+            min_h: u16,
+            title: &[u8],
+        ) -> Result<Self, u32> {
+            let handle = syscall::window_create_resizable(width, height, min_w, min_h, title);
+            if is_error(handle) {
+                Err(handle)
+            } else {
+                Ok(Self { handle })
+            }
+        }
+
+        /// Read the client size of the window as `(width, height)`.
+        pub fn size(&self) -> Result<(u16, u16), u32> {
+            let packed = syscall::window_get_size(self.handle);
+            if is_error(packed) {
+                Err(packed)
+            } else {
+                Ok((packed as u16, (packed >> 16) as u16))
             }
         }
 
@@ -619,6 +678,10 @@ mod imp {
                 WINDOW_EVENT_MENU => Event::Menu { id: record[1] },
                 WINDOW_EVENT_FILE_DIALOG => Event::FileDialog {
                     chosen: record[1] == 1,
+                },
+                WINDOW_EVENT_RESIZE => Event::Resize {
+                    width: record[1],
+                    height: record[2],
                 },
                 _ => return Ok(None),
             };

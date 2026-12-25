@@ -10,13 +10,16 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::input::{event_character, event_flags, key_flag};
 use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
+use sver_sdk::abi::ui::anchor;
 use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_AREA};
-use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 400;
 const WIN_H: u16 = 240;
+const MIN_W: u16 = 240;
+const MIN_H: u16 = 140;
 const MAX_TEXT: usize = 8192;
 const PATH_MAX: usize = 256;
 const STATUS_MAX: usize = 40;
@@ -295,11 +298,18 @@ fn build_menubar(buf: &mut [u8]) -> usize {
     len
 }
 
+/// Draw the window background for a client area of `width` x `height`.
+fn draw_background(list: &mut DrawList, handle: u32, width: u32, height: u32) -> bool {
+    list.begin(handle);
+    list.fill(0, 0, width, height, gray(5));
+    list.submit().is_ok()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sver_main() -> ! {
     let editor = unsafe { &mut *EDITOR.get() };
     let mut list = DrawList::new(unsafe { &mut *LIST_BUF.get() });
-    let window = match Window::create(WIN_W, WIN_H, b"Editor") {
+    let window = match Window::create_resizable(WIN_W, WIN_H, MIN_W, MIN_H, b"Editor") {
         Ok(window) => window,
         Err(_) => syscall::exit(1),
     };
@@ -307,15 +317,32 @@ pub extern "C" fn sver_main() -> ! {
     let mut menubar = [0u8; 128];
     let menubar_len = build_menubar(&mut menubar);
     let _ = window.set_menubar(&menubar[..menubar_len]);
-    let _ = window.control_set(LABEL, PATH_ID, 8, 4, 384, 16, b"");
-    let _ = window.control_set(TEXT_AREA, TEXT_ID, 4, 24, 392, 188, b"");
-    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 272, 16, b"");
-    let _ = window.control_set(BUTTON, OPEN_ID, 288, 220, 48, 20, b"Open");
-    let _ = window.control_set(BUTTON, SAVE_ID, 340, 220, 48, 20, b"Save");
+    let path_anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP;
+    let area_anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
+    let status_anchors = anchor::LEFT | anchor::RIGHT | anchor::BOTTOM;
+    let button_anchors = anchor::RIGHT | anchor::BOTTOM;
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(LABEL, PATH_ID, 8, 4, 384, 16, path_anchors),
+        b"",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(TEXT_AREA, TEXT_ID, 4, 24, 392, 188, area_anchors),
+        b"",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(LABEL, STATUS_ID, 8, 222, 272, 16, status_anchors),
+        b"",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(BUTTON, OPEN_ID, 288, 220, 48, 20, button_anchors),
+        b"Open",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(BUTTON, SAVE_ID, 340, 220, 48, 20, button_anchors),
+        b"Save",
+    );
     // Draw the window background once; the host draws the controls.
-    list.begin(handle);
-    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(5));
-    if list.submit().is_err() {
+    if !draw_background(&mut list, handle, WIN_W as u32, WIN_H as u32) {
         syscall::exit(1);
     }
     editor.init_path();
@@ -332,6 +359,12 @@ pub extern "C" fn sver_main() -> ! {
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
+                Ok(Some(Event::Resize { width, height })) => {
+                    if !draw_background(&mut list, handle, width, height) {
+                        syscall::exit(1);
+                    }
+                    changed = true;
+                }
                 Ok(Some(Event::Change { control, .. })) => {
                     if control == TEXT_ID {
                         match window.control_get_text(TEXT_ID, &mut editor.text) {

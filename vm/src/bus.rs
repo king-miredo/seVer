@@ -299,6 +299,14 @@ impl Display {
         self.engine.destroy_surface(handle)
     }
 
+    pub(crate) fn resize_surface(&mut self, handle: u32, width: u32, height: u32) -> bool {
+        if !self.engine.resize_surface(handle, width, height, self.mode) {
+            return false;
+        }
+        self.content_revision = self.content_revision.wrapping_add(1);
+        true
+    }
+
     pub(crate) fn run_draw_list(&mut self, buffer: &[u8]) -> u32 {
         let target = if buffer.len() >= 12 {
             u32::from_le_bytes([buffer[8], buffer[9], buffer[10], buffer[11]])
@@ -533,6 +541,12 @@ impl Bus {
     /// Destroy a surface for the host UI service.
     pub fn ui_destroy_surface(&mut self, handle: u32) -> bool {
         self.display.destroy_surface(handle)
+    }
+
+    /// Resize a surface for the host UI service and clear it. The handle stays
+    /// the same.
+    pub fn ui_resize_surface(&mut self, handle: u32, width: u32, height: u32) -> bool {
+        self.display.resize_surface(handle, width, height)
     }
 
     /// Run a draw list from the host UI service directly on the draw engine.

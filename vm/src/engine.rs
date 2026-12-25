@@ -199,6 +199,28 @@ impl DrawEngine {
         Some((index as u32) | (slot.generation << 16))
     }
 
+    /// Resize an app surface and clear it. The handle and its generation stay
+    /// the same. The screen (handle 0) is not changed.
+    pub(crate) fn resize_surface(
+        &mut self,
+        handle: u32,
+        width: u32,
+        height: u32,
+        mode: DisplayMode,
+    ) -> bool {
+        if width == 0 || height == 0 || width > MAX_SURFACE_SIDE || height > MAX_SURFACE_SIDE {
+            return false;
+        }
+        let Some(index) = self.resolve(handle) else {
+            return false;
+        };
+        if index == 0 {
+            return false;
+        }
+        self.slots[index].surface = Some(Surface::new(width as usize, height as usize, mode));
+        true
+    }
+
     /// Destroy an app surface. The screen (handle 0) cannot be destroyed.
     pub(crate) fn destroy_surface(&mut self, handle: u32) -> bool {
         let Some(index) = self.resolve(handle) else {

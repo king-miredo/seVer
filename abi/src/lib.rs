@@ -431,6 +431,10 @@ mod tests {
         assert_eq!(CLOCK_MILLIS, 40);
         assert_eq!(INFO_TEXT, 41);
         assert_eq!(FRAME_MS, 44);
+        assert_eq!(FILE_DIALOG, 45);
+        assert_eq!(FILE_DIALOG_PATH, 46);
+        assert_eq!(WINDOW_GET_SIZE, 52);
+        assert_eq!(WINDOW_EVENT_RESIZE, 11);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);
