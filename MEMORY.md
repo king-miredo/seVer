@@ -139,7 +139,8 @@ that makes a note stale.
   before control keys, so text areas do not insert tabs.
 - `runner/src/ui.rs` keeps chrome sizes and colors in `Theme` (`Theme::new`
   has the classic defaults: border 1, title 16, taskbar 16, colors
-  2/15/8/13/7/0/11/0/15/0 plus taskbar button 7/14). `TASKBAR_APPS_W` 40 and
+  2/4/8/13/7/0/11/0/15/0 plus taskbar button 7/14; focused border is 4 so
+  light client areas get a visible outline). `TASKBAR_APPS_W` 40 and
   other layout constants stay at the top. `Window` geometry helpers take
   `&Theme` (`menubar_top`, `client_top`, `client_left`, `sync_outer`,
   `close_box`, `resize_edges_at`); the resize hit zone is `RESIZE_ZONE` 4 px
@@ -150,10 +151,14 @@ that makes a note stale.
   pass 0). `request::WINDOW_GET_SIZE` (25) / syscall 52 reply
   `(height << 16) | width`; `WINDOW_EVENT_RESIZE` (11) has width in word 1 and
   height in word 2. Host resizes the surface with `Bus::ui_resize_surface` ->
-  `DrawEngine::resize_surface` (keeps handle and generation, clears content).
-  In tests, a mouse drag must call `bus.set_mouse` as well as
-  `push_mouse_sample`, or the trailing `ui_mouse()` sample clears the drag or
-  resize state.
+  `DrawEngine::resize_surface` (keeps handle, generation and pixels; new area
+  copies the nearest old edge pixel). In tests, a mouse drag must call
+  `bus.set_mouse` as well as `push_mouse_sample`, or the trailing `ui_mouse()`
+  sample clears the drag or resize state.
+- A click on a text field only focuses it; it sends no press event. Enter in
+  the field sends `WINDOW_EVENT_PRESS`. Button and text area clicks still send
+  press events. The Shell uses Change on its output text area to restore the
+  output (read-only).
 - `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `e2ced68`.
   Milestone 11 item 5 raises `SETTINGS_MAX` to 512 with the theme keys.
 - `sver app` JSON parsing handles `\u` surrogate pairs.

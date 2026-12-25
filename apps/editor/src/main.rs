@@ -301,7 +301,7 @@ fn build_menubar(buf: &mut [u8]) -> usize {
 /// Draw the window background for a client area of `width` x `height`.
 fn draw_background(list: &mut DrawList, handle: u32, width: u32, height: u32) -> bool {
     list.begin(handle);
-    list.fill(0, 0, width, height, gray(5));
+    list.fill(0, 0, width, height, gray(15));
     list.submit().is_ok()
 }
 

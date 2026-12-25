@@ -48,7 +48,6 @@ const BRICK_X0: i32 =
     (WIN_W - (BRICK_COLS as i32 * BRICK_W + (BRICK_COLS as i32 - 1) * BRICK_GAP)) / 2;
 const BRICK_Y0: i32 = 42;
 const START_LIVES: u32 = 3;
-const BRICK_SCORE: u32 = 10;
 
 const COL_BG: u32 = rgb(12, 16, 28);
 const COL_BORDER: u32 = rgb(72, 94, 138);
@@ -81,7 +80,7 @@ struct Game {
     vx: i32,
     vy: i32,
     bricks: [bool; BRICKS],
-    score: u32,
+    elapsed_ms: u32,
     lives: u32,
     serve_dir: i32,
     left: bool,
@@ -126,7 +125,7 @@ fn reset_game(game: &mut Game) {
     game.state = State::Playing;
     game.paused = false;
     game.bricks = [true; BRICKS];
-    game.score = 0;
+    game.elapsed_ms = 0;
     game.lives = START_LIVES;
     game.paddle_x = ((WIN_W - PADDLE_W) / 2) << Q;
     game.serve_dir = 1;
@@ -143,7 +142,7 @@ fn new_game() -> Game {
         vx: 0,
         vy: 0,
         bricks: [true; BRICKS],
-        score: 0,
+        elapsed_ms: 0,
         lives: 0,
         serve_dir: 1,
         left: false,
@@ -194,6 +193,7 @@ fn step(game: &mut Game, dt_ms: u64) {
         return;
     }
     let dt = dt_ms.min(MAX_DT_MS) as i64;
+    game.elapsed_ms = game.elapsed_ms.saturating_add(dt as u32);
     if game.left != game.right {
         let dir = if game.left { -1i64 } else { 1i64 };
         let max_x = i64::from((WIN_W - PADDLE_W) << Q);
@@ -270,7 +270,6 @@ fn step(game: &mut Game, dt_ms: u64) {
     if let Some((row, col, brick_x, brick_y)) = hit {
         let index = row * BRICK_COLS + col;
         game.bricks[index] = false;
-        game.score += BRICK_SCORE;
         let pen_left = right - brick_x;
         let pen_right = brick_x + BRICK_W - left;
         let pen_top = bottom - brick_y;
@@ -334,6 +333,24 @@ fn push_bytes(buf: &mut [u8; 32], mut len: usize, bytes: &[u8]) -> usize {
     len
 }
 
+/// Append a time like `12.3s` (tenths of a second).
+fn push_time(buf: &mut [u8; 32], mut len: usize, elapsed_ms: u32) -> usize {
+    let tenths = elapsed_ms / 100;
+    len = push_decimal(buf, len, tenths / 10);
+    buf[len] = b'.';
+    buf[len + 1] = b'0' + (tenths % 10) as u8;
+    buf[len + 2] = b's';
+    len + 3
+}
+
+/// Build a line of the form `<prefix><time>`, for example `TIME 12.3s`.
+fn time_line(prefix: &[u8], elapsed_ms: u32) -> ([u8; 32], usize) {
+    let mut buf = [0u8; 32];
+    let mut len = push_bytes(&mut buf, 0, prefix);
+    len = push_time(&mut buf, len, elapsed_ms);
+    (buf, len)
+}
+
 fn draw_message(list: &mut DrawList, line1: &[u8], line2: &[u8]) {
     let x = (WIN_W - line1.len() as i32 * 8) / 2;
     list.text(x, 142, COL_MESSAGE, line1, 1);
@@ -381,9 +398,7 @@ fn draw(list: &mut DrawList, handle: u32, game: &Game) {
         list.fill(bx, by, (BALL_R * 2) as u32, (BALL_R * 2) as u32, COL_BALL);
     }
 
-    let mut buf = [0u8; 32];
-    let mut len = push_bytes(&mut buf, 0, b"SCORE ");
-    len = push_decimal(&mut buf, len, game.score);
+    let (buf, len) = time_line(b"TIME ", game.elapsed_ms);
     list.text(8, 4, COL_TEXT, &buf[..len], 1);
 
     let mut lives = [0u8; 32];
@@ -395,7 +410,17 @@ fn draw(list: &mut DrawList, handle: u32, game: &Game) {
     match game.state {
         State::Playing if game.paused => draw_message(list, b"PAUSED", b"P TO RESUME"),
         State::Playing => {}
-        State::Won => draw_message(list, b"YOU WIN!", b"SPACE TO RESTART"),
+        State::Won => {
+            let (buf, len) = time_line(b"CLEAR TIME ", game.elapsed_ms);
+            draw_message(list, b"YOU WIN!", &buf[..len]);
+            list.text(
+                (WIN_W - 16 * 8) / 2,
+                186,
+                COL_MESSAGE,
+                b"SPACE TO RESTART",
+                1,
+            );
+        }
         State::Lost => draw_message(list, b"GAME OVER", b"SPACE TO RESTART"),
     }
 }

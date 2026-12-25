@@ -96,7 +96,7 @@ impl Theme {
             border_w: 1,
             title_h: 16,
             taskbar_h: 16,
-            border_on: 15,
+            border_on: 4,
             border_off: 8,
             title_on: 13,
             title_off: 7,
@@ -3753,12 +3753,16 @@ impl UiService {
                                     self.text_drag_control = control.id;
                                 }
                                 self.dirty = true;
-                                push_event(
-                                    bus,
-                                    event_addr,
-                                    handle,
-                                    [WINDOW_EVENT_PRESS, control.id, 1, 0],
-                                );
+                                // A click on a text field only focuses it. Enter
+                                // in the field sends the press event.
+                                if control.kind == control_kind::BUTTON {
+                                    push_event(
+                                        bus,
+                                        event_addr,
+                                        handle,
+                                        [WINDOW_EVENT_PRESS, control.id, 1, 0],
+                                    );
+                                }
                             }
                             control_kind::CHECKBOX | control_kind::RADIO => {
                                 self.focus_control_slot(index, slot);
@@ -7842,16 +7846,17 @@ mod tests {
         );
 
         // Click in the field: window at (40, 40), client (20, 10) is (61, 66).
+        // The click focuses the field and sends only the mouse event; Enter
+        // sends the press event.
         machine.bus.set_mouse(61, 66, mouse_button::LEFT);
         assert!(ui.service(&mut machine.bus, 0));
-        // The press event comes before the mouse event for this click.
         let slot = event_addr + event_slot_offset(0);
         assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
         assert_eq!(
             machine.bus.read_ram32(slot + 4).unwrap(),
-            WINDOW_EVENT_PRESS
+            WINDOW_EVENT_MOUSE
         );
-        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 3);
+        assert_eq!(ui.windows[0].focus_control, 3);
         machine.bus.set_mouse(61, 66, 0);
         let _ = ui.service(&mut machine.bus, 0);
 
@@ -11760,7 +11765,7 @@ mod tests {
         assert_eq!(theme.border_w, 1);
         assert_eq!(theme.title_h, 16);
         assert_eq!(theme.taskbar_h, 16);
-        assert_eq!(theme.border_on, 15);
+        assert_eq!(theme.border_on, 4);
         assert_eq!(theme.border_off, 8);
         assert_eq!(theme.title_on, 13);
         assert_eq!(theme.title_off, 7);

@@ -608,6 +608,7 @@ impl Shell {
         let _ = window.control_set_text(INPUT_ID, b"");
         let line = trim(&buf[..count]);
         if !line.is_empty() {
+            self.line(line);
             self.run_line(line);
         }
         self.prompt();
@@ -658,6 +659,14 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Press { control, .. })) => {
                     if control == INPUT_ID {
                         shell.command(&window);
+                        changed = true;
+                    }
+                }
+                Ok(Some(Event::Change { control, .. })) => {
+                    // The output area is read-only: put the output text back
+                    // after a click, key or paste edits it.
+                    if control == OUT_ID {
+                        shell.refresh(&window);
                         changed = true;
                     }
                 }

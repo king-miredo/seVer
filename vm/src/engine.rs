@@ -199,8 +199,9 @@ impl DrawEngine {
         Some((index as u32) | (slot.generation << 16))
     }
 
-    /// Resize an app surface and clear it. The handle and its generation stay
-    /// the same. The screen (handle 0) is not changed.
+    /// Resize an app surface and keep its pixels. Pixels outside the old size
+    /// copy the nearest old edge pixel. The handle and its generation stay the
+    /// same. The screen (handle 0) is not changed.
     pub(crate) fn resize_surface(
         &mut self,
         handle: u32,
@@ -217,7 +218,56 @@ impl DrawEngine {
         if index == 0 {
             return false;
         }
-        self.slots[index].surface = Some(Surface::new(width as usize, height as usize, mode));
+        let old = self.slots[index].surface.take();
+        let mut resized = Surface::new(width as usize, height as usize, mode);
+        if let Some(old) = old {
+            let old_w = old.width;
+            let old_h = old.height;
+            if old_w > 0 && old_h > 0 && old.mode == mode {
+                match mode {
+                    DisplayMode::Gray => {
+                        let old_stride = gray_stride(old_w);
+                        let new_stride = gray_stride(resized.width);
+                        for y in 0..resized.height {
+                            let source_y = y.min(old_h - 1);
+                            let row = y * new_stride;
+                            for x in 0..resized.width {
+                                let source_x = x.min(old_w - 1);
+                                let byte = old.pixels[source_y * old_stride + source_x / 2];
+                                let level = if source_x % 2 == 0 {
+                                    byte & 0x0f
+                                } else {
+                                    byte >> 4
+                                };
+                                let offset = row + x / 2;
+                                if x % 2 == 0 {
+                                    resized.pixels[offset] =
+                                        (resized.pixels[offset] & 0xf0) | level;
+                                } else {
+                                    resized.pixels[offset] =
+                                        (resized.pixels[offset] & 0x0f) | (level << 4);
+                                }
+                            }
+                        }
+                    }
+                    DisplayMode::Color => {
+                        let old_stride = color_stride(old_w);
+                        let new_stride = color_stride(resized.width);
+                        for y in 0..resized.height {
+                            let source_y = y.min(old_h - 1);
+                            for x in 0..resized.width {
+                                let source_x = x.min(old_w - 1);
+                                let source = source_y * old_stride + source_x * 4;
+                                let dest = y * new_stride + x * 4;
+                                resized.pixels[dest..dest + 4]
+                                    .copy_from_slice(&old.pixels[source..source + 4]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.slots[index].surface = Some(resized);
         true
     }
 
@@ -1003,5 +1053,20 @@ mod tests {
         assert_ne!(first, second);
         assert!(!engine.destroy_surface(0));
         assert!(!engine.destroy_surface(NO_SURFACE));
+    }
+
+    #[test]
+    fn resize_surface_keeps_pixels_and_extends_edges() {
+        let mut engine = DrawEngine::new(8, 8, DisplayMode::Gray);
+        let handle = engine.create_surface(2, 2, DisplayMode::Gray).unwrap();
+        let index = engine.resolve(handle).unwrap();
+        let pixels = &mut engine.slots[index].surface.as_mut().unwrap().pixels;
+        // 2x2 gray surface, stride 1: row 0 is 1,2 and row 1 is 3,4.
+        pixels[0] = 0x21;
+        pixels[1] = 0x43;
+        assert!(engine.resize_surface(handle, 4, 3, DisplayMode::Gray));
+        let surface = engine.slots[index].surface.as_ref().unwrap();
+        assert_eq!((surface.width, surface.height), (4, 3));
+        assert_eq!(surface.pixels, vec![0x21, 0x22, 0x43, 0x44, 0x43, 0x44]);
     }
 }

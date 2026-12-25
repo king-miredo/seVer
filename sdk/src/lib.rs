@@ -251,7 +251,9 @@ mod imp {
             y: i32,
             buttons: u32,
         },
-        /// A control was pressed. `data` is 1 for a click or the Enter/Space key.
+        /// A control was pressed. `data` is 1. A button or text area sends it
+        /// on click and a button on Enter/Space; a text field or list sends it
+        /// on Enter (a click on a text field only focuses it).
         Press {
             control: u32,
             data: u32,

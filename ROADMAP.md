@@ -17,8 +17,9 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   dialogs, file dialog, menus and input).
 - Milestone 11 (usability plan) is in progress. Items 1-4 (host frame clock,
   budget check and tuning, host file dialog, layout kit) and resizable windows
-  with the host theme table are done. Item 5 (theme settings and live changes,
-  sliders, picker dialogs) is next.
+  with the host theme table are done. Small bug fixes from the 2026-12-25 notes
+  are done. C API headers are next, then item 5 (theme settings and live
+  changes, sliders, picker dialogs).
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Bouncing Balls,
   Breakout and Resource Monitor. All are `no_std` Rust apps built with
   `sver-sdk`.
@@ -132,6 +133,26 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [ ] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED` (`0xFFFF_FFF4`), first-launch Allow/Deny dialog, trusted stock id list, request header app index and `FILE_APP` register at `0x1000_0520`, Settings Apps page controls.
 - There is no Alt+Tab (by choice).
 
+## Fixes and follow-ups (2026-12-25)
+
+Small bug fixes:
+- [x] Shell: a click in the command field must not run the line; run only on Enter. Echo each command above its output. Keep the output area read-only (revert edits). Text field clicks now only focus the field in the host UI service. Verified by runner tests and an Xvfb run (click in the field, typed `help`, Enter, click and typed in the output area).
+- [x] Files: keep text inside the window; give the window a clear border. The status label moved up to fit inside the window. The focused window border is now dark gray level 4. Verified under Xvfb.
+- [x] Editor: lighten the dark frame around the editor; remove resize flicker. The background is white and surface resize keeps the old pixels and extends the edges. Verified under Xvfb (white background, dark outline, bottom-edge drag with anchored controls); flicker was not checked frame by frame.
+- [x] Breakout: track clear time instead of points. Verified under Xvfb (HUD shows `TIME 1.4s`); the win screen was not reached in a window.
+- [ ] C API: bring the C headers up to date with the current ABI (layout descriptor, kinds 10/11, display geometry, clock, info text, file dialogs, `window_get_size`, events 10/11). Rule: each ABI change updates the C headers in the same commit, and one C example covers each new call.
+
+UI polish (after theme keys in milestone 11 item 5):
+- [ ] Shared controls: the file dialog list and scrollbar use the same draw path as list and scroll area controls.
+- [ ] One style pass: spacing, contrast, borders, focus and typography; direction (classic gray or modern dark) to decide.
+
+App ideas:
+- Notes or To-do (list, text field, buttons, file save); Calculator; Text viewer (scroll area); Image viewer; Timer/stopwatch; Hex viewer.
+
+sll:
+- Decide the memory model, error handling, control flow, API namespace and compiler host.
+- Start with one `hello window` program before choosing the syntax; Rust-like syntax vs simpler syntax is still open.
+
 ## Next step
 
-Next: milestone 11 item 5 (theme settings and live changes, sliders and pickers), before the Shell, Files and Editor redo (item 6). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: update the C API headers, then milestone 11 item 5 (theme settings and live changes, sliders and pickers), before the Shell, Files and Editor redo (item 6). Host window placement is deferred. Pi Zero runs are lower priority now.

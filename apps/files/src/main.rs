@@ -406,12 +406,12 @@ pub extern "C" fn sver_main() -> ! {
     };
     let handle = window.handle();
     let _ = window.control_set(LABEL, PATH_ID, 8, 4, 344, 16, b"/");
-    let _ = window.control_set(LIST, LIST_ID, 4, 24, 352, 176, b"Empty folder");
-    let _ = window.control_set(BUTTON, OPEN_ID, 8, 204, 56, 20, b"Open");
-    let _ = window.control_set(BUTTON, UP_ID, 72, 204, 48, 20, b"Up");
-    let _ = window.control_set(BUTTON, NEW_ID, 128, 204, 48, 20, b"New");
-    let _ = window.control_set(BUTTON, DELETE_ID, 184, 204, 64, 20, b"Delete");
-    let _ = window.control_set(LABEL, STATUS_ID, 8, 228, 344, 12, HINT);
+    let _ = window.control_set(LIST, LIST_ID, 4, 24, 352, 172, b"Empty folder");
+    let _ = window.control_set(BUTTON, OPEN_ID, 8, 200, 56, 20, b"Open");
+    let _ = window.control_set(BUTTON, UP_ID, 72, 200, 48, 20, b"Up");
+    let _ = window.control_set(BUTTON, NEW_ID, 128, 200, 48, 20, b"New");
+    let _ = window.control_set(BUTTON, DELETE_ID, 184, 200, 64, 20, b"Delete");
+    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 344, 16, HINT);
     // Draw the window background once; the host draws the controls.
     list.begin(handle);
     list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
