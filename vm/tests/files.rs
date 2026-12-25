@@ -127,6 +127,10 @@ impl HostFiles for FakeFiles {
             .ok_or(FileError::NotFound)
     }
 
+    fn mkdir(&mut self, _path: &str) -> Result<(), FileError> {
+        Err(FileError::Io)
+    }
+
     fn stat(&mut self, path: &str) -> Result<FileStat, FileError> {
         let data = self.files.get(path).ok_or(FileError::NotFound)?;
         Ok(FileStat {

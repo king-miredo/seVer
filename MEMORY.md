@@ -102,9 +102,18 @@ that makes a note stale.
   and `Bus::ui_stat`. It shows `host/` whenever a share is mounted because
   capabilities are not built yet; the `share` check comes with item 10. The
   dialog has a list and a name field (user choice 2026-12-24): a click fills
-  the name field, submitting a folder name opens the folder, and there is no
-  new-folder button. Chosen paths live in `UiService::file_dialog_paths` until
+  the name field and submits as before. On 2026-12-25 it got caret/selection
+  editing in the name field (clicks, arrows, Home/End, Shift, Ctrl+A/C/X/V)
+  and a `New folder` button (button id 2) that calls `Bus::ui_mkdir`, which
+  uses the new `HostFiles::mkdir` (folder, image, share and MountedFiles).
+  File dialog button ids: 0 primary, 1 Cancel, 2 New folder; overwrite mode
+  uses 0 Yes, 1 No. Chosen paths live in `UiService::file_dialog_paths` until
   the next `file_dialog` request or window close.
+- Text areas soft-wrap at `text_area_cols(w)` on 2026-12-25 via
+  `text_area_display_rows`; caret row/col, clicks, Up/Down/PageUp/PageDown,
+  scroll and snapshot line counts all use wrapped display rows (not logical
+  lines). `text_area_line_count(text, cols)` and `adjust_text_area_scroll(
+  area, rows, cols)` need `cols`.
 - The display clock lives in `UiService` (`runner/src/ui.rs`, `FramePace`).
   Show deadlines sit on a fixed grid from when it starts. `frame_ms` returns
   the whole milliseconds to the next draw window (deadline minus

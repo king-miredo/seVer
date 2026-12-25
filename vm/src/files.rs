@@ -55,6 +55,9 @@ pub trait HostFiles {
     fn create(&mut self, path: &str) -> Result<(), FileError>;
     /// Delete a file. Directories cannot be deleted.
     fn delete(&mut self, path: &str) -> Result<(), FileError>;
+    /// Create a new directory. It fails when the path already exists or the
+    /// parent folder is missing.
+    fn mkdir(&mut self, path: &str) -> Result<(), FileError>;
     /// Return file metadata for `path`.
     fn stat(&mut self, path: &str) -> Result<FileStat, FileError>;
     /// List one directory. An empty path means the volume root. Entries are

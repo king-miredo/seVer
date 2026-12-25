@@ -160,6 +160,14 @@ impl HostFiles for FolderFiles {
         fs::remove_file(&resolved).map_err(map_io)
     }
 
+    fn mkdir(&mut self, path: &str) -> Result<(), FileError> {
+        let resolved = self.resolve(path, false)?;
+        if fs::symlink_metadata(&resolved).is_ok() {
+            return Err(FileError::Io);
+        }
+        fs::create_dir(&resolved).map_err(map_io)
+    }
+
     fn stat(&mut self, path: &str) -> Result<FileStat, FileError> {
         let resolved = self.resolve(path, false)?;
         let metadata = fs::symlink_metadata(&resolved).map_err(map_io)?;
@@ -361,12 +369,28 @@ mod tests {
         fs::create_dir_all(folder.path().join("sub")).unwrap();
         files.create("sub/b.txt").unwrap();
         files.create("a.txt").unwrap();
+        files.mkdir("made").unwrap();
+        assert_eq!(
+            files.stat("made"),
+            Ok(FileStat {
+                kind: FileKind::Dir,
+                size: 0
+            })
+        );
+        assert_eq!(files.mkdir("made"), Err(FileError::Io));
+        assert!(files.mkdir("missing/x").is_err());
+        assert_eq!(files.mkdir(""), Err(FileError::BadPath));
         assert_eq!(
             files.list("").unwrap(),
             vec![
                 DirEntry {
                     name: "a.txt".to_string(),
                     kind: FileKind::File,
+                    size: 0
+                },
+                DirEntry {
+                    name: "made".to_string(),
+                    kind: FileKind::Dir,
                     size: 0
                 },
                 DirEntry {

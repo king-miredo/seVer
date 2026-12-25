@@ -210,6 +210,10 @@ struct FileDialog {
     selected: Option<usize>,
     top: usize,
     name: Vec<u8>,
+    /// Byte index of the caret in the name field.
+    caret: usize,
+    /// Byte index of the other end of the name field selection.
+    anchor: usize,
     /// True while the overwrite question is shown.
     overwrite: bool,
     /// Focused button of the overwrite question: 0 Yes, 1 No.
@@ -867,7 +871,8 @@ impl UiService {
                     }
                     control_kind::TEXT_AREA => {
                         if let Some(area) = find_text_area(&self.text_areas, handle, control.id) {
-                            let lines = text_area_line_count(&area.text) as u32;
+                            let cols = text_area_cols(control.w);
+                            let lines = text_area_line_count(&area.text, cols) as u32;
                             let rows = text_area_rows(control.h) as u32;
                             let top = (area.top_line as u32).min(lines.saturating_sub(rows));
                             value = String::from_utf8_lossy(&area.text).into_owned();
@@ -1081,6 +1086,7 @@ impl UiService {
                 let id = window.controls[slot].id;
                 if kind == control_kind::TEXT_AREA {
                     let rows = text_area_rows(window.controls[slot].h);
+                    let cols = text_area_cols(window.controls[slot].w);
                     let pos = match self
                         .text_areas
                         .iter()
@@ -1105,7 +1111,7 @@ impl UiService {
                     area.caret = text.len();
                     area.anchor = area.caret;
                     area.top_line = 0;
-                    adjust_text_area_scroll(area, rows);
+                    adjust_text_area_scroll(area, rows, cols);
                 } else {
                     let field = &mut window.controls[slot];
                     field.value[..text.len()].copy_from_slice(text.as_bytes());
@@ -1310,6 +1316,7 @@ impl UiService {
             control.anchor = control.caret;
         } else if control.kind == control_kind::TEXT_AREA {
             let rows = text_area_rows(control.h);
+            let cols = text_area_cols(control.w);
             if let Some(area) = self
                 .text_areas
                 .iter_mut()
@@ -1317,7 +1324,7 @@ impl UiService {
             {
                 area.caret = area.text.len();
                 area.anchor = area.caret;
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
             }
         }
         window.focus_control = id;
@@ -1921,6 +1928,7 @@ impl UiService {
                                 }
                                 if is_text_area {
                                     let rows = text_area_rows(window.controls[slot].h);
+                                    let cols = text_area_cols(window.controls[slot].w);
                                     let pos = match self.text_areas.iter().position(|area| {
                                         area.window == handle && area.control == id
                                     }) {
@@ -1956,13 +1964,13 @@ impl UiService {
                                     area.anchor = area.caret;
                                     if keep_scroll {
                                         area.top_line = old_top;
-                                        let max_top =
-                                            text_area_line_count(&area.text).saturating_sub(rows);
+                                        let max_top = text_area_line_count(&area.text, cols)
+                                            .saturating_sub(rows);
                                         if area.top_line > max_top {
                                             area.top_line = max_top;
                                         }
                                     } else {
-                                        adjust_text_area_scroll(area, rows);
+                                        adjust_text_area_scroll(area, rows, cols);
                                     }
                                 } else if is_text_field {
                                     let field = &mut window.controls[slot];
@@ -2373,6 +2381,8 @@ impl UiService {
                             selected: None,
                             top: 0,
                             name: Vec::new(),
+                            caret: 0,
+                            anchor: 0,
                             overwrite: false,
                             confirm_focus: 1,
                             focus: 0,
@@ -2879,6 +2889,7 @@ impl UiService {
             return false;
         }
         let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let cols = text_area_cols(self.windows[index].controls[slot].w);
         let pos = self.ensure_text_area(handle, id);
         let shift = flags & key_flag::SHIFT != 0;
         let area = &mut self.text_areas[pos];
@@ -2888,7 +2899,7 @@ impl UiService {
             }
             let mut bytes = [0u8; 4];
             let count = encode_utf8(character, &mut bytes);
-            if !text_area_replace_with(area, &bytes[..count], rows) {
+            if !text_area_replace_with(area, &bytes[..count], rows, cols) {
                 return true;
             }
             let len = area.text.len() as u32;
@@ -2898,7 +2909,7 @@ impl UiService {
         }
         match code {
             key_code::ENTER => {
-                if !text_area_replace_with(area, b"\n", rows) {
+                if !text_area_replace_with(area, b"\n", rows, cols) {
                     return true;
                 }
                 let len = area.text.len() as u32;
@@ -2906,7 +2917,7 @@ impl UiService {
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::BACKSPACE => {
-                if text_area_delete_selection(area, rows) {
+                if text_area_delete_selection(area, rows, cols) {
                     let len = area.text.len() as u32;
                     self.dirty = true;
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
@@ -2920,13 +2931,13 @@ impl UiService {
                 area.text.drain(start..caret);
                 area.caret = start;
                 area.anchor = start;
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 let len = area.text.len() as u32;
                 self.dirty = true;
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::DELETE => {
-                if text_area_delete_selection(area, rows) {
+                if text_area_delete_selection(area, rows, cols) {
                     let len = area.text.len() as u32;
                     self.dirty = true;
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
@@ -2939,7 +2950,7 @@ impl UiService {
                 let end = next_char_boundary(&area.text, caret);
                 area.text.drain(caret..end);
                 area.anchor = caret;
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 let len = area.text.len() as u32;
                 self.dirty = true;
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
@@ -2959,7 +2970,7 @@ impl UiService {
                         area.anchor = area.caret;
                     }
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::RIGHT => {
@@ -2977,7 +2988,7 @@ impl UiService {
                         area.anchor = area.caret;
                     }
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::HOME => {
@@ -2989,7 +3000,7 @@ impl UiService {
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::END => {
@@ -3001,29 +3012,29 @@ impl UiService {
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::UP => {
                 if shift && area.anchor > area.text.len() {
                     area.anchor = area.text.len();
                 }
-                text_area_move_vertical(area, false);
+                text_area_move_vertical(area, false, cols);
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::DOWN => {
                 if shift && area.anchor > area.text.len() {
                     area.anchor = area.text.len();
                 }
-                text_area_move_vertical(area, true);
+                text_area_move_vertical(area, true, cols);
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::PAGE_UP => {
@@ -3031,12 +3042,12 @@ impl UiService {
                     area.anchor = area.text.len();
                 }
                 for _ in 0..rows {
-                    text_area_move_vertical(area, false);
+                    text_area_move_vertical(area, false, cols);
                 }
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             key_code::PAGE_DOWN => {
@@ -3044,12 +3055,12 @@ impl UiService {
                     area.anchor = area.text.len();
                 }
                 for _ in 0..rows {
-                    text_area_move_vertical(area, true);
+                    text_area_move_vertical(area, true, cols);
                 }
                 if !shift {
                     area.anchor = area.caret;
                 }
-                adjust_text_area_scroll(area, rows);
+                adjust_text_area_scroll(area, rows, cols);
                 self.dirty = true;
             }
             _ => return false,
@@ -3104,6 +3115,7 @@ impl UiService {
             }
         } else if control.kind == control_kind::TEXT_AREA {
             let rows = text_area_rows(control.h);
+            let cols = text_area_cols(control.w);
             let Some(pos) = self
                 .text_areas
                 .iter()
@@ -3114,7 +3126,7 @@ impl UiService {
             let caret = text_area_caret_at(&self.text_areas[pos], &control, client_x, client_y);
             if self.text_areas[pos].caret != caret {
                 self.text_areas[pos].caret = caret;
-                adjust_text_area_scroll(&mut self.text_areas[pos], rows);
+                adjust_text_area_scroll(&mut self.text_areas[pos], rows, cols);
                 self.dirty = true;
             }
         }
@@ -3144,6 +3156,7 @@ impl UiService {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let cols = text_area_cols(self.windows[index].controls[slot].w);
         let text = self
             .text_areas
             .iter()
@@ -3162,7 +3175,7 @@ impl UiService {
         }
         let pos = self.ensure_text_area(handle, id);
         let area = &mut self.text_areas[pos];
-        if !text_area_delete_selection(area, rows) {
+        if !text_area_delete_selection(area, rows, cols) {
             return;
         }
         let len = area.text.len() as u32;
@@ -3181,9 +3194,10 @@ impl UiService {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let cols = text_area_cols(self.windows[index].controls[slot].w);
         let pos = self.ensure_text_area(handle, id);
         let area = &mut self.text_areas[pos];
-        if !text_area_replace_with(area, &bytes, rows) {
+        if !text_area_replace_with(area, &bytes, rows, cols) {
             return;
         }
         let len = area.text.len() as u32;
@@ -3816,6 +3830,7 @@ impl UiService {
                                 }
                                 if !on_scrollbar {
                                     let rows = text_area_rows(self.windows[index].controls[slot].h);
+                                    let cols = text_area_cols(self.windows[index].controls[slot].w);
                                     let pos = self.ensure_text_area(handle, control.id);
                                     let caret = text_area_caret_at(
                                         &self.text_areas[pos],
@@ -3826,7 +3841,7 @@ impl UiService {
                                     let area = &mut self.text_areas[pos];
                                     area.caret = caret;
                                     area.anchor = caret;
-                                    adjust_text_area_scroll(area, rows);
+                                    adjust_text_area_scroll(area, rows, cols);
                                     self.text_drag = handle;
                                     self.text_drag_control = control.id;
                                     self.dirty = true;
@@ -4218,6 +4233,23 @@ impl UiService {
         let total = first_w + second_w + DIALOG_BUTTON_GAP as u32;
         let first_x = x + width as i32 - FILE_DIALOG_PAD as i32 - total as i32;
         let second_x = first_x + first_w as i32 + DIALOG_BUTTON_GAP;
+        let (buttons, button_count) = if dialog.overwrite {
+            (
+                [(0, first_x, first_w), (1, second_x, second_w), (0, 0, 0)],
+                2,
+            )
+        } else {
+            let new_w = text_cells(b"New folder") as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
+            let new_x = x + FILE_DIALOG_PAD as i32;
+            (
+                [
+                    (0, first_x, first_w),
+                    (1, second_x, second_w),
+                    (2, new_x, new_w),
+                ],
+                3,
+            )
+        };
         FileDialogLayout {
             x,
             y,
@@ -4233,7 +4265,8 @@ impl UiService {
             field_w: list_w,
             field_h: FILE_DIALOG_FIELD_H,
             button_y,
-            buttons: [(0, first_x, first_w), (1, second_x, second_w)],
+            buttons,
+            button_count,
         }
     }
 
@@ -4271,6 +4304,8 @@ impl UiService {
         dialog.selected = None;
         dialog.top = 0;
         dialog.name.clear();
+        dialog.caret = 0;
+        dialog.anchor = 0;
     }
 
     /// The current folder and name field joined into a volume path, or `None`
@@ -4351,6 +4386,49 @@ impl UiService {
         }
     }
 
+    /// Create a folder in the current folder of file dialog `index`. The folder
+    /// name comes from the name field, or is `new folder` when it is empty.
+    fn create_folder_in_dialog(&mut self, bus: &mut Bus, index: usize) {
+        if index >= self.file_dialogs.len() || self.file_dialogs[index].overwrite {
+            return;
+        }
+        let dialog = &self.file_dialogs[index];
+        let mut name = match String::from_utf8(dialog.name.clone()) {
+            Ok(name) => name,
+            Err(_) => return,
+        };
+        if name.is_empty() {
+            name = "new folder".to_string();
+        }
+        if name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+            return;
+        }
+        let dir = dialog.dir.clone();
+        let target = if dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{dir}/{name}")
+        };
+        if target.len() > FILE_PATH_MAX || bus.ui_stat(&target).is_ok() {
+            return;
+        }
+        if bus.ui_mkdir(&target).is_err() {
+            return;
+        }
+        self.file_dialog_load(bus, index);
+        let dialog = &mut self.file_dialogs[index];
+        if let Some(position) = dialog.entries.iter().position(|entry| entry.name == name) {
+            dialog.selected = Some(position);
+            if position >= FILE_DIALOG_ROWS {
+                dialog.top = position + 1 - FILE_DIALOG_ROWS;
+            }
+        }
+        dialog.name = name.into_bytes();
+        dialog.caret = dialog.name.len();
+        dialog.anchor = dialog.caret;
+        self.dirty = true;
+    }
+
     /// Choose the current target path for overwrite after the Yes answer.
     fn confirm_file_overwrite(&mut self, bus: &mut Bus, event_addr: u32, index: usize) {
         if let Some(target) = self.file_dialog_target(index) {
@@ -4424,9 +4502,74 @@ impl UiService {
             }
             return true;
         }
-        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+        if flags & key_flag::ALT != 0 {
             return true;
         }
+        if flags & key_flag::CTRL != 0 {
+            let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
+                character + 32
+            } else {
+                character
+            };
+            if key == b'a' as u32 {
+                let dialog = &mut self.file_dialogs[index];
+                dialog.anchor = 0;
+                dialog.caret = dialog.name.len();
+                self.dirty = true;
+            } else if key == b'c' as u32 {
+                let text = {
+                    let dialog = &self.file_dialogs[index];
+                    let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+                    if end > start {
+                        Some(String::from_utf8_lossy(&dialog.name[start..end]).into_owned())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(text) = text {
+                    self.clipboard_set(&text);
+                }
+            } else if key == b'x' as u32 {
+                let text = {
+                    let dialog = &self.file_dialogs[index];
+                    let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+                    if end > start {
+                        Some(String::from_utf8_lossy(&dialog.name[start..end]).into_owned())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(text) = text {
+                    if self.clipboard_set(&text) {
+                        let dialog = &mut self.file_dialogs[index];
+                        let (start, end) =
+                            text_selection(&dialog.name, dialog.anchor, dialog.caret);
+                        dialog.name.drain(start..end);
+                        dialog.caret = start;
+                        dialog.anchor = start;
+                        self.dirty = true;
+                    }
+                }
+            } else if key == b'v' as u32 {
+                if let Some(raw) = self.clipboard_get().ok() {
+                    let bytes = clean_single_line_paste(&raw);
+                    if !bytes.is_empty() {
+                        let dialog = &mut self.file_dialogs[index];
+                        let (start, end) =
+                            text_selection(&dialog.name, dialog.anchor, dialog.caret);
+                        if dialog.name.len() - (end - start) + bytes.len() <= FILE_PATH_MAX {
+                            dialog.name.drain(start..end);
+                            dialog.name.splice(start..start, bytes.iter().copied());
+                            dialog.caret = start + bytes.len();
+                            dialog.anchor = dialog.caret;
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let shift = flags & key_flag::SHIFT != 0;
         if code == key_code::ESCAPE {
             self.answer_file_dialog(bus, event_addr, index, None);
             return true;
@@ -4459,6 +4602,8 @@ impl UiService {
             let dialog = &mut self.file_dialogs[index];
             dialog.selected = Some(next);
             dialog.name = name;
+            dialog.caret = dialog.name.len();
+            dialog.anchor = dialog.caret;
             if next < dialog.top {
                 dialog.top = next;
             } else if next >= dialog.top + FILE_DIALOG_ROWS {
@@ -4467,16 +4612,95 @@ impl UiService {
             self.dirty = true;
             return true;
         }
-        if code == key_code::BACKSPACE {
+        if code == key_code::BACKSPACE || code == key_code::DELETE {
             let dialog = &mut self.file_dialogs[index];
-            if !dialog.name.is_empty() {
-                while let Some(byte) = dialog.name.pop() {
-                    if byte & 0xc0 != 0x80 {
-                        break;
-                    }
-                }
+            let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+            if end > start {
+                dialog.name.drain(start..end);
+                dialog.caret = start;
+                dialog.anchor = start;
                 self.dirty = true;
+            } else if code == key_code::BACKSPACE {
+                let caret = dialog.caret.min(dialog.name.len());
+                if caret > 0 {
+                    let start = prev_char_boundary(&dialog.name, caret);
+                    dialog.name.drain(start..caret);
+                    dialog.caret = start;
+                    dialog.anchor = start;
+                    self.dirty = true;
+                }
+            } else {
+                let caret = dialog.caret.min(dialog.name.len());
+                if caret < dialog.name.len() {
+                    let end = next_char_boundary(&dialog.name, caret);
+                    dialog.name.drain(caret..end);
+                    dialog.anchor = caret;
+                    self.dirty = true;
+                }
             }
+            return true;
+        }
+        if code == key_code::LEFT {
+            let dialog = &mut self.file_dialogs[index];
+            let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+            if !shift && end > start {
+                dialog.caret = start;
+                dialog.anchor = start;
+            } else {
+                if shift && dialog.anchor > dialog.name.len() {
+                    dialog.anchor = dialog.name.len();
+                }
+                let caret = dialog.caret.min(dialog.name.len());
+                dialog.caret = prev_char_boundary(&dialog.name, caret);
+                if !shift {
+                    dialog.anchor = dialog.caret;
+                }
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::RIGHT {
+            let dialog = &mut self.file_dialogs[index];
+            let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+            if !shift && end > start {
+                dialog.caret = end;
+                dialog.anchor = end;
+            } else {
+                if shift && dialog.anchor > dialog.name.len() {
+                    dialog.anchor = dialog.name.len();
+                }
+                let caret = dialog.caret.min(dialog.name.len());
+                dialog.caret = next_char_boundary(&dialog.name, caret);
+                if !shift {
+                    dialog.anchor = dialog.caret;
+                }
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::HOME {
+            let dialog = &mut self.file_dialogs[index];
+            if shift && dialog.anchor > dialog.name.len() {
+                dialog.anchor = dialog.name.len();
+            }
+            dialog.caret = 0;
+            if !shift {
+                dialog.anchor = 0;
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::END {
+            let dialog = &mut self.file_dialogs[index];
+            let len = dialog.name.len();
+            if shift && dialog.anchor > len {
+                dialog.anchor = len;
+            }
+            dialog.caret = len;
+            if !shift {
+                dialog.anchor = len;
+            }
+            self.dirty = true;
             return true;
         }
         if code == 0 {
@@ -4485,8 +4709,12 @@ impl UiService {
                     let mut buffer = [0u8; 4];
                     let bytes = character.encode_utf8(&mut buffer).as_bytes();
                     let dialog = &mut self.file_dialogs[index];
-                    if dialog.name.len() + bytes.len() <= FILE_PATH_MAX {
-                        dialog.name.extend_from_slice(bytes);
+                    let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
+                    if dialog.name.len() - (end - start) + bytes.len() <= FILE_PATH_MAX {
+                        dialog.name.drain(start..end);
+                        dialog.name.splice(start..start, bytes.iter().copied());
+                        dialog.caret = start + bytes.len();
+                        dialog.anchor = dialog.caret;
                         self.dirty = true;
                     }
                 }
@@ -4509,7 +4737,7 @@ impl UiService {
                 continue;
             }
             let mut hit = None;
-            for &(button, button_x, button_w) in &layout.buttons {
+            for &(button, button_x, button_w) in &layout.buttons[..layout.button_count] {
                 if mx >= button_x
                     && mx < button_x + button_w as i32
                     && my >= layout.button_y
@@ -4518,6 +4746,15 @@ impl UiService {
                     hit = Some(FileDialogClick::Button(button));
                     break;
                 }
+            }
+            if hit.is_none()
+                && !dialog.overwrite
+                && mx >= layout.field_x
+                && mx < layout.field_x + layout.field_w as i32
+                && my >= layout.field_y
+                && my < layout.field_y + layout.field_h as i32
+            {
+                hit = Some(FileDialogClick::Field(mx));
             }
             if hit.is_none()
                 && !dialog.overwrite
@@ -4586,9 +4823,23 @@ impl UiService {
                     match button {
                         0 => self.submit_file_dialog(bus, event_addr, index),
                         1 => self.answer_file_dialog(bus, event_addr, index, None),
+                        2 => self.create_folder_in_dialog(bus, index),
                         _ => {}
                     }
                 }
+            }
+            Some(FileDialogClick::Field(mx)) => {
+                if overwrite {
+                    return;
+                }
+                let layout = self.file_dialog_layout(&self.file_dialogs[index]);
+                let cols = text_field_cols(layout.field_w);
+                let dialog = &mut self.file_dialogs[index];
+                let (_, start_cell) = field_view(&dialog.name, dialog.caret, cols);
+                let clicked = ((mx - (layout.field_x + 4)) / 8).max(0) as usize;
+                dialog.caret = caret_at_cells(&dialog.name, start_cell.saturating_add(clicked));
+                dialog.anchor = dialog.caret;
+                self.dirty = true;
             }
             None => {}
         }
@@ -5414,15 +5665,50 @@ fn text_area_cols(w: u32) -> usize {
     (w.saturating_sub(2 + 2 * TEXT_AREA_PAD + SCROLLBAR_W) / 8).max(1) as usize
 }
 
-/// Number of lines in text area text. Empty text has one empty line.
-fn text_area_line_count(text: &[u8]) -> usize {
-    text.iter().filter(|&&byte| byte == b'\n').count() + 1
+/// Display rows of text area text after soft wrap at `cols` cells. Each row is
+/// a byte range without the line break. Empty text has one empty row.
+fn text_area_display_rows(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
+    let cols = cols.max(1);
+    let mut rows = Vec::new();
+    let mut line_start = 0usize;
+    loop {
+        let line_end = match text[line_start..].iter().position(|&byte| byte == b'\n') {
+            Some(offset) => line_start + offset,
+            None => text.len(),
+        };
+        let mut row_start = line_start;
+        let mut cells = 0usize;
+        let mut index = line_start;
+        while index < line_end {
+            let next = next_char_boundary(&text[..line_end], index);
+            let width = text_cells(&text[index..next]);
+            if index > row_start && cells + width > cols {
+                rows.push((row_start, index));
+                row_start = index;
+                cells = 0;
+            }
+            cells += width;
+            index = next;
+        }
+        rows.push((row_start, line_end));
+        if line_end >= text.len() {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+    rows
+}
+
+/// Number of display rows in text area text after soft wrap.
+fn text_area_line_count(text: &[u8], cols: usize) -> usize {
+    text_area_display_rows(text, cols).len()
 }
 
 fn text_area_scrollbar(control: &Control, area: &TextAreaState) -> Option<ScrollGeom> {
+    let cols = text_area_cols(control.w);
     scroll_geom(
         control.h,
-        text_area_line_count(&area.text) as u32,
+        text_area_line_count(&area.text, cols) as u32,
         text_area_rows(control.h) as u32,
         area.top_line as u32,
     )
@@ -5449,30 +5735,37 @@ fn text_area_line_end(text: &[u8], pos: usize) -> usize {
     end
 }
 
-fn text_area_caret_line(text: &[u8], caret: usize) -> usize {
-    text[..caret.min(text.len())]
-        .iter()
-        .filter(|&&byte| byte == b'\n')
-        .count()
-}
-
-fn text_area_caret_col(text: &[u8], caret: usize) -> usize {
+/// Display row and column of a caret after soft wrap at `cols` cells.
+fn text_area_caret_row_col(text: &[u8], caret: usize, cols: usize) -> (usize, usize) {
     let caret = caret.min(text.len());
-    let start = text_area_line_start(text, caret);
-    text_cells(&text[start..caret])
+    let rows = text_area_display_rows(text, cols);
+    for (index, &(start, end)) in rows.iter().enumerate() {
+        if caret < start {
+            return (index, 0);
+        }
+        let continues = rows.get(index + 1).is_some_and(|&(next_start, _)| {
+            next_start == end && end < text.len() && text[end] != b'\n'
+        });
+        if caret < end || (caret == end && !continues) {
+            return (index, text_cells(&text[start..caret]));
+        }
+    }
+    let last = rows.len().saturating_sub(1);
+    let start = rows.get(last).map(|row| row.0).unwrap_or(0);
+    (last, text_cells(&text[start..caret]))
 }
 
-/// Keep the caret line inside the visible rows of the text area and keep
-/// the top line inside the text.
-fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize) {
-    let line = text_area_caret_line(&area.text, area.caret);
-    if line < area.top_line {
-        area.top_line = line;
+/// Keep the caret row inside the visible rows of the text area and keep
+/// the top row inside the text.
+fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize, cols: usize) {
+    let (row, _) = text_area_caret_row_col(&area.text, area.caret, cols);
+    if row < area.top_line {
+        area.top_line = row;
     }
-    if rows > 0 && line >= area.top_line + rows {
-        area.top_line = line + 1 - rows;
+    if rows > 0 && row >= area.top_line + rows {
+        area.top_line = row + 1 - rows;
     }
-    let max_top = text_area_line_count(&area.text).saturating_sub(rows);
+    let max_top = text_area_line_count(&area.text, cols).saturating_sub(rows);
     if area.top_line > max_top {
         area.top_line = max_top;
     }
@@ -5480,14 +5773,14 @@ fn adjust_text_area_scroll(area: &mut TextAreaState, rows: usize) {
 
 /// Insert bytes at the caret and move the caret after them. Returns false
 /// when the text area has no room.
-fn text_area_insert(area: &mut TextAreaState, bytes: &[u8], rows: usize) -> bool {
+fn text_area_insert(area: &mut TextAreaState, bytes: &[u8], rows: usize, cols: usize) -> bool {
     if area.text.len() + bytes.len() > TEXT_AREA_TEXT_MAX {
         return false;
     }
     let caret = area.caret.min(area.text.len());
     area.text.splice(caret..caret, bytes.iter().copied());
     area.caret = caret + bytes.len();
-    adjust_text_area_scroll(area, rows);
+    adjust_text_area_scroll(area, rows, cols);
     true
 }
 
@@ -5501,7 +5794,12 @@ fn text_selection(text: &[u8], anchor: usize, caret: usize) -> (usize, usize) {
 
 /// Replace the selected text area text with `bytes` and move the caret after
 /// them. Returns false when the text area has no room.
-fn text_area_replace_with(area: &mut TextAreaState, bytes: &[u8], rows: usize) -> bool {
+fn text_area_replace_with(
+    area: &mut TextAreaState,
+    bytes: &[u8],
+    rows: usize,
+    cols: usize,
+) -> bool {
     let (start, end) = text_selection(&area.text, area.anchor, area.caret);
     if area.text.len() - (end - start) + bytes.len() > TEXT_AREA_TEXT_MAX {
         return false;
@@ -5511,7 +5809,7 @@ fn text_area_replace_with(area: &mut TextAreaState, bytes: &[u8], rows: usize) -
         area.caret = start;
     }
     area.anchor = area.caret;
-    let inserted = text_area_insert(area, bytes, rows);
+    let inserted = text_area_insert(area, bytes, rows, cols);
     if inserted {
         area.anchor = area.caret;
     }
@@ -5519,7 +5817,7 @@ fn text_area_replace_with(area: &mut TextAreaState, bytes: &[u8], rows: usize) -
 }
 
 /// Delete the selected text area text. Returns false when nothing is selected.
-fn text_area_delete_selection(area: &mut TextAreaState, rows: usize) -> bool {
+fn text_area_delete_selection(area: &mut TextAreaState, rows: usize, cols: usize) -> bool {
     let (start, end) = text_selection(&area.text, area.anchor, area.caret);
     if end <= start {
         return false;
@@ -5527,7 +5825,7 @@ fn text_area_delete_selection(area: &mut TextAreaState, rows: usize) -> bool {
     area.text.drain(start..end);
     area.caret = start;
     area.anchor = start;
-    adjust_text_area_scroll(area, rows);
+    adjust_text_area_scroll(area, rows, cols);
     true
 }
 
@@ -5585,51 +5883,42 @@ fn text_area_caret_at(
     client_x: i32,
     client_y: i32,
 ) -> usize {
+    let cols = text_area_cols(control.w);
     let rel_y = client_y - (control.y + 1);
     let row = if rel_y < 0 {
         0
     } else {
         (rel_y / TEXT_AREA_ROW_H as i32) as usize
     };
-    let target_line = area.top_line + row;
     let text = &area.text;
-    let mut start = 0usize;
-    let mut current = 0usize;
-    while current < target_line {
-        match text[start..].iter().position(|&byte| byte == b'\n') {
-            Some(offset) => {
-                start += offset + 1;
-                current += 1;
-            }
-            None => break,
-        }
-    }
-    let end = text_area_line_end(text, start);
+    let rows = text_area_display_rows(text, cols);
+    let target = area.top_line + row;
+    let (start, end) = rows
+        .get(target)
+        .copied()
+        .unwrap_or((text.len(), text.len()));
     let clicked = ((client_x - (control.x + 1 + TEXT_AREA_PAD as i32)) / 8).max(0) as usize;
     start + caret_at_cells(&text[start..end], clicked)
 }
 
-/// Move the caret one line up or down and keep its column if the target
-/// line is long enough.
-fn text_area_move_vertical(area: &mut TextAreaState, down: bool) {
-    let caret = area.caret.min(area.text.len());
-    let start = text_area_line_start(&area.text, caret);
-    let column = text_cells(&area.text[start..caret]);
-    let target_start = if down {
-        let end = text_area_line_end(&area.text, caret);
-        if end >= area.text.len() {
-            return;
-        }
-        end + 1
+/// Move the caret one display row up or down and keep its column if the
+/// target row is long enough.
+fn text_area_move_vertical(area: &mut TextAreaState, down: bool, cols: usize) {
+    let rows = text_area_display_rows(&area.text, cols);
+    let (current, column) = text_area_caret_row_col(&area.text, area.caret, cols);
+    let target = if down {
+        current + 1
     } else {
-        if start == 0 {
+        if current == 0 {
             return;
         }
-        text_area_line_start(&area.text, start - 1)
+        current - 1
     };
-    let target_end = text_area_line_end(&area.text, target_start);
-    let offset = caret_at_cells(&area.text[target_start..target_end], column);
-    area.caret = target_start + offset;
+    let Some(&(start, end)) = rows.get(target) else {
+        return;
+    };
+    let offset = caret_at_cells(&area.text[start..end], column);
+    area.caret = start + offset;
 }
 
 /// Move a list's scroll position so the selected item stays visible.
@@ -6240,28 +6529,17 @@ fn draw_control(
                     list.text(inner_x, inner_y, draw::gray(9), visible);
                 }
             } else {
-                let top_line = area.map(|area| area.top_line).unwrap_or(0);
-                let mut line_start = 0usize;
-                for _ in 0..top_line {
-                    match text[line_start..].iter().position(|&byte| byte == b'\n') {
-                        Some(offset) => line_start += offset + 1,
-                        None => {
-                            line_start = text.len();
-                            break;
-                        }
-                    }
-                }
-                for row in 0..rows {
-                    if line_start > text.len() {
-                        break;
-                    }
-                    let line_end = match text[line_start..].iter().position(|&byte| byte == b'\n') {
-                        Some(offset) => line_start + offset,
-                        None => text.len(),
-                    };
+                let display_rows = text_area_display_rows(text, cols);
+                let top_row = area
+                    .map(|area| area.top_line)
+                    .unwrap_or(0)
+                    .min(display_rows.len().saturating_sub(1));
+                for (row, &(line_start, line_end)) in
+                    display_rows.iter().enumerate().skip(top_row).take(rows)
+                {
                     let line = &text[line_start..line_end];
                     let visible = truncate_utf8_cells(line, cols);
-                    let line_y = inner_y + (row as i32) * TEXT_AREA_ROW_H as i32;
+                    let line_y = inner_y + ((row - top_row) as i32) * TEXT_AREA_ROW_H as i32;
                     if focused {
                         if let Some(area) = area {
                             let (sel_start, sel_end) =
@@ -6286,20 +6564,17 @@ fn draw_control(
                     if !visible.is_empty() {
                         list.text(inner_x, line_y, theme.control_fg, visible);
                     }
-                    if line_end >= text.len() {
-                        break;
-                    }
-                    line_start = line_end + 1;
                 }
                 if focused {
                     if let Some(area) = area {
                         let caret = area.caret.min(area.text.len());
-                        let caret_line = text_area_caret_line(&area.text, caret);
-                        let col = text_area_caret_col(&area.text, caret);
-                        if caret_line >= top_line && caret_line - top_line < rows && col < cols {
+                        let (caret_row, caret_col) =
+                            text_area_caret_row_col(&area.text, caret, cols);
+                        if caret_row >= top_row && caret_row - top_row < rows {
+                            let col = caret_col.min(cols);
                             let caret_x = inner_x + (col as i32) * 8;
                             let caret_y =
-                                inner_y + ((caret_line - top_line) as i32) * TEXT_AREA_ROW_H as i32;
+                                inner_y + ((caret_row - top_row) as i32) * TEXT_AREA_ROW_H as i32;
                             list.fill(caret_x, caret_y, 2, 16, theme.control_fg);
                         }
                     }
@@ -6565,6 +6840,7 @@ struct DialogLayout {
 enum FileDialogClick {
     Row(usize),
     Button(u32),
+    Field(i32),
 }
 
 struct FileDialogLayout {
@@ -6582,12 +6858,15 @@ struct FileDialogLayout {
     field_w: u32,
     field_h: u32,
     button_y: i32,
-    buttons: [(u32, i32, u32); 2],
+    buttons: [(u32, i32, u32); 3],
+    button_count: usize,
 }
 
 fn file_dialog_button_label(dialog: &FileDialog, button: u32) -> &'static [u8] {
     if dialog.overwrite {
         if button == 0 { b"Yes" } else { b"No" }
+    } else if button == 2 {
+        b"New folder"
     } else if dialog.kind == FILE_DIALOG_OPEN {
         if button == 0 { b"Open" } else { b"Cancel" }
     } else {
@@ -6788,13 +7067,36 @@ fn draw_file_dialog(
         } else {
             (field, theme.control_fg)
         };
-        let caret = field.len();
+        let caret = dialog.caret.min(field.len());
         let (start, start_cell) = field_view(field, caret, cols);
+        if !field.is_empty() {
+            let anchor = dialog.anchor.min(field.len());
+            let (sel_start, sel_end) = text_selection(field, anchor, caret);
+            if sel_end > sel_start {
+                let start_col = text_cells(&field[..sel_start])
+                    .saturating_sub(start_cell)
+                    .min(cols);
+                let end_col = text_cells(&field[..sel_end])
+                    .saturating_sub(start_cell)
+                    .min(cols);
+                if end_col > start_col {
+                    list.fill(
+                        layout.field_x + padding as i32 + (start_col as i32) * 8,
+                        text_y,
+                        ((end_col - start_col) as u32) * 8,
+                        16,
+                        draw::gray(11),
+                    );
+                }
+            }
+        }
         let visible = truncate_utf8_cells(&display[start..], cols);
         if !visible.is_empty() {
             list.text(layout.field_x + padding as i32, text_y, color, visible);
         }
-        let col = text_cells(field).saturating_sub(start_cell).min(cols);
+        let col = text_cells(&field[..caret])
+            .saturating_sub(start_cell)
+            .min(cols);
         list.fill(
             layout.field_x + padding as i32 + col as i32 * 8,
             text_y,
@@ -6803,7 +7105,7 @@ fn draw_file_dialog(
             theme.control_fg,
         );
     }
-    for &(button, button_x, button_w) in &layout.buttons {
+    for &(button, button_x, button_w) in &layout.buttons[..layout.button_count] {
         let focused = button as usize == focus;
         let border = if focused {
             theme.control_fg
@@ -6919,8 +7221,17 @@ mod tests {
             text_field_caret_at(&control, text_x + 20 * 8, cols),
             text.len()
         );
-        assert_eq!(text_area_caret_col("A\nはじ".as_bytes(), 5), 2);
-        assert_eq!(text_area_caret_col("A\nはじ".as_bytes(), 8), 4);
+        assert_eq!(text_area_caret_row_col("A\nはじ".as_bytes(), 5, 12), (1, 2));
+        assert_eq!(text_area_caret_row_col("A\nはじ".as_bytes(), 8, 12), (1, 4));
+        let wrap = b"abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(
+            text_area_display_rows(wrap, 10),
+            vec![(0, 10), (10, 20), (20, 26)]
+        );
+        assert_eq!(text_area_caret_row_col(wrap, 10, 10), (1, 0));
+        assert_eq!(text_area_caret_row_col(wrap, 20, 10), (2, 0));
+        assert_eq!(text_area_caret_row_col(wrap, 26, 10), (2, 6));
+        assert_eq!(text_area_display_rows(b"ab\n", 10), vec![(0, 2), (3, 3)]);
     }
 
     #[test]
@@ -8601,6 +8912,24 @@ mod tests {
             Err(sver_vm::FileError::NotFound)
         }
 
+        fn mkdir(&mut self, path: &str) -> Result<(), sver_vm::FileError> {
+            if path.is_empty()
+                || self.dirs.iter().any(|dir| dir == path)
+                || self.files.iter().any(|(name, _)| name == path)
+            {
+                return Err(sver_vm::FileError::Io);
+            }
+            let parent = match path.rfind('/') {
+                Some(position) => &path[..position],
+                None => "",
+            };
+            if !parent.is_empty() && !self.dirs.iter().any(|dir| dir == parent) {
+                return Err(sver_vm::FileError::NotFound);
+            }
+            self.dirs.push(path.to_string());
+            Ok(())
+        }
+
         fn list(&mut self, path: &str) -> Result<Vec<sver_vm::DirEntry>, sver_vm::FileError> {
             let prefix = if path.is_empty() {
                 String::new()
@@ -8903,6 +9232,155 @@ mod tests {
             path_request(&mut machine, &mut ui, &mut req_index, 64),
             ERR_BAD_COMMAND
         );
+    }
+
+    #[test]
+    fn service_file_dialog_name_edit_and_new_folder() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.set_host_files(Box::new(MockFiles {
+            dirs: vec!["apps".to_string(), "apps/editor".to_string()],
+            files: vec![("apps/editor/main.rs".to_string(), b"fn main() {}".to_vec())],
+        }));
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        let mut data = Vec::new();
+        data.extend_from_slice(b"Open");
+        data.extend_from_slice(b"editor");
+        write_stage_text(&mut machine, stage_addr, &data);
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::FILE_DIALOG;
+        words[1] = 1;
+        words[2] = handle;
+        words[3] = FILE_DIALOG_OPEN;
+        words[4] = 4;
+        words[5] = 6;
+        words[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+
+        // Typing, arrows, Backspace and Shift+Right selection in the name field.
+        for byte in b"abcd" {
+            push_key(&mut machine, &mut ui, key_event(*byte as u32, 0, 0));
+        }
+        assert_eq!(ui.file_dialogs[0].name, b"abcd");
+        assert_eq!(ui.file_dialogs[0].caret, 4);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::LEFT, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::LEFT, 0));
+        assert_eq!(ui.file_dialogs[0].caret, 2);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"acd");
+        assert_eq!(ui.file_dialogs[0].caret, 1);
+        push_key(&mut machine, &mut ui, key_event(b'X' as u32, 0, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"aXcd");
+        assert_eq!(ui.file_dialogs[0].caret, 2);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::RIGHT, key_flag::SHIFT),
+        );
+        assert_eq!(ui.file_dialogs[0].anchor, 2);
+        assert_eq!(ui.file_dialogs[0].caret, 3);
+        // Ctrl+A selects all; typing replaces the selection.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(ui.file_dialogs[0].anchor, 0);
+        assert_eq!(ui.file_dialogs[0].caret, 4);
+        push_key(&mut machine, &mut ui, key_event(b'z' as u32, 0, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"z");
+        assert_eq!(ui.file_dialogs[0].caret, 1);
+
+        // A click in the name field moves the caret.
+        let layout = ui.file_dialog_layout(&ui.file_dialogs[0]);
+        let field_x = (layout.field_x + 4) as u32;
+        let field_y = (layout.field_y + 6) as u32;
+        machine
+            .bus
+            .push_mouse_sample(field_x, field_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(field_x, field_y, 0);
+        machine.bus.set_mouse(field_x, field_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.file_dialogs[0].caret, 0);
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, 0));
+        assert_eq!(ui.file_dialogs[0].name, b"az");
+        assert_eq!(ui.file_dialogs[0].caret, 1);
+
+        // New folder uses the name field, adds the folder and selects it.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+        for byte in b"made" {
+            push_key(&mut machine, &mut ui, key_event(*byte as u32, 0, 0));
+        }
+        let layout = ui.file_dialog_layout(&ui.file_dialogs[0]);
+        let (_, button_x, button_w) = layout.buttons[..layout.button_count]
+            .iter()
+            .find(|&&(button, _, _)| button == 2)
+            .copied()
+            .unwrap();
+        let click_x = (button_x + button_w as i32 / 2) as u32;
+        let click_y = (layout.button_y + DIALOG_BUTTON_H as i32 / 2) as u32;
+        machine
+            .bus
+            .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(click_x, click_y, 0);
+        machine.bus.set_mouse(click_x, click_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor");
+        let names: Vec<&str> = ui.file_dialogs[0]
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["..", "made", "main.rs"]);
+        assert_eq!(ui.file_dialogs[0].name, b"made");
+        assert_eq!(ui.file_dialogs[0].selected, Some(1));
+        assert_eq!(ui.file_dialogs[0].caret, 4);
+        // Enter opens the new folder.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor/made");
+        assert!(ui.file_dialogs[0].name.is_empty());
+        // An empty name makes a folder called `new folder`.
+        machine
+            .bus
+            .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(click_x, click_y, 0);
+        machine.bus.set_mouse(click_x, click_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        let names: Vec<&str> = ui.file_dialogs[0]
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["..", "new folder"]);
+        assert_eq!(ui.file_dialogs[0].name, b"new folder");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(ui.file_dialogs[0].dir, "apps/editor/made/new folder");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ESCAPE, 0));
+        assert!(ui.file_dialogs.is_empty());
     }
 
     #[test]
@@ -10007,7 +10485,8 @@ mod tests {
         assert_eq!(area.name, "Write");
         assert_eq!(area.value, String::from_utf8(big.clone()).unwrap());
         assert_eq!((area.x, area.y, area.w, area.h), (49, 64, 120, 50));
-        assert_eq!(area.text_scroll, Some((6, 0)));
+        // Six lines of 50 characters wrap at 12 columns into 30 rows.
+        assert_eq!(area.text_scroll, Some((30, 0)));
         assert!(!area.focus);
 
         // Focus moves the caret to the end (last line, column 50).
@@ -10047,18 +10526,18 @@ mod tests {
             ui.snapshot()[0].controls[0].value,
             String::from_utf8(expected.clone()).unwrap()
         );
-        // Caret line 6 with 3 rows visible scrolls the view to line 4.
+        // Caret row 30 with 3 rows visible scrolls the view to row 28.
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
-        assert_eq!((area.caret, area.top_line), (308, 4));
-        assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((7, 4)));
+        assert_eq!((area.caret, area.top_line), (308, 28));
+        assert_eq!(ui.snapshot()[0].controls[0].text_scroll, Some((31, 28)));
         // Backspace deletes the new character.
         push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
         let event = last_event(&machine, event_addr);
         assert_eq!(event, [handle, WINDOW_EVENT_CHANGE, 6, 307, 0]);
-        // Up moves to the same column on the previous line; Home and Delete.
+        // Up moves to the same column on the previous wrapped row.
         push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
         let area = find_text_area(&ui.text_areas, handle, 6).unwrap();
-        assert_eq!(area.caret, 255);
+        assert_eq!(area.caret, 303);
         // Ctrl+S is not used by the area and goes to the app as a key event.
         let ctrl_s = key_event(b's' as u32, 0, key_flag::CTRL);
         push_key(&mut machine, &mut ui, ctrl_s);

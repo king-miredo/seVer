@@ -1049,6 +1049,24 @@ impl HostFiles for ImageFiles {
         Ok(())
     }
 
+    fn mkdir(&mut self, path: &str) -> Result<(), FileError> {
+        let parts = path_parts(path, false)?;
+        let (name, parent_parts) = parts.split_last().ok_or(FileError::BadPath)?;
+        let parent = self.resolve_dir_parts(parent_parts)?;
+        let mut entries = self.read_dir_entries(parent)?;
+        if entries.iter().any(|(entry_name, _)| entry_name == name) {
+            return Err(FileError::Io);
+        }
+        let new_node = self.alloc_node(FileKind::Dir)?;
+        entries.push((name.to_string(), new_node));
+        if let Err(error) = self.write_dir_entries(parent, &mut entries) {
+            let node = self.read_node(new_node)?;
+            let _ = self.free_node(new_node, &node);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn delete(&mut self, path: &str) -> Result<(), FileError> {
         let parts = path_parts(path, false)?;
         let (name, parent_parts) = parts.split_last().ok_or(FileError::BadPath)?;
@@ -1282,6 +1300,17 @@ mod tests {
         let temp = TempPath::new("nested.img");
         let mut image = ImageFiles::open_or_create(temp.str()).unwrap();
         image.ensure_directory("sub").unwrap();
+        image.mkdir("made").unwrap();
+        assert_eq!(
+            image.stat("made"),
+            Ok(FileStat {
+                kind: FileKind::Dir,
+                size: 0
+            })
+        );
+        assert_eq!(image.mkdir("made"), Err(FileError::Io));
+        assert!(image.mkdir("missing/x").is_err());
+        assert_eq!(image.mkdir(""), Err(FileError::BadPath));
         image.create("sub/b.txt").unwrap();
         let handle = image.open("sub/b.txt", true).unwrap();
         image.write(handle, b"nested").unwrap();

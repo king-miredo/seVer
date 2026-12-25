@@ -175,6 +175,17 @@ impl HostFiles for MountedFiles {
         }
     }
 
+    fn mkdir(&mut self, path: &str) -> Result<(), FileError> {
+        valid_path(path, false)?;
+        match route(path) {
+            Target::Share(target_path) => self.share.mkdir(target_path),
+            Target::Base(target_path) => match self.base.as_mut() {
+                Some(base) => base.mkdir(target_path),
+                None => Err(FileError::Io),
+            },
+        }
+    }
+
     fn delete(&mut self, path: &str) -> Result<(), FileError> {
         valid_path(path, false)?;
         match route(path) {

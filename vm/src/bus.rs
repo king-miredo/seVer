@@ -616,6 +616,14 @@ impl Bus {
         }
     }
 
+    /// Create a volume folder for the host UI service (file dialogs).
+    pub fn ui_mkdir(&mut self, path: &str) -> Result<(), FileError> {
+        match self.files.as_mut() {
+            Some(files) => files.mkdir(path),
+            None => Err(FileError::Io),
+        }
+    }
+
     pub fn ram_size(&self) -> usize {
         self.ram.len()
     }
