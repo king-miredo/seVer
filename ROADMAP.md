@@ -18,8 +18,9 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - Milestone 11 (usability plan) is in progress. Items 1-4 (host frame clock,
   budget check and tuning, host file dialog, layout kit) and resizable windows
   with the host theme table are done. Small bug fixes from the 2026-12-25 notes
-  are done. C API headers are next, then item 5 (theme settings and live
-  changes, sliders, picker dialogs).
+  are done. The Shell, Files and Editor redo (item 6) is done. Next is item 5
+  (theme settings and live changes, sliders, picker dialogs), with the C API
+  headers updated in the same work.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Bouncing Balls,
   Breakout and Resource Monitor. All are `no_std` Rust apps built with
   `sver-sdk`.
@@ -126,7 +127,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [x] 4. Layout kit: row and column containers (kinds 10 and 11), 8-word `control_set` descriptor with parent, padding, spacing and anchors, Tab/Shift+Tab focus in creation order, arrow keys stay in one control. Overflow is allowed; anchors apply to free controls, not stack children. Verified by runner and ABI tests (stacking, nesting, overflow, parent checks, container removal, Tab wrap) and an Xvfb run of a layout test app (column and row stacking, button click, Tab and Shift+Tab focus).
 - [x] Resizable windows and host theme table: chrome sizes and colors in one host `Theme` table with classic defaults; edge and corner drag with a 4px inner hit zone; `window_create` resize word and minimum client size; client surface resize in place; anchors applied on client size changes with container relayout; `WINDOW_EVENT_RESIZE` (11), `window_get_size` (52) and `request::WINDOW_GET_SIZE` (25); Editor resizable with anchored controls. Verified by runner and ABI tests (edge drags, limits, dialog block, anchors, stack relayout, size query, theme geometry) and an Xvfb run of Editor (right, bottom and left edge drags with anchored controls and background redraw). Top, corner and minimum-size drags were not clicked in a window.
 - [ ] 5. Theme settings keys and live theme changes (`theme_preview` (51), `theme_set` (50) and `request::SET_THEME` (21)), desktop/theme keys in `settings`; the host theme table with defaults is built; `SETTINGS_MAX` 256 to 512; slider control kind 9 with `control_set_slider` (47), `control_get_slider` (48) and `control_set_slider_value` (49); gray and RGB picker dialog kinds 3 and 4 with a 5-word dialog descriptor.
-- [ ] 6. Redo Shell, Files and Editor on the layout kit and file dialog; Editor keeps a changed flag, asks to save when a close event arrives while changed, and wraps long lines; file dialog name field gets caret movement and selection, and a new-folder button.
+- [x] 6. Redo Shell, Files and Editor on the layout kit and file dialog; Editor keeps a changed flag, asks to save when a close event arrives while changed, and wraps long lines; file dialog name field gets caret movement and selection, and a new-folder button. Shell and Files use column/row containers; Editor buttons sit in an anchored row container; the text area soft-wraps long lines; Editor asks Yes/No/Cancel before closing while changed; the file dialog name field edits with clicks, arrows, Home/End, Shift and Ctrl keys and has a `New folder` button (host `HostFiles::mkdir`, verified on folder and image). Verified by 99 runner tests and Xvfb runs: Shell `help` with echo; Files `New`; Editor wrapped long line, close prompt with No and Yes (saved file changed) and `Open` dialog; `New folder` made `mydir` in the dialog. Save as, Ctrl+S and rename were not clicked in a window.
 - [ ] 7. Launcher overlay on Super with a text filter and recent apps; manifest `category`; categories in the `seVer` task bar menu; manifest `icon` and 16x16 4bpp icon files, stock icons and `sver app build` copying the icon; rename `Apps` to `seVer` with `Settings`, `About` and `Quit`; graceful Quit.
 - [ ] 8. Window menu and per-window integer zoom in the compositor (1x to 4x, only zooms that fit above the task bar); mouse input maps back to client coordinates.
 - [ ] 9. One Settings app with pages Display, Desktop & Theme, Apps and About; Keep/Revert preview after 10 seconds; Monitor stays its own app.
@@ -155,4 +156,4 @@ sll:
 
 ## Next step
 
-Next: update the C API headers, then milestone 11 item 5 (theme settings and live changes, sliders and pickers), before the Shell, Files and Editor redo (item 6). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: milestone 11 item 5 (theme settings and live changes, sliders and pickers) together with the C API header sync. Then item 7 (launcher, categories, icons, `seVer` menu). Host window placement is deferred. Pi Zero runs are lower priority now.

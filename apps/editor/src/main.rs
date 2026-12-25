@@ -9,9 +9,11 @@
 
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::input::{event_character, event_flags, key_flag};
-use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
+use sver_sdk::abi::syscall::{
+    self, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, ERR_NOT_FOUND, is_error,
+};
 use sver_sdk::abi::ui::anchor;
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, TEXT_AREA};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, ROW, TEXT_AREA};
 use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
@@ -28,6 +30,7 @@ const STATUS_ID: u32 = 2;
 const SAVE_ID: u32 = 3;
 const TEXT_ID: u32 = 4;
 const OPEN_ID: u32 = 5;
+const BUTTON_ROW_ID: u32 = 10;
 const MENU_SAVE: u32 = 1;
 const MENU_CLOSE: u32 = 2;
 const MENU_OPEN: u32 = 3;
@@ -43,6 +46,10 @@ struct Editor {
     status_len: usize,
     /// Kind of the open file dialog, or `DIALOG_NONE`.
     dialog: u32,
+    /// True after an edit that is not saved yet.
+    changed: bool,
+    /// True while the close confirm dialog is open.
+    close_asked: bool,
 }
 
 /// Longest prefix of `bytes` up to `max` bytes that ends on a UTF-8 boundary.
@@ -64,6 +71,8 @@ impl Editor {
             status: [0; STATUS_MAX],
             status_len: 0,
             dialog: DIALOG_NONE,
+            changed: false,
+            close_asked: false,
         }
     }
 
@@ -102,6 +111,7 @@ impl Editor {
     }
 
     fn load(&mut self) {
+        self.changed = false;
         let mut stat = [0u8; 8];
         let result = syscall::file_stat(&self.path[..self.path_len], &mut stat);
         if result == ERR_NOT_FOUND {
@@ -159,15 +169,15 @@ impl Editor {
         self.clear_status();
     }
 
-    fn save(&mut self) {
+    fn save(&mut self) -> bool {
         if syscall::file_create(&self.path[..self.path_len]) != 0 {
             self.set_status(b"save failed");
-            return;
+            return false;
         }
         let fd = syscall::file_open(&self.path[..self.path_len], true);
         if is_error(fd) {
             self.set_status(b"save failed");
-            return;
+            return false;
         }
         let mut offset = 0usize;
         while offset < self.len {
@@ -175,15 +185,61 @@ impl Editor {
             if is_error(count) || count == 0 {
                 let _ = syscall::file_close(fd);
                 self.set_status(b"save failed");
-                return;
+                return false;
             }
             offset += count as usize;
         }
         if syscall::file_close(fd) != 0 {
             self.set_status(b"save failed");
-            return;
+            return false;
         }
+        self.changed = false;
         self.set_status(b"saved");
+        true
+    }
+
+    /// Close the window, or ask first when there are unsaved changes.
+    /// Returns true when the view must refresh.
+    fn request_close(&mut self, window: &Window) -> bool {
+        if !self.changed {
+            syscall::exit(0);
+        }
+        if self.close_asked {
+            return false;
+        }
+        let buttons = DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL;
+        if window
+            .confirm(b"Save changes", b"Save changes before closing?", buttons)
+            .is_ok()
+        {
+            self.close_asked = true;
+            true
+        } else {
+            self.set_status(b"dialog failed");
+            true
+        }
+    }
+
+    /// Handle the answer to the close confirm dialog. Returns true when the
+    /// view must refresh.
+    fn handle_dialog(&mut self, window: &Window, button: u32) -> bool {
+        if !self.close_asked {
+            return false;
+        }
+        self.close_asked = false;
+        match button {
+            DIALOG_BUTTON_YES => {
+                if self.save() {
+                    syscall::exit(0);
+                }
+                true
+            }
+            DIALOG_BUTTON_NO => syscall::exit(0),
+            _ => {
+                self.clear_status();
+                true
+            }
+        }
     }
 
     /// Open the host file dialog for Open or Save as.
@@ -232,7 +288,7 @@ impl Editor {
         if kind == syscall::FILE_DIALOG_OPEN {
             self.load();
         } else {
-            self.save();
+            let _ = self.save();
         }
         true
     }
@@ -255,7 +311,7 @@ impl Editor {
             if flags & key_flag::SHIFT != 0 {
                 self.begin_dialog(window, syscall::FILE_DIALOG_SAVE);
             } else {
-                self.save();
+                let _ = self.save();
             }
             return true;
         }
@@ -320,7 +376,6 @@ pub extern "C" fn sver_main() -> ! {
     let path_anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP;
     let area_anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
     let status_anchors = anchor::LEFT | anchor::RIGHT | anchor::BOTTOM;
-    let button_anchors = anchor::RIGHT | anchor::BOTTOM;
     let _ = window.control_set_desc(
         ControlDesc::anchored(LABEL, PATH_ID, 8, 4, 384, 16, path_anchors),
         b"",
@@ -333,12 +388,16 @@ pub extern "C" fn sver_main() -> ! {
         ControlDesc::anchored(LABEL, STATUS_ID, 8, 222, 272, 16, status_anchors),
         b"",
     );
+    // The Open and Save buttons sit in one anchored row container.
+    let mut buttons = ControlDesc::container(ROW, BUTTON_ROW_ID, 288, 220, 100, 20, 0, 4);
+    buttons.anchors = anchor::RIGHT | anchor::BOTTOM;
+    let _ = window.control_set_desc(buttons, b"");
     let _ = window.control_set_desc(
-        ControlDesc::anchored(BUTTON, OPEN_ID, 288, 220, 48, 20, button_anchors),
+        ControlDesc::child(BUTTON, OPEN_ID, 48, 20, BUTTON_ROW_ID),
         b"Open",
     );
     let _ = window.control_set_desc(
-        ControlDesc::anchored(BUTTON, SAVE_ID, 340, 220, 48, 20, button_anchors),
+        ControlDesc::child(BUTTON, SAVE_ID, 48, 20, BUTTON_ROW_ID),
         b"Save",
     );
     // Draw the window background once; the host draws the controls.
@@ -358,7 +417,12 @@ pub extern "C" fn sver_main() -> ! {
         let mut changed = false;
         loop {
             match window.next_event() {
-                Ok(Some(Event::Close)) => syscall::exit(0),
+                Ok(Some(Event::Close)) => {
+                    if editor.request_close(&window) {
+                        editor.show_status(&window);
+                    }
+                    changed = true;
+                }
                 Ok(Some(Event::Resize { width, height })) => {
                     if !draw_background(&mut list, handle, width, height) {
                         syscall::exit(1);
@@ -370,6 +434,7 @@ pub extern "C" fn sver_main() -> ! {
                         match window.control_get_text(TEXT_ID, &mut editor.text) {
                             Ok(count) => {
                                 editor.len = count;
+                                editor.changed = true;
                                 editor.set_status(b"modified");
                             }
                             Err(_) => editor.set_status(b"read failed"),
@@ -380,7 +445,7 @@ pub extern "C" fn sver_main() -> ! {
                 }
                 Ok(Some(Event::Press { control, .. })) => {
                     if control == SAVE_ID {
-                        editor.save();
+                        let _ = editor.save();
                         editor.show_status(&window);
                         changed = true;
                     } else if control == OPEN_ID {
@@ -403,13 +468,19 @@ pub extern "C" fn sver_main() -> ! {
                         changed = true;
                     }
                 }
+                Ok(Some(Event::Dialog { button })) => {
+                    if editor.handle_dialog(&window, button) {
+                        editor.show_status(&window);
+                        changed = true;
+                    }
+                }
                 Ok(Some(Event::Menu { id })) => {
                     if id == MENU_OPEN {
                         editor.begin_dialog(&window, syscall::FILE_DIALOG_OPEN);
                         editor.show_status(&window);
                         changed = true;
                     } else if id == MENU_SAVE {
-                        editor.save();
+                        let _ = editor.save();
                         editor.show_status(&window);
                         changed = true;
                     } else if id == MENU_SAVE_AS {
@@ -417,7 +488,10 @@ pub extern "C" fn sver_main() -> ! {
                         editor.show_status(&window);
                         changed = true;
                     } else if id == MENU_CLOSE {
-                        syscall::exit(0);
+                        if editor.request_close(&window) {
+                            editor.show_status(&window);
+                            changed = true;
+                        }
                     }
                 }
                 Ok(Some(_)) => {}

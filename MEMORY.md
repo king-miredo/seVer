@@ -168,6 +168,16 @@ that makes a note stale.
   the field sends `WINDOW_EVENT_PRESS`. Button and text area clicks still send
   press events. The Shell uses Change on its output text area to restore the
   output (read-only).
+- App layout (2026-12-25, item 6): Shell has a column container at (4,4,432,264),
+  padding 0, spacing 2, with OUT_ID text area 432x242 and INPUT_ID field
+  432x20. Files has a column (4,4,352,232), padding 2, spacing 2 with path
+  label 348x16, list 348x170, button row 348x20 spacing 4 and status 348x16;
+  buttons are children of row id 11. Editor keeps anchored free controls for
+  path, text area and status, and puts Open/Save in an anchored row container
+  id 10 at (288,220,100,20), spacing 4, anchors RIGHT|BOTTOM. Editor
+  `changed` is set on every text Change and cleared on load/save; close box
+  and File > Close call `request_close` (confirm Yes/No/Cancel) and the
+  dialog answer comes as `Event::Dialog`.
 - `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `e2ced68`.
   Milestone 11 item 5 raises `SETTINGS_MAX` to 512 with the theme keys.
 - `sver app` JSON parsing handles `\u` surrogate pairs.

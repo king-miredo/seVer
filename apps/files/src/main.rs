@@ -11,8 +11,8 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::input::{event_character, event_code, event_flags, key_code, key_flag};
 use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST};
-use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::abi::ui::control_kind::{BUTTON, COLUMN, LABEL, LIST, ROW};
+use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
@@ -22,6 +22,8 @@ const MAX_ENTRIES: usize = 64;
 const LIST_BYTES: usize = 4096;
 const PATH_MAX: usize = 256;
 const STATUS_MAX: usize = 43;
+const ROOT_ID: u32 = 10;
+const BUTTON_ROW_ID: u32 = 11;
 const PATH_ID: u32 = 1;
 const LIST_ID: u32 = 2;
 const STATUS_ID: u32 = 3;
@@ -405,13 +407,38 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    let _ = window.control_set(LABEL, PATH_ID, 8, 4, 344, 16, b"/");
-    let _ = window.control_set(LIST, LIST_ID, 4, 24, 352, 172, b"Empty folder");
-    let _ = window.control_set(BUTTON, OPEN_ID, 8, 200, 56, 20, b"Open");
-    let _ = window.control_set(BUTTON, UP_ID, 72, 200, 48, 20, b"Up");
-    let _ = window.control_set(BUTTON, NEW_ID, 128, 200, 48, 20, b"New");
-    let _ = window.control_set(BUTTON, DELETE_ID, 184, 200, 64, 20, b"Delete");
-    let _ = window.control_set(LABEL, STATUS_ID, 8, 222, 344, 16, HINT);
+    // Column: path label, list, button row, status label. The buttons sit in
+    // one row container so their spacing is set in one place.
+    let root = ControlDesc::container(COLUMN, ROOT_ID, 4, 4, 352, 232, 2, 2);
+    let _ = window.control_set_desc(root, b"");
+    let _ = window.control_set_desc(ControlDesc::child(LABEL, PATH_ID, 348, 16, ROOT_ID), b"/");
+    let _ = window.control_set_desc(
+        ControlDesc::child(LIST, LIST_ID, 348, 170, ROOT_ID),
+        b"Empty folder",
+    );
+    let mut row = ControlDesc::child(ROW, BUTTON_ROW_ID, 348, 20, ROOT_ID);
+    row.spacing = 4;
+    let _ = window.control_set_desc(row, b"");
+    let _ = window.control_set_desc(
+        ControlDesc::child(BUTTON, OPEN_ID, 56, 20, BUTTON_ROW_ID),
+        b"Open",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::child(BUTTON, UP_ID, 48, 20, BUTTON_ROW_ID),
+        b"Up",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::child(BUTTON, NEW_ID, 48, 20, BUTTON_ROW_ID),
+        b"New",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::child(BUTTON, DELETE_ID, 64, 20, BUTTON_ROW_ID),
+        b"Delete",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::child(LABEL, STATUS_ID, 348, 16, ROOT_ID),
+        HINT,
+    );
     // Draw the window background once; the host draws the controls.
     list.begin(handle);
     list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));

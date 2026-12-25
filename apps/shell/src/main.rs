@@ -11,20 +11,19 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::file::{FILE_LIST_HEADER_BYTES, list_entry_bytes};
 use sver_sdk::abi::syscall::{self, ERR_BAD_PATH, ERR_NOT_FOUND, ERR_TOO_SMALL, is_error};
-use sver_sdk::abi::ui::{CONTROL_TEXT_MAX, control_kind};
-use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::abi::ui::control_kind::{COLUMN, TEXT_AREA, TEXT_FIELD};
+use sver_sdk::abi::ui::CONTROL_TEXT_MAX;
+use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 440;
 const WIN_H: u16 = 272;
+const ROOT_ID: u32 = 10;
 const OUT_ID: u32 = 1;
 const INPUT_ID: u32 = 2;
-const OUT_X: u16 = 4;
-const OUT_Y: u16 = 4;
 const OUT_W: u16 = 432;
 const OUT_H: u16 = 242;
-const INPUT_Y: u16 = 248;
 const INPUT_H: u16 = 20;
 /// Visible columns in the output text area, with room for the scrollbar.
 const OUT_COLS: usize = 48;
@@ -628,14 +627,15 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    let _ = window.control_set(control_kind::TEXT_AREA, OUT_ID, OUT_X, OUT_Y, OUT_W, OUT_H, b"");
-    let _ = window.control_set(
-        control_kind::TEXT_FIELD,
-        INPUT_ID,
-        4,
-        INPUT_Y,
-        OUT_W,
-        INPUT_H,
+    // One column stacks the output area above the command line.
+    let root = ControlDesc::container(COLUMN, ROOT_ID, 4, 4, 432, OUT_H + 2 + INPUT_H, 0, 2);
+    let _ = window.control_set_desc(root, b"");
+    let _ = window.control_set_desc(
+        ControlDesc::child(TEXT_AREA, OUT_ID, OUT_W, OUT_H, ROOT_ID),
+        b"",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::child(TEXT_FIELD, INPUT_ID, OUT_W, INPUT_H, ROOT_ID),
         b"type a command",
     );
     // Draw the window background once; the host draws the controls.
