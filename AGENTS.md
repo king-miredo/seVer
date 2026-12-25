@@ -11,7 +11,7 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 ## Principles
 
 - **No silent scope widening.** The user's request sets the scope. Ask before you do more.
-- **Ideas must not get dropped.** When you notice a problem or idea outside the task, list it at the end of your reply under "Not done / things I noticed". Add worth-keeping design ideas to `IDEAS.md`.
+- **Ideas must not get dropped.** When you notice a problem or idea outside the task, list it at the end of your reply under "Not done / things I noticed". Add worth-keeping design ideas to `IDEAS.md`. If you think "not asked" about something during a task, treat it as an `IDEAS.md` candidate. Add it at the end of `IDEAS.md` unless it is clearly useless.
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.

@@ -20,7 +20,9 @@ that makes a note stale.
   agent text goes below the line.
 - `IDEAS.md` is append-only for agents: add ideas at the end, never remove or
   reword them. The user decides. The user does not want design ideas only in
-  MEMORY or chat.
+  MEMORY or chat. When a thought says "not asked", that is usually an
+  `IDEAS.md` candidate; add it at the end unless it is clearly useless (user,
+  2026-12-24).
 - `seVer-design-doc` moved to the untracked `old-docs/` folder on 2026-12-24
   (last changed 2026-12-20). Do not edit files in `old-docs/`.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/` and `tmp/` stay untracked.
