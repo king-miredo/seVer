@@ -18,7 +18,8 @@ use sver_abi::syscall::{
     FILE_DIALOG_SAVE, WINDOW_EVENT_BYTES, WINDOW_TITLE_MAX, is_error,
 };
 use sver_abi::ui::{
-    CONTROL_ID_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
+    CONTROL_ID_MAX, CONTROL_SET_ANCHORS_WORD, CONTROL_SET_PADDING_WORD, CONTROL_SET_PARENT_WORD,
+    CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
     FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
@@ -580,6 +581,8 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::TEXT_AREA
         || kind == control_kind::CHECKBOX
         || kind == control_kind::RADIO
+        || kind == control_kind::ROW
+        || kind == control_kind::COLUMN
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -595,8 +598,8 @@ pub fn control_set(
     if label_len as usize > CONTROL_TEXT_MAX {
         return ERR_BAD_COMMAND;
     }
-    let mut desc = [0u32; 4];
-    if !crate::copy_user_bytes(root_pa, desc_ptr, 16, desc.as_mut_ptr() as *mut u8) {
+    let mut desc = [0u32; 8];
+    if !crate::copy_user_bytes(root_pa, desc_ptr, 32, desc.as_mut_ptr() as *mut u8) {
         return ERR_BAD_BUFFER;
     }
     let kind = desc[0];
@@ -631,6 +634,10 @@ pub fn control_set(
         wh,
     );
     words[REQUEST_HEADER_WORDS] = stage_addr();
+    words[CONTROL_SET_PARENT_WORD] = desc[4];
+    words[CONTROL_SET_PADDING_WORD] = desc[5];
+    words[CONTROL_SET_SPACING_WORD] = desc[6];
+    words[CONTROL_SET_ANCHORS_WORD] = desc[7];
     if post_and_wait(&words) == 1 {
         0
     } else {

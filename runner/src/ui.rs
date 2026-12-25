@@ -22,13 +22,14 @@ use sver_vm::syscall::{
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
-    APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
+    APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_SET_ANCHORS_WORD, CONTROL_SET_PADDING_WORD,
+    CONTROL_SET_PARENT_WORD, CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
     DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
     LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
     MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
-    UI_EVENT_RING, UI_REQUEST_RING, app_table_entry_offset, control_kind, event_slot_offset,
-    request, request_slot_offset, system_event, text_mode,
+    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_kind,
+    event_slot_offset, request, request_slot_offset, system_event, text_mode,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
@@ -90,6 +91,18 @@ struct Control {
     /// Radio group of a radio. Radios in one window with the same group
     /// number form one group.
     group: u32,
+    /// Parent row or column control id, or 0 for a free control.
+    parent: u32,
+    /// Padding in pixels inside a row or column container.
+    padding: u32,
+    /// Spacing in pixels between children of a row or column container.
+    spacing: u32,
+    /// Anchor bits from `anchor`. Stored for client area resize; stack
+    /// children ignore them.
+    #[allow(dead_code)]
+    anchors: u32,
+    /// Creation order for stacking and Tab focus. An update keeps the order.
+    order: u32,
 }
 
 /// Items, selection and scroll position of one list control.
@@ -179,6 +192,11 @@ impl Control {
             anchor: 0,
             checked: false,
             group: 0,
+            parent: 0,
+            padding: 0,
+            spacing: 0,
+            anchors: 0,
+            order: 0,
         }
     }
 }
@@ -258,6 +276,7 @@ struct Window {
     order: u32,
     controls: [Control; CONTROL_MAX],
     focus_control: u32,
+    next_control_order: u32,
     menubar: Menubar,
 }
 
@@ -279,6 +298,7 @@ impl Window {
             order: 0,
             controls: [Control::empty(); CONTROL_MAX],
             focus_control: 0,
+            next_control_order: 0,
             menubar: Menubar::empty(),
         }
     }
@@ -702,6 +722,8 @@ impl UiService {
                     control_kind::TEXT_AREA => "text_area",
                     control_kind::CHECKBOX => "checkbox",
                     control_kind::RADIO => "radio",
+                    control_kind::ROW => "row",
+                    control_kind::COLUMN => "column",
                     _ => "unknown",
                 };
                 let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
@@ -1080,6 +1102,72 @@ impl UiService {
         changed
     }
 
+    /// Remove control `id` and all its descendants. Returns true when the
+    /// control existed.
+    fn remove_control_tree(&mut self, handle: u32, id: u32) -> bool {
+        let Some(index) = self.find_window(handle) else {
+            return false;
+        };
+        if find_control(&self.windows[index], id).is_none() {
+            return false;
+        }
+        let mut ids = Vec::new();
+        collect_control_tree(&self.windows[index], id, &mut ids);
+        let window = &mut self.windows[index];
+        for &control_id in &ids {
+            if let Some(slot) = find_control(window, control_id) {
+                window.controls[slot].used = false;
+            }
+            if window.focus_control == control_id {
+                window.focus_control = 0;
+            }
+            self.lists
+                .retain(|list| !(list.window == handle && list.control == control_id));
+            self.scrolls
+                .retain(|state| !(state.window == handle && state.control == control_id));
+            self.text_areas
+                .retain(|area| !(area.window == handle && area.control == control_id));
+            if self.scroll_drag == handle && self.scroll_drag_control == control_id {
+                self.scroll_drag = 0;
+            }
+            if self.text_drag == handle && self.text_drag_control == control_id {
+                self.text_drag = 0;
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Move the focused control forward or back in creation order. Skips
+    /// labels and containers and wraps around.
+    fn focus_step(&mut self, index: usize, backward: bool) {
+        let window = &self.windows[index];
+        let mut controls: Vec<(u32, u32)> = (0..CONTROL_MAX)
+            .filter_map(|slot| {
+                let control = &window.controls[slot];
+                if control.used && control_focusable(control.kind) {
+                    Some((control.order, control.id))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if controls.is_empty() {
+            return;
+        }
+        controls.sort_by_key(|&(order, _)| order);
+        let current = window.focus_control;
+        let next_id = match controls.iter().position(|&(_, id)| id == current) {
+            Some(pos) if backward => controls[(pos + controls.len() - 1) % controls.len()].1,
+            Some(pos) => controls[(pos + 1) % controls.len()].1,
+            None if backward => controls[controls.len() - 1].1,
+            None => controls[0].1,
+        };
+        if let Some(slot) = find_control(&self.windows[index], next_id) {
+            self.focus_control_slot(index, slot);
+        }
+    }
+
     /// Focus a window and one of its controls. A text field caret moves to the
     /// end of the value.
     fn focus_control_slot(&mut self, index: usize, slot: usize) {
@@ -1456,6 +1544,10 @@ impl UiService {
                 let w = wh & 0xffff;
                 let h = wh >> 16;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
+                let parent = words[CONTROL_SET_PARENT_WORD];
+                let padding = words[CONTROL_SET_PADDING_WORD];
+                let spacing = words[CONTROL_SET_SPACING_WORD];
+                let anchors = words[CONTROL_SET_ANCHORS_WORD];
                 let mut value = 0u32;
                 if let Some(index) = self.find_window(handle) {
                     let window = &mut self.windows[index];
@@ -1466,13 +1558,31 @@ impl UiService {
                         || kind == control_kind::SCROLL_AREA
                         || kind == control_kind::TEXT_AREA
                         || kind == control_kind::CHECKBOX
-                        || kind == control_kind::RADIO;
-                    let fits = w > 0
-                        && h > 0
-                        && x as u32 + w <= window.client_w
-                        && y as u32 + h <= window.client_h;
-                    if valid_kind && id != 0 && id <= CONTROL_ID_MAX && fits {
+                        || kind == control_kind::RADIO
+                        || kind == control_kind::ROW
+                        || kind == control_kind::COLUMN;
+                    let fits = if parent == 0 {
+                        w > 0
+                            && h > 0
+                            && x as u32 + w <= window.client_w
+                            && y as u32 + h <= window.client_h
+                    } else {
+                        w > 0 && h > 0
+                    };
+                    let layout_valid = padding <= 0xffff
+                        && spacing <= 0xffff
+                        && anchors & !anchor::MASK == 0
+                        && parent_allowed(window, id, kind, parent);
+                    if valid_kind && id != 0 && id <= CONTROL_ID_MAX && fits && layout_valid {
                         let existing = find_control(window, id);
+                        let order = match existing {
+                            Some(existing_slot) => window.controls[existing_slot].order,
+                            None => {
+                                let order = window.next_control_order;
+                                window.next_control_order = order.wrapping_add(1);
+                                order
+                            }
+                        };
                         let slot = existing.or_else(|| free_control(window));
                         if let Some(slot) = slot {
                             let mut text = [0u8; CONTROL_TEXT_MAX];
@@ -1507,6 +1617,11 @@ impl UiService {
                             control.y = y;
                             control.w = w;
                             control.h = h;
+                            control.parent = parent;
+                            control.padding = padding;
+                            control.spacing = spacing;
+                            control.anchors = anchors;
+                            control.order = order;
                             control.text = text;
                             control.text_len = text_len;
                             if !keep_checked {
@@ -1534,13 +1649,7 @@ impl UiService {
                                 self.text_areas
                                     .retain(|area| !(area.window == handle && area.control == id));
                             }
-                            let focusable = kind == control_kind::BUTTON
-                                || kind == control_kind::TEXT_FIELD
-                                || kind == control_kind::LIST
-                                || kind == control_kind::SCROLL_AREA
-                                || kind == control_kind::TEXT_AREA
-                                || kind == control_kind::CHECKBOX
-                                || kind == control_kind::RADIO;
+                            let focusable = control_focusable(kind);
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -1557,6 +1666,7 @@ impl UiService {
                                     }
                                 }
                             }
+                            relayout_window(window);
                             self.dirty = true;
                             value = 1;
                         }
@@ -1566,27 +1676,11 @@ impl UiService {
             }
             request::CONTROL_REMOVE => {
                 let id = words[3];
-                let mut value = 0u32;
-                if let Some(index) = self.find_window(handle) {
-                    let window = &mut self.windows[index];
-                    if let Some(slot) = find_control(window, id) {
-                        window.controls[slot].used = false;
-                        if window.focus_control == id {
-                            window.focus_control = 0;
-                        }
-                        self.lists
-                            .retain(|list| !(list.window == handle && list.control == id));
-                        self.scrolls
-                            .retain(|state| !(state.window == handle && state.control == id));
-                        self.text_areas
-                            .retain(|area| !(area.window == handle && area.control == id));
-                        if self.scroll_drag == handle && self.scroll_drag_control == id {
-                            self.scroll_drag = 0;
-                        }
-                        self.dirty = true;
-                        value = 1;
-                    }
-                }
+                let value = if self.remove_control_tree(handle, id) {
+                    1
+                } else {
+                    0
+                };
                 Reply { token: 0, value }
             }
             request::CONTROL_GET_TEXT => {
@@ -3176,6 +3270,14 @@ impl UiService {
                 }
                 if let Some(file_index) = self.file_dialog_index_for_window(handle) {
                     self.handle_file_dialog_key(file_index, event, bus, event_addr);
+                    continue;
+                }
+                let tab_flags = event_flags(event);
+                if tab_flags & key_flag::RELEASED == 0
+                    && event_code(event) == key_code::TAB
+                    && tab_flags & (key_flag::CTRL | key_flag::ALT) == 0
+                {
+                    self.focus_step(index, tab_flags & key_flag::SHIFT != 0);
                     continue;
                 }
                 let focus_id = self.windows[index].focus_control;
@@ -5233,6 +5335,134 @@ fn find_control(window: &Window, id: u32) -> Option<usize> {
 
 fn free_control(window: &Window) -> Option<usize> {
     (0..CONTROL_MAX).find(|&slot| !window.controls[slot].used)
+}
+
+fn is_container(kind: u32) -> bool {
+    kind == control_kind::ROW || kind == control_kind::COLUMN
+}
+
+/// True when a control of `kind` can take keyboard focus.
+fn control_focusable(kind: u32) -> bool {
+    kind == control_kind::BUTTON
+        || kind == control_kind::TEXT_FIELD
+        || kind == control_kind::LIST
+        || kind == control_kind::SCROLL_AREA
+        || kind == control_kind::TEXT_AREA
+        || kind == control_kind::CHECKBOX
+        || kind == control_kind::RADIO
+}
+
+/// Check the parent rules for control `id`. The parent must be an existing
+/// row or column in the same window, cannot be `id`, and must not form a
+/// cycle. A control with children cannot change to a non-container kind.
+fn parent_allowed(window: &Window, id: u32, kind: u32, parent: u32) -> bool {
+    if parent > CONTROL_ID_MAX {
+        return false;
+    }
+    if !is_container(kind)
+        && (0..CONTROL_MAX).any(|slot| {
+            let control = &window.controls[slot];
+            control.used && control.parent == id && control.id != id
+        })
+    {
+        return false;
+    }
+    if parent == 0 {
+        return true;
+    }
+    if parent == id {
+        return false;
+    }
+    let mut current = parent;
+    for _ in 0..=CONTROL_MAX {
+        if current == id {
+            return false;
+        }
+        if current == 0 {
+            return true;
+        }
+        let Some(slot) = find_control(window, current) else {
+            return false;
+        };
+        let control = &window.controls[slot];
+        if current == parent && !is_container(control.kind) {
+            return false;
+        }
+        current = control.parent;
+    }
+    false
+}
+
+/// Recompute child rectangles for every row and column in `window`. Children
+/// stack in creation order; overflow is allowed.
+fn relayout_window(window: &mut Window) {
+    let mut roots: Vec<(u32, usize)> = (0..CONTROL_MAX)
+        .filter(|&slot| {
+            let control = &window.controls[slot];
+            control.used && control.parent == 0 && is_container(control.kind)
+        })
+        .map(|slot| (window.controls[slot].order, slot))
+        .collect();
+    roots.sort_by_key(|&(order, _)| order);
+    for (_, slot) in roots {
+        layout_container_children(window, slot, 0);
+    }
+}
+
+fn layout_container_children(window: &mut Window, slot: usize, depth: u32) {
+    if depth as usize >= CONTROL_MAX {
+        return;
+    }
+    let control = window.controls[slot];
+    if !control.used || !is_container(control.kind) {
+        return;
+    }
+    let id = control.id;
+    let is_row = control.kind == control_kind::ROW;
+    let (container_x, container_y) = (control.x, control.y);
+    let padding = control.padding as i32;
+    let spacing = control.spacing as i32;
+    let mut children: Vec<(u32, usize)> = (0..CONTROL_MAX)
+        .filter(|&child| {
+            let child_control = &window.controls[child];
+            child_control.used && child_control.parent == id && child_control.id != id
+        })
+        .map(|child| (window.controls[child].order, child))
+        .collect();
+    children.sort_by_key(|&(order, _)| order);
+    let mut cursor = if is_row {
+        container_x + padding
+    } else {
+        container_y + padding
+    };
+    for (_, child) in children {
+        let w = window.controls[child].w as i32;
+        let h = window.controls[child].h as i32;
+        if is_row {
+            window.controls[child].x = cursor;
+            window.controls[child].y = container_y + padding;
+            cursor += w + spacing;
+        } else {
+            window.controls[child].x = container_x + padding;
+            window.controls[child].y = cursor;
+            cursor += h + spacing;
+        }
+        layout_container_children(window, child, depth + 1);
+    }
+}
+
+/// Collect control `id` and all its descendants into `out`.
+fn collect_control_tree(window: &Window, id: u32, out: &mut Vec<u32>) {
+    if out.len() >= CONTROL_MAX || out.contains(&id) {
+        return;
+    }
+    out.push(id);
+    for slot in 0..CONTROL_MAX {
+        let control = &window.controls[slot];
+        if control.used && control.parent == id && control.id != id {
+            collect_control_tree(window, control.id, out);
+        }
+    }
 }
 
 /// Turn off the radios in `group`, except radio `except`.
@@ -10539,5 +10769,486 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         let value = reply_value(&machine, request_addr);
         assert!((1..=48).contains(&value), "frame_ms gave {value}");
+    }
+
+    #[test]
+    fn layout_kit_stacks_children_and_tab_follows_creation_order() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event, key_flag};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (200u32 << 16) | 300;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+        let mut req_index = 1u32;
+
+        #[allow(clippy::too_many_arguments)]
+        let set = |machine: &mut Machine,
+                   ui: &mut UiService,
+                   req_index: &mut u32,
+                   kind: u32,
+                   id: u32,
+                   x: u16,
+                   y: u16,
+                   w: u16,
+                   h: u16,
+                   parent: u32,
+                   padding: u32,
+                   spacing: u32,
+                   anchors: u32|
+         -> u32 {
+            write_stage_text(machine, stage_addr, b"");
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = kind;
+            words[4] = id;
+            words[5] = ((y as u32) << 16) | x as u32;
+            words[6] = ((h as u32) << 16) | w as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            words[CONTROL_SET_PARENT_WORD] = parent;
+            words[CONTROL_SET_PADDING_WORD] = padding;
+            words[CONTROL_SET_SPACING_WORD] = spacing;
+            words[CONTROL_SET_ANCHORS_WORD] = anchors;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        let rect = |ui: &UiService, id: u32| {
+            let slot = find_control(&ui.windows[0], id).expect("control missing");
+            let c = &ui.windows[0].controls[slot];
+            (c.x, c.y, c.w, c.h)
+        };
+
+        // Row container at (10, 20), 200x40, padding 4, spacing 6.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::ROW,
+                1,
+                10,
+                20,
+                200,
+                40,
+                0,
+                4,
+                6,
+                0
+            ),
+            1
+        );
+        // Children stack left to right in creation order.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                2,
+                99,
+                99,
+                30,
+                16,
+                1,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LABEL,
+                3,
+                99,
+                99,
+                20,
+                16,
+                1,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                4,
+                99,
+                99,
+                40,
+                16,
+                1,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(rect(&ui, 2), (14, 24, 30, 16));
+        assert_eq!(rect(&ui, 3), (50, 24, 20, 16));
+        assert_eq!(rect(&ui, 4), (76, 24, 40, 16));
+        // Overflow is allowed: a wide child still succeeds and extends past
+        // the row edge.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                5,
+                0,
+                0,
+                180,
+                16,
+                1,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(rect(&ui, 5), (122, 24, 180, 16));
+
+        // A column nested in the row places its own children.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::COLUMN,
+                6,
+                0,
+                0,
+                40,
+                80,
+                1,
+                2,
+                3,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                7,
+                0,
+                0,
+                20,
+                14,
+                6,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        let (col_x, col_y, _, _) = rect(&ui, 6);
+        assert_eq!(rect(&ui, 7), (col_x + 2, col_y + 2, 20, 14));
+
+        // Layout values and parent rules are checked.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                8,
+                0,
+                0,
+                20,
+                14,
+                99,
+                0,
+                0,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                8,
+                0,
+                0,
+                20,
+                14,
+                3,
+                0,
+                0,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::ROW,
+                1,
+                10,
+                20,
+                200,
+                40,
+                1,
+                4,
+                6,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::ROW,
+                1,
+                10,
+                20,
+                200,
+                40,
+                6,
+                4,
+                6,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                8,
+                0,
+                0,
+                20,
+                14,
+                1,
+                0,
+                0,
+                16
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                8,
+                0,
+                0,
+                20,
+                14,
+                1,
+                70000,
+                0,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                1,
+                0,
+                0,
+                20,
+                14,
+                0,
+                0,
+                0,
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::ROW,
+                1,
+                10,
+                20,
+                200,
+                40,
+                0,
+                4,
+                6,
+                anchor::LEFT
+            ),
+            1
+        );
+        assert_eq!(rect(&ui, 2), (14, 24, 30, 16));
+
+        // Removing a container removes its children too.
+        let remove =
+            |machine: &mut Machine, ui: &mut UiService, req_index: &mut u32, id: u32| -> u32 {
+                let mut words = [0u32; REQUEST_WORDS];
+                words[0] = request::CONTROL_REMOVE;
+                words[1] = 1;
+                words[2] = handle;
+                words[3] = id;
+                write_request(machine, request_addr, *req_index, &words);
+                *req_index += 1;
+                let _ = ui.service(&mut machine.bus, 0);
+                reply_value(machine, request_addr)
+            };
+        assert_eq!(remove(&mut machine, &mut ui, &mut req_index, 1), 1);
+        for id in 1..=7u32 {
+            assert!(find_control(&ui.windows[0], id).is_none());
+        }
+        assert_eq!(remove(&mut machine, &mut ui, &mut req_index, 1), 0);
+
+        // Tab order follows creation order and skips labels and containers.
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::LABEL,
+                20,
+                8,
+                8,
+                80,
+                16,
+                0,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::ROW,
+                21,
+                8,
+                28,
+                200,
+                40,
+                0,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                22,
+                0,
+                0,
+                40,
+                16,
+                21,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_FIELD,
+                23,
+                0,
+                0,
+                80,
+                18,
+                21,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        assert_eq!(
+            set(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                24,
+                0,
+                0,
+                40,
+                16,
+                21,
+                0,
+                0,
+                0
+            ),
+            1
+        );
+        let focused = |ui: &UiService| ui.windows[0].focus_control;
+        assert_eq!(focused(&ui), 0);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(focused(&ui), 22);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(focused(&ui), 23);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(focused(&ui), 24);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(focused(&ui), 22);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::SHIFT),
+        );
+        assert_eq!(focused(&ui), 24);
+        // Arrow keys stay in the focused control.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::RIGHT, 0));
+        assert_eq!(focused(&ui), 24);
     }
 }

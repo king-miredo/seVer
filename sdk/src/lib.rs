@@ -290,6 +290,87 @@ mod imp {
         },
     }
 
+    /// Full descriptor for `Window::control_set_desc`.
+    ///
+    /// A control with `parent` 0 uses its own `x`, `y`, `w` and `h`. A control
+    /// with a non-zero `parent` is a child of that row or column; the stack
+    /// layout ignores its `x` and `y`. `padding` and `spacing` apply to a row
+    /// or column container. `anchors` uses the bits in `abi::ui::anchor`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ControlDesc {
+        pub kind: u32,
+        pub id: u32,
+        pub x: u16,
+        pub y: u16,
+        pub w: u16,
+        pub h: u16,
+        pub parent: u32,
+        pub padding: u16,
+        pub spacing: u16,
+        pub anchors: u32,
+    }
+
+    impl ControlDesc {
+        /// A fixed control with no parent, padding, spacing or anchors.
+        pub const fn fixed(kind: u32, id: u32, x: u16, y: u16, w: u16, h: u16) -> Self {
+            Self {
+                kind,
+                id,
+                x,
+                y,
+                w,
+                h,
+                parent: 0,
+                padding: 0,
+                spacing: 0,
+                anchors: 0,
+            }
+        }
+
+        /// A child of row or column `parent`. The stack places it; x and y
+        /// are ignored.
+        pub const fn child(kind: u32, id: u32, w: u16, h: u16, parent: u32) -> Self {
+            Self {
+                kind,
+                id,
+                x: 0,
+                y: 0,
+                w,
+                h,
+                parent,
+                padding: 0,
+                spacing: 0,
+                anchors: 0,
+            }
+        }
+
+        /// A row or column container with its own rectangle, edge padding
+        /// and spacing between children.
+        pub const fn container(
+            kind: u32,
+            id: u32,
+            x: u16,
+            y: u16,
+            w: u16,
+            h: u16,
+            padding: u16,
+            spacing: u16,
+        ) -> Self {
+            Self {
+                kind,
+                id,
+                x,
+                y,
+                w,
+                h,
+                parent: 0,
+                padding,
+                spacing,
+                anchors: 0,
+            }
+        }
+    }
+
     /// A handle to one app window.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Window {
@@ -328,8 +409,9 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
-        /// Create or update a control. `kind` is a `abi::ui::control_kind`
-        /// value; `id` is 1 to 65535. The rectangle is in client coordinates.
+        /// Create or update a fixed control. `kind` is a
+        /// `abi::ui::control_kind` value; `id` is 1 to 65535. The rectangle is
+        /// in client coordinates.
         #[allow(clippy::too_many_arguments)]
         pub fn control_set(
             &self,
@@ -342,6 +424,23 @@ mod imp {
             label: &[u8],
         ) -> Result<(), u32> {
             let result = syscall::control_set(self.handle, kind, id, x, y, w, h, label);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Create or update a control from a full descriptor. Use this for a
+        /// row or column container, or for a child of one.
+        pub fn control_set_desc(&self, desc: ControlDesc, label: &[u8]) -> Result<(), u32> {
+            let words = [
+                desc.kind,
+                desc.id,
+                ((desc.y as u32) << 16) | desc.x as u32,
+                ((desc.h as u32) << 16) | desc.w as u32,
+                desc.parent,
+                desc.padding as u32,
+                desc.spacing as u32,
+                desc.anchors,
+            ];
+            let result = syscall::control_set_desc(self.handle, words, label);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 

@@ -8,16 +8,16 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-24)
+## Current status (2026-12-25)
 
-- Runner, VM, kernel and apps work. Tests pass (92 runner, 27 ABI). The runner
+- Runner, VM, kernel and apps work. Tests pass (93 runner, 28 ABI). The runner
   runs a RISC-V VM with a gray or color screen, SDL3 window with pixel scale
   and fullscreen, folder or image volumes, a shared host folder at `host`, and
   the host UI service (windows, task bar, controls, dialogs, file dialog,
   menus and input).
-- Milestone 11 (usability plan) is in progress. Items 1-3 (host frame clock,
-  budget check and tuning, host file dialog) are done. Item 4 (layout kit) is
-  next.
+- Milestone 11 (usability plan) is in progress. Items 1-4 (host frame clock,
+  budget check and tuning, host file dialog, layout kit) are done. Item 5
+  (theme table, sliders, picker dialogs) is next.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Bouncing Balls,
   Breakout and Resource Monitor. All are `no_std` Rust apps built with
   `sver-sdk`.
@@ -121,7 +121,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [x] 1. Host frame clock: `frame_ms` (44), `request::FRAME_MS` (22) and one display clock with show deadlines. `--clockspeed` chunks are one frame of the same clock. Balls and Breakout wait on `frame_ms`. Verified under Xvfb: Balls 60.0/s (16.66 ms mean), Breakout 59.8/s (16.72 ms mean).
 - [x] 2. Runner `--time-limit <seconds>` and `scripts/budget-check.sh`; `--warmup <seconds>`; stats show the user/kernel instruction split. Tuning brought Balls and Breakout to 60.0 fps at `--clockspeed 4M` (both about 16.7 ms mean); all six other stock apps ran cleanly. Verified 2026-12-24.
 - [x] 3. Host file dialog: `file_dialog` (45), `request::FILE_DIALOG` (23), `WINDOW_EVENT_FILE_DIALOG` (10), `file_dialog_path` (46) and `request::FILE_DIALOG_PATH` (24). Starts in the app folder, lists volume files and `host/` while a share is mounted, has a list, a name field and an overwrite confirm on save; no new-folder button. Verified by runner and ABI tests and an Xvfb Editor check (Open button, row click, load). Save as and overwrite were not clicked in a window.
-- [ ] 4. Layout kit: row and column containers (kinds 10 and 11), 8-word `control_set` descriptor with parent, padding, spacing and anchors, Tab/Shift+Tab focus in creation order, arrow keys stay in one control.
+- [x] 4. Layout kit: row and column containers (kinds 10 and 11), 8-word `control_set` descriptor with parent, padding, spacing and anchors, Tab/Shift+Tab focus in creation order, arrow keys stay in one control. Overflow is allowed; anchors apply to free controls, not stack children. Verified by runner and ABI tests (stacking, nesting, overflow, parent checks, container removal, Tab wrap) and an Xvfb run of a layout test app (column and row stacking, button click, Tab and Shift+Tab focus).
 - [ ] 5. Theme table in the host UI service and desktop/theme keys in `settings`; `SETTINGS_MAX` 256 to 512; slider control kind 9 with `control_set_slider` (47), `control_get_slider` (48) and `control_set_slider_value` (49); gray and RGB picker dialog kinds 3 and 4 with a 5-word dialog descriptor; `theme_preview` (51), `theme_set` (50) and `request::SET_THEME` (21).
 - [ ] 6. Redo Shell, Files and Editor on the layout kit and file dialog; Editor keeps a changed flag, asks to save when a close event arrives while changed, and wraps long lines; file dialog name field gets caret movement and selection, and a new-folder button.
 - [ ] 7. Launcher overlay on Super with a text filter and recent apps; manifest `category`; categories in the `seVer` task bar menu; manifest `icon` and 16x16 4bpp icon files, stock icons and `sver app build` copying the icon; rename `Apps` to `seVer` with `Settings`, `About` and `Quit`; graceful Quit.
@@ -132,4 +132,4 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Next step
 
-Next: milestone 11 item 4 (layout kit). Then the theme table and pickers (item 5), before the Shell, Files and Editor redo (item 6). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: milestone 11 item 5 (theme table, sliders and pickers), before the Shell, Files and Editor redo (item 6). Host window placement is deferred. Pi Zero runs are lower priority now.

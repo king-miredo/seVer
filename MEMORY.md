@@ -36,8 +36,8 @@ that makes a note stale.
 - `scripts/fmt-check.sh` checks only the workspace crates. `kernel/` and apps
   are outside it. `kernel/src/settings.rs` had old rustfmt differences before
   the plan work; do not treat them as new breakage.
-- At `e2ced68`: `cargo test -q -p sver-runner` has 92 tests and `cargo test
-  -q -p sver-abi` has 27. Numbers change as tests are added.
+- At the layout kit commit: `cargo test -q -p sver-runner` has 93 tests and
+  `cargo test -q -p sver-abi` has 28. Numbers change as tests are added.
 - Release binary path: `./target/release/sver`.
 - Kernel build: `cd kernel && cargo build --release && cd ..`.
 - App build and install:
@@ -122,6 +122,17 @@ that makes a note stale.
 - `MANIFEST_MAX` is 512 bytes and the manifest only has `name` and `entry` at
   `1f21621`. The kernel app table entry is 104 bytes; `UI_APP_TABLE` points to
   it in guest RAM and the host reads it.
+- Layout kit (milestone 11 item 4): `control_set` sends an 8-word descriptor
+  `[kind, id, xy, wh, parent, padding, spacing, anchors]`. The kernel copies 32
+  bytes and forwards parent, padding, spacing and anchors in request data words
+  9-12 (`CONTROL_SET_*_WORD`), after word 8 = label stage address. Kinds 10 row
+  and 11 column; anchors bits in `ui::anchor`; padding and spacing up to 65535.
+  Children stack in creation order (`Control::order`) with padding/spacing.
+  Overflow is not an error. Anchors are stored but do nothing for stack
+  children; no window resize path exists yet. Removing a container removes its
+  children. Window Tab/Shift+Tab focus moves in creation order over focusable
+  controls and wraps; labels and containers are skipped; Tab is intercepted
+  before control keys, so text areas do not insert tabs.
 - Host chrome constants live at the top of `runner/src/ui.rs`: `BORDER` 1,
   `TITLE_BAR_H` 16, `TASKBAR_H` 16, `TASKBAR_APPS_W` 40. Current chrome colors
   are `draw::gray(...)` calls in `composite`, `draw_window` and `draw_taskbar`.
@@ -138,8 +149,8 @@ that makes a note stale.
   user dropped it on 2026-12-24 (Goals and milestone 9 removed).
 - `DESIGN.md` listed window resize but no resize code or app policy exists.
   The plan says resize comes after the layout kit anchors.
-- The Tab focus policy was deferred; it is now decided as creation order and
-  listed in milestone 11 (layout kit, item 4).
+- Tab focus is built (milestone 11 item 4): creation order over focusable
+  controls, wraps; Shift+Tab goes back; labels and containers are skipped.
 - The safe zone 632x320 is still valid for app design (user, 2026-12-24).
   Larger chrome comes with the theme work.
 - Permissions stay as decided in `DESIGN.md`; the user does not want another

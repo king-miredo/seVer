@@ -151,6 +151,28 @@ pub mod control_kind {
     /// turns off the other radios in its group and sends a change event with
     /// data 1. Clicking a radio that is already on does nothing.
     pub const RADIO: u32 = 8;
+    /// Row container. Its children with this control as parent stack left to
+    /// right in creation order. The container draws nothing.
+    pub const ROW: u32 = 10;
+    /// Column container. Its children with this control as parent stack top
+    /// to bottom in creation order. The container draws nothing.
+    pub const COLUMN: u32 = 11;
+}
+
+/// Anchor bits for the anchors word of a `control_set` descriptor. They
+/// decide which edges follow a change of the client area. 0 keeps the
+/// control at its own rectangle. Children of a row or column ignore anchors.
+pub mod anchor {
+    /// Follow the left edge.
+    pub const LEFT: u32 = 1;
+    /// Follow the right edge.
+    pub const RIGHT: u32 = 2;
+    /// Follow the top edge.
+    pub const TOP: u32 = 4;
+    /// Follow the bottom edge.
+    pub const BOTTOM: u32 = 8;
+    /// All valid anchor bits.
+    pub const MASK: u32 = 0xf;
 }
 
 /// Host-to-kernel system events. These use handle 0 in the event ring.
@@ -194,8 +216,10 @@ pub mod request {
     /// Create or update a control. `arg0` packs `(label_len << 16) | kind`,
     /// `arg1` is the control id, `arg2` packs `(y << 16) | x`, `arg3` packs
     /// `(h << 16) | w`, and data word `REQUEST_HEADER_WORDS` is the guest
-    /// physical address of the label bytes in kernel RAM. The host replies 1
-    /// when it stored the control and 0 when it rejected it.
+    /// physical address of the label bytes in kernel RAM. Data words
+    /// `CONTROL_SET_PARENT_WORD` to `CONTROL_SET_ANCHORS_WORD` hold parent,
+    /// padding, spacing and anchors. The host replies 1 when it stored the
+    /// control and 0 when it rejected it.
     pub const CONTROL_SET: u32 = 5;
     /// Remove control `arg0` from `handle`. The host replies 1 when it removed
     /// the control and 0 when the control does not exist.
@@ -302,6 +326,15 @@ pub mod request {
     pub const FILE_DIALOG_PATH: u32 = 24;
 }
 
+/// Request data word index of the parent control id in `CONTROL_SET`.
+pub const CONTROL_SET_PARENT_WORD: usize = REQUEST_HEADER_WORDS + 1;
+/// Request data word index of the container padding in `CONTROL_SET`.
+pub const CONTROL_SET_PADDING_WORD: usize = REQUEST_HEADER_WORDS + 2;
+/// Request data word index of the container spacing in `CONTROL_SET`.
+pub const CONTROL_SET_SPACING_WORD: usize = REQUEST_HEADER_WORDS + 3;
+/// Request data word index of the anchors in `CONTROL_SET`.
+pub const CONTROL_SET_ANCHORS_WORD: usize = REQUEST_HEADER_WORDS + 4;
+
 /// Time before a frame deadline at which the draw window opens, in
 /// milliseconds.
 pub const FRAME_MARGIN_MS: u32 = 6;
@@ -332,6 +365,19 @@ mod tests {
         assert_eq!(UI_WAKE_MILLIS_LO, UI_BASE + 16);
         assert_eq!(UI_WAKE_MILLIS_HI, UI_BASE + 20);
         assert_eq!(UI_REGS_END, UI_BASE + 24);
+    }
+
+    #[test]
+    fn layout_kind_and_anchor_values_are_stable() {
+        assert_eq!(control_kind::ROW, 10);
+        assert_eq!(control_kind::COLUMN, 11);
+        assert_eq!(anchor::LEFT, 1);
+        assert_eq!(anchor::RIGHT, 2);
+        assert_eq!(anchor::TOP, 4);
+        assert_eq!(anchor::BOTTOM, 8);
+        assert_eq!(anchor::MASK, 0xf);
+        assert_eq!(CONTROL_SET_PARENT_WORD, REQUEST_HEADER_WORDS + 1);
+        assert_eq!(CONTROL_SET_ANCHORS_WORD, REQUEST_HEADER_WORDS + 4);
     }
 
     #[test]
