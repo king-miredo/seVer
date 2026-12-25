@@ -9,17 +9,23 @@ that makes a note stale.
 ## User and workflow
 
 - Write in simple English: short sentences, common words, active voice.
-- Ask before ABI, memory-map, ISA, design or visible-behavior changes. A direct
-  user request is implemented.
+- Direct user request: do it. Bug fix or refactor (any number of files): post a
+  short list, then do it without a wait. Ask first for new design or features,
+  visible changes the user did not ask for, ABI, memory map, ISA, new crates or
+  wider scope. See `AGENTS.md` "Asking vs acting".
 - The user does all `sudo`. Do not add crates without asking.
 - Commit author is `miredo <miredo@local>`. End commit messages with the
   Freebuff footer. Never push. Commit one finished, verified unit at a time.
-- Do not commit `some-thoughts-new.txt`. Keep the top part of it and of
-  `seVer-design-doc` unchanged; agent text goes below the line.
+- Do not commit `some-thoughts-new.txt`. Keep the top part of it unchanged;
+  agent text goes below the line.
+- `IDEAS.md` is append-only for agents: add ideas at the end, never remove or
+  reword them. The user decides. The user does not want design ideas only in
+  MEMORY or chat.
+- `seVer-design-doc` moved to the untracked `old-docs/` folder on 2026-12-24
+  (last changed 2026-12-20). Do not edit files in `old-docs/`.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/` and `tmp/` stay untracked.
   Scratch files and screenshots go in `tmp/`.
-- HEAD at the time of the plan commit: `1f21621` (before it: Breakout, boot
-  mode flags, stats).
+- HEAD at the time of this doc review: `e2ced68` (Editor uses the file dialog).
 
 ## Checks
 
@@ -28,8 +34,8 @@ that makes a note stale.
 - `scripts/fmt-check.sh` checks only the workspace crates. `kernel/` and apps
   are outside it. `kernel/src/settings.rs` had old rustfmt differences before
   the plan work; do not treat them as new breakage.
-- Workspace `cargo test -q` had 168 tests at `1f21621`; `cargo test -q -p
-  sver-runner` had 86. Numbers change as tests are added.
+- At `e2ced68`: `cargo test -q -p sver-runner` has 92 tests and `cargo test
+  -q -p sver-abi` has 27. Numbers change as tests are added.
 - Release binary path: `./target/release/sver`.
 - Kernel build: `cd kernel && cargo build --release && cd ..`.
 - App build and install:
@@ -55,15 +61,17 @@ that makes a note stale.
 
 - `--stats` and `--stats-file` work in normal runs only; the debugger rejects
   both. The debugger also rejects `--time-limit` and `--warmup`.
-- `scripts/budget-check.sh` uses SDL dummy display (no Xvfb) and `--warmup 0.5`
-  for Balls and Breakout, no warmup for the other six apps (their only frames
-  are at startup, before 0.5 s). X11 adds host load and timing noise; dummy
-  gives cleaner steady numbers. Budget check passed 2026-12-24: Balls 271
-  frames 16.68 ms mean 60.0/s; Breakout 271 frames 16.66 ms mean 60.0/s; split
-  about 46% user for Balls and 22% user for Breakout. Do not chase small
-  mean-frame misses under 16.7 ms: host jitter is real. The frame grid is
-  16.667 ms, so the margin is thin. Startup gap (desktop frame to app first
-  frame) was removed from the check with warmup; keep it out.
+- `scripts/budget-check.sh` is an occasional diagnostic tool; the user does
+  not want it run on every change ("don't do the budget-check, we know how
+  fast the program is"). 4M is a deliberately low clock, and the target is
+  "reasonably fast", not a hard 60 fps rule. The script uses SDL dummy display
+  (no Xvfb) and `--warmup 0.5` for Balls and Breakout, no warmup for the other
+  six apps (their only frames are at startup, before 0.5 s). X11 adds host load
+  and timing noise; dummy gives cleaner steady numbers. Last check 2026-12-24:
+  Balls 271 frames 16.68 ms mean 60.0/s; Breakout 271 frames 16.66 ms mean
+  60.0/s; split about 46% user for Balls and 22% user for Breakout. The frame
+  grid is 16.667 ms, so small mean misses are host jitter. Keep the startup gap
+  out with warmup.
 - `--clockspeed` pacing and 60 fps mean a budget of about 66.7k guest
   instructions per frame at 4M instructions per second.
 - At `1f21621`, Bouncing Balls alone ran 352 frames and 27,743,813 instructions
@@ -115,7 +123,8 @@ that makes a note stale.
 - Host chrome constants live at the top of `runner/src/ui.rs`: `BORDER` 1,
   `TITLE_BAR_H` 16, `TASKBAR_H` 16, `TASKBAR_APPS_W` 40. Current chrome colors
   are `draw::gray(...)` calls in `composite`, `draw_window` and `draw_taskbar`.
-- `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `1f21621`.
+- `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `e2ced68`.
+  Milestone 11 item 5 raises `SETTINGS_MAX` to 512 with the theme keys.
 - `sver app` JSON parsing handles `\u` surrogate pairs.
 - Window placement inside seVer is a cascade (190x64 steps from 40,40) done by
   the host, not the app.
@@ -123,11 +132,16 @@ that makes a note stale.
 
 ## Known disagreements already settled
 
-- Lua was contradictory in `DESIGN.md` (VM system app and host `mlua`). It is
-  parked; milestone 9 is on hold.
+- Lua was contradictory in `DESIGN.md` (VM system app and host `mlua`). The
+  user dropped it on 2026-12-24 (Goals and milestone 9 removed).
 - `DESIGN.md` listed window resize but no resize code or app policy exists.
   The plan says resize comes after the layout kit anchors.
 - The Tab focus policy was deferred; it is now decided as creation order and
-  listed in milestone 11.
+  listed in milestone 11 (layout kit, item 4).
+- The safe zone 632x320 is still valid for app design (user, 2026-12-24).
+  Larger chrome comes with the theme work.
+- Permissions stay as decided in `DESIGN.md`; the user does not want another
+  rethink before item 10.
+- The guest kernel shrink or move is not a priority now.
 - The `Apps` menu is being renamed `seVer`; the code still says `Apps` until
   milestone 11 item 7 lands.

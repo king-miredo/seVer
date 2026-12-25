@@ -1,6 +1,6 @@
 # AGENTS.md - How to work on seVer
 
-Read this first. Then read `DESIGN.md` for current decisions and `ROADMAP.md` for status and milestones. Working notes are in `seVer-design-doc`.
+Read this first. Then read `DESIGN.md` for current decisions and `ROADMAP.md` for status and milestones. Agent working notes are in `MEMORY.md`. Open ideas are in `IDEAS.md`. Older notes are in the untracked `old-docs/` folder.
 
 ## What seVer is
 
@@ -10,8 +10,8 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 
 ## Principles
 
-- **Ask before design.** Design without questions wastes work. Give options and tradeoffs, then wait for a yes.
-- **No surprises.** List a change before you make it. If it touches more than one file, or includes one design choice, wait for a yes.
+- **No silent scope widening.** The user's request sets the scope. Ask before you do more.
+- **Ideas must not get dropped.** When you notice a problem or idea outside the task, list it at the end of your reply under "Not done / things I noticed". Add worth-keeping design ideas to `IDEAS.md`.
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
@@ -19,10 +19,9 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 
 ## Asking vs acting
 
-- **Bug fix or refactor:** post a short list of what is wrong and what you will change, then do it. A bug fix can change visible behavior when that change is the fix itself; post the before and after in the list. Ask for a yes only for new visible behavior, limits or layout. A multi-file bug fix does not need a wait unless it changes the ABI, memory map or ISA.
-- **ABI and visible changes:** the ABI is not stable. The user is present while you work. Lay out the change, its effects and a go/no-go choice right away, then wait for the answer. This covers ABI, memory-map, ISA and user-visible design changes.
-- **New feature or design choice:** post options and tradeoffs. Wait for a yes.
-- **One-file fix with no design choice:** the list can be one or two lines. Do not wait after posting it.
+- **Direct user request:** do it. Pick the smallest version that meets the goal and say what you chose.
+- **Bug fix or refactor (any number of files):** post a short list of what is wrong and what changes, with before/after when visible behavior changes, then do it. No wait. A bug fix can change visible behavior when that change is the fix itself. Ask first only for ABI, memory-map or ISA changes.
+- **Ask first:** a new design or feature, a visible behavior change the user did not ask for, an ABI, memory-map or ISA change, a new dependency or crate, or scope wider than the request. Give options and tradeoffs, then wait for a yes.
 
 If unsure, ask. A wrong guess costs more than a question.
 
@@ -45,7 +44,8 @@ If unsure, ask. A wrong guess costs more than a question.
 - The user does all `sudo` work. Never run `sudo` or install system packages. Ask the user.
 - Do not add a dependency or crate without asking.
 - Do not write a new solution purely to avoid adding a dependency. Ask first and explain the tradeoffs.
-- Do not edit the original notes at the top of `seVer-design-doc`. Add new content below them.
+- Do not edit the files in the untracked `old-docs/` folder. They are historical notes.
+- `IDEAS.md` is append-only. Add new ideas at the end; do not remove, reword or reorder them. The user decides.
 - Do not mark a **Proposed** item as **Decided** without the user's agreement.
 - Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
 - Do not silently widen the scope of a task. Ask.
@@ -55,8 +55,9 @@ If unsure, ask. A wrong guess costs more than a question.
 
 - It builds.
 - Relevant tests pass for the change (`cargo test`, or the focused test).
-- Docs match the code. Each fact has one owner as listed under "Doc ownership".
-- For guest, boot or UI changes, do a short Xvfb boot check and say what you saw. If you did not check it, say so.
+- Docs match the code. Each fact has one owner as listed under "Doc ownership". When code lands, change its label in `DESIGN.md` from planned to current and tick its box in `ROADMAP.md` in the same commit.
+- For guest, boot or UI changes, do a short Xvfb boot check and say what you saw. If the change has an action path (a button, menu or dialog), try that action when practical. If not, name the actions you did not click. If you did not check it, say so.
+- End the reply with a short "Not done / things I noticed" list when you saw something outside the task.
 - The change is committed.
 - Final message says: what changed, what you checked, what you did not check. Start with the change, not "Done".
 
@@ -73,6 +74,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
 - `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
+- `IDEAS.md`: open ideas for the user to decide. Append-only. Agents add entries; only the user removes or decides them.
 
 ## Repo map
 
@@ -103,7 +105,8 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `MEMORY.md` | - | Agent working notes: host gotchas, checks, pitfalls. Not design. |
 | `DESIGN.md` | - | Current decisions. |
 | `ROADMAP.md` | - | Milestones and current status. |
-| `seVer-design-doc` | - | Original notes and working history. |
+| `IDEAS.md` | - | Open ideas for the user to decide. Append-only. |
+| `old-docs/` | - | Untracked historical notes. Do not edit. |
 
 ## Commands
 
