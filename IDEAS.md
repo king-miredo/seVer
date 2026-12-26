@@ -9,3 +9,6 @@ this file only holds candidates.
 - (2026-12-24) Bare programs (`programs/`) still use the guest framebuffer and
   input devices directly. Decide later whether to keep them as a low-level
   tool or move them to the host UI.
+- (2026-12-26) Host-level PNG encode/decode for apps: the host architecture does
+  the work and apps pass image data through a future system call. Theme art
+  uses the small seVer image format for now. Not decided yet.

@@ -278,8 +278,11 @@ mod imp {
         },
         /// A dialog was answered. `button` is one of `DIALOG_BUTTON_OK`,
         /// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`.
+        /// `color` is the chosen value for a picker (`0` on cancel and for
+        /// other dialogs): a gray level 0 to 15, or `0x00RRGGBB`.
         Dialog {
             button: u32,
+            color: u32,
         },
         /// A menu bar item was chosen. `id` is the item ID from the menu bar
         /// definition.
@@ -589,6 +592,30 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Set the range of slider `id`. The step is 1 and the current value
+        /// clamps into the new range.
+        pub fn control_set_slider(&self, id: u32, min: u32, max: u32) -> Result<(), u32> {
+            let result = syscall::control_set_slider(self.handle, id, min, max);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the value of slider `id`.
+        pub fn control_get_slider(&self, id: u32) -> Result<u32, u32> {
+            let result = syscall::control_get_slider(self.handle, id);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result)
+            }
+        }
+
+        /// Set the value of slider `id`. The value clamps into the range and
+        /// no event is sent.
+        pub fn control_set_slider_value(&self, id: u32, value: u32) -> Result<(), u32> {
+            let result = syscall::control_set_slider_value(self.handle, id, value);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
         /// Open a host file dialog. `kind` is `abi::syscall::FILE_DIALOG_OPEN`
         /// or `abi::syscall::FILE_DIALOG_SAVE`. The result arrives as an
         /// `Event::FileDialog` event.
@@ -611,6 +638,60 @@ mod imp {
         /// Show a modal alert dialog with one OK button.
         pub fn alert(&self, title: &[u8], message: &[u8]) -> Result<(), u32> {
             let result = syscall::dialog_request(self.handle, DIALOG_ALERT, 0, title, message);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Show the gray color picker. `initial_color` is a draw-list color
+        /// word. The answer arrives as `Event::Dialog` with a level 0 to 15.
+        pub fn gray_picker(
+            &self,
+            title: &[u8],
+            message: &[u8],
+            initial_color: u32,
+        ) -> Result<(), u32> {
+            let result = syscall::dialog_request_color(
+                self.handle,
+                sver_abi::syscall::DIALOG_GRAY_PICKER,
+                0,
+                title,
+                message,
+                initial_color,
+            );
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Show the RGB color picker. `initial_color` is a draw-list color
+        /// word. The answer arrives as `Event::Dialog` with `0x00RRGGBB`.
+        pub fn rgb_picker(
+            &self,
+            title: &[u8],
+            message: &[u8],
+            initial_color: u32,
+        ) -> Result<(), u32> {
+            let result = syscall::dialog_request_color(
+                self.handle,
+                sver_abi::syscall::DIALOG_RGB_PICKER,
+                0,
+                title,
+                message,
+                initial_color,
+            );
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Apply a 16-word theme descriptor live and cancel any preview.
+        pub fn theme_set(&self, theme: &[u32; sver_abi::settings::THEME_WORDS]) -> Result<(), u32> {
+            let result = syscall::theme_set(theme);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Show a 16-word theme descriptor as a preview. The kernel restores
+        /// the saved theme after 10 seconds or when the app exits.
+        pub fn theme_preview(
+            &self,
+            theme: &[u32; sver_abi::settings::THEME_WORDS],
+        ) -> Result<(), u32> {
+            let result = syscall::theme_preview(theme);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
@@ -676,7 +757,10 @@ mod imp {
                     control: record[1],
                     data: record[2],
                 },
-                WINDOW_EVENT_DIALOG => Event::Dialog { button: record[1] },
+                WINDOW_EVENT_DIALOG => Event::Dialog {
+                    button: record[1],
+                    color: record[2],
+                },
                 WINDOW_EVENT_MENU => Event::Menu { id: record[1] },
                 WINDOW_EVENT_FILE_DIALOG => Event::FileDialog {
                     chosen: record[1] == 1,

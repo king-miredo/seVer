@@ -30,4 +30,4 @@ pub use sver_abi::{
     TIMER_MTIMECMP_LO, WALL_CLOCK_BASE, WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO,
     WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
-pub use sver_abi::{app, clip, draw, file, info, input, syscall, ui};
+pub use sver_abi::{app, clip, draw, file, info, input, settings, syscall, ui};

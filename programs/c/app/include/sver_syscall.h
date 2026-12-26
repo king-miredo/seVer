@@ -75,6 +75,17 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_DISPLAY_SET_GEOMETRY 39u
 #define SVER_SYSCALL_CLOCK_MILLIS       40u
 #define SVER_SYSCALL_INFO_TEXT          41u
+#define SVER_SYSCALL_CLIP_SET           42u
+#define SVER_SYSCALL_CLIP_GET           43u
+#define SVER_SYSCALL_FRAME_MS           44u
+#define SVER_SYSCALL_FILE_DIALOG        45u
+#define SVER_SYSCALL_FILE_DIALOG_PATH   46u
+#define SVER_SYSCALL_CONTROL_SET_SLIDER 47u
+#define SVER_SYSCALL_CONTROL_GET_SLIDER 48u
+#define SVER_SYSCALL_CONTROL_SET_SLIDER_VALUE 49u
+#define SVER_SYSCALL_THEME_SET          50u
+#define SVER_SYSCALL_THEME_PREVIEW      51u
+#define SVER_SYSCALL_WINDOW_GET_SIZE    52u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu
@@ -105,16 +116,28 @@ static inline int sver_is_error(uint32_t value) {
 #define SVER_EVENT_SCROLL 7u
 #define SVER_EVENT_DIALOG 8u
 #define SVER_EVENT_MENU   9u
+#define SVER_EVENT_FILE_DIALOG 10u
+#define SVER_EVENT_RESIZE 11u
 
 /* Size of one window event record in bytes: 4 words. */
 #define SVER_EVENT_BYTES 16u
 
 /* Dialog kinds, button mask bits and answers. */
-#define SVER_DIALOG_ALERT      1u
-#define SVER_DIALOG_CONFIRM    2u
+#define SVER_DIALOG_ALERT       1u
+#define SVER_DIALOG_CONFIRM     2u
+#define SVER_DIALOG_GRAY_PICKER 3u
+#define SVER_DIALOG_RGB_PICKER  4u
 #define SVER_DIALOG_BUTTON_OK  1u
 #define SVER_DIALOG_BUTTON_YES 2u
 #define SVER_DIALOG_BUTTON_NO  4u
 #define SVER_DIALOG_BUTTON_CANCEL 8u
+
+/* Limits used by several calls. */
+#define SVER_CLIP_TEXT_MAX 8192u
+#define SVER_INFO_NAME_MAX 31u
+#define SVER_INFO_TEXT_MAX 255u
+#define SVER_THEME_WORDS   16u
+#define SVER_FILE_DIALOG_OPEN 1u
+#define SVER_FILE_DIALOG_SAVE 2u
 
 #endif

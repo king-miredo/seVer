@@ -151,6 +151,10 @@ pub mod control_kind {
     /// turns off the other radios in its group and sends a change event with
     /// data 1. Clicking a radio that is already on does nothing.
     pub const RADIO: u32 = 8;
+    /// Horizontal slider. The range is set with `control_set_slider`; the
+    /// value starts at the minimum. A click, drag, or Left/Right key changes
+    /// the value by step 1 and sends a change event with the new value.
+    pub const SLIDER: u32 = 9;
     /// Row container. Its children with this control as parent stack left to
     /// right in creation order. The container draws nothing.
     pub const ROW: u32 = 10;
@@ -292,12 +296,15 @@ pub mod request {
     /// control is not a scroll area.
     pub const CONTROL_SCROLL_GET: u32 = 12;
     /// Show a modal dialog for window `handle`. `arg0` is the kind
-    /// (`DIALOG_ALERT` or `DIALOG_CONFIRM`), `arg1` is the button mask
-    /// (0 for alert; YES, NO and CANCEL bits for confirm), `arg2` is the
-    /// title byte length, `arg3` is the message byte length, and data word
+    /// (`DIALOG_ALERT`, `DIALOG_CONFIRM`, `DIALOG_GRAY_PICKER` or
+    /// `DIALOG_RGB_PICKER`), `arg1` is the button mask (0 for alert and
+    /// pickers; YES, NO and CANCEL bits for confirm), `arg2` is the title
+    /// byte length, `arg3` is the message byte length, and data word
     /// `REQUEST_HEADER_WORDS` is the guest physical address of the title
-    /// bytes followed by the message bytes in kernel RAM. The host replies 1
-    /// when it opened the dialog and 0 when it rejected it.
+    /// bytes followed by the message bytes in kernel RAM. Data word
+    /// `REQUEST_HEADER_WORDS + 1` is the initial color value for pickers.
+    /// The host replies 1 when it opened the dialog and 0 when it rejected
+    /// it.
     pub const DIALOG_REQUEST: u32 = 13;
     /// Set the menu bar of `handle`. `arg0` is the definition byte length and
     /// data word `REQUEST_HEADER_WORDS` is the guest physical address of the
@@ -342,6 +349,10 @@ pub mod request {
     /// writes the text there and replies with its byte count, `ERR_TOO_SMALL`
     /// when the text does not fit, or `ERR_IO` on failure.
     pub const CLIP_GET: u32 = 20;
+    /// Apply a theme descriptor from word `REQUEST_HEADER_WORDS` (16 words).
+    /// The kernel validates the descriptor and handles the preview timer. The
+    /// host applies the theme and replies 1 when it accepted it.
+    pub const SET_THEME: u32 = 21;
     /// Ask the host for the time to the next frame draw window. A window is
     /// the `FRAME_MARGIN_MS` milliseconds before a frame deadline. The host
     /// replies with the whole milliseconds until the next window that has not
@@ -364,6 +375,19 @@ pub mod request {
     /// Read the client size of `handle`. The host replies with
     /// `(height << 16) | width` in client pixels, or `ERR_BAD_WINDOW`.
     pub const WINDOW_GET_SIZE: u32 = 25;
+    /// Set the range of slider control `arg0` in `handle`. `arg1` is the
+    /// minimum and `arg2` the maximum (`arg1 < arg2`, both 0 to 65535). The
+    /// step is 1. The current value clamps into the new range. The host
+    /// replies 1 when it stored the range and 0 when the control is not a
+    /// slider or the range is bad.
+    pub const CONTROL_SET_SLIDER: u32 = 26;
+    /// Read the value of slider control `arg0` in `handle`. The host replies
+    /// with the value, or `ERR_BAD_COMMAND` when the control is not a slider.
+    pub const CONTROL_GET_SLIDER: u32 = 27;
+    /// Set the value of slider control `arg0` in `handle` to `arg1`, clamped
+    /// into its range. Sends no event. The host replies 1 when it stored the
+    /// value and 0 when the control is not a slider.
+    pub const CONTROL_SET_SLIDER_VALUE: u32 = 28;
 }
 
 /// Request data word index of the parent control id in `CONTROL_SET`.
@@ -409,6 +433,7 @@ mod tests {
 
     #[test]
     fn layout_kind_and_anchor_values_are_stable() {
+        assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(control_kind::ROW, 10);
         assert_eq!(control_kind::COLUMN, 11);
         assert_eq!(anchor::LEFT, 1);
@@ -437,10 +462,15 @@ mod tests {
         assert_eq!(request::INFO_TEXT, 18);
         assert_eq!(request::CLIP_SET, 19);
         assert_eq!(request::CLIP_GET, 20);
+        assert_eq!(request::SET_THEME, 21);
         assert_eq!(request::FRAME_MS, 22);
         assert_eq!(request::FILE_DIALOG, 23);
         assert_eq!(request::FILE_DIALOG_PATH, 24);
         assert_eq!(request::WINDOW_GET_SIZE, 25);
+        assert_eq!(request::CONTROL_SET_SLIDER, 26);
+        assert_eq!(request::CONTROL_GET_SLIDER, 27);
+        assert_eq!(request::CONTROL_SET_SLIDER_VALUE, 28);
+        assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(FRAME_MARGIN_MS, 6);
     }
 

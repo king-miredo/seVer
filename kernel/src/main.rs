@@ -24,13 +24,14 @@ use core::cell::UnsafeCell;
 use sver_abi::app::{APP_ARG_MAX, APP_ID_MAX};
 use sver_abi::console;
 use sver_abi::syscall::{
-    APP_ARG, APP_LAUNCH, APP_WAIT, CLIP_GET, CLIP_SET, CLOCK_MILLIS, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
+    APP_ARG, APP_LAUNCH, APP_WAIT, CLIP_GET, CLIP_SET, CLOCK_MILLIS, CONSOLE_WRITE, CONTROL_GET_CHECKED, CONTROL_GET_SLIDER, CONTROL_GET_TEXT, CONTROL_LIST_ADD,
     CONTROL_LIST_CLEAR, CONTROL_REMOVE, CONTROL_SCROLL_GET, CONTROL_SCROLL_SET, CONTROL_SET,
-    CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_TEXT,
+    CONTROL_SET_CHECKED, CONTROL_SET_GROUP, CONTROL_SET_SLIDER, CONTROL_SET_SLIDER_VALUE, CONTROL_SET_TEXT,
     DIALOG_REQUEST, DISPLAY_GET_MODE, DISPLAY_GET_SCALE, DISPLAY_GET_SIZE, DISPLAY_PREVIEW_RAMP,
     DISPLAY_SET_GEOMETRY, DISPLAY_SET_MODE, DISPLAY_SET_RAMP, DRAW_SUBMIT, ERR_BAD_BUFFER,
     ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_PATH,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
+    THEME_PREVIEW, THEME_SET,
     WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
@@ -410,12 +411,12 @@ fn idle_loop() -> ! {
     }
 }
 
-/// Publish the earliest `window_wait_event` timeout deadline to the runner,
-/// or 0 when no sleeping process has a deadline. The runner reads this
+/// Publish the earliest `window_wait_event` timeout deadline or preview
+/// deadline to the runner, or 0 when there is none. The runner reads this
 /// register in its idle loop and wakes the guest at that time.
 fn publish_wake_deadline() {
     let state = unsafe { &*STATE.0.get() };
-    let mut earliest = 0u64;
+    let mut earliest = settings::preview_wake_millis();
     for process in &state.processes {
         if process.active
             && process.waiting
@@ -709,6 +710,11 @@ fn handle_syscall(frame: *mut TrapFrame) {
         CONTROL_SET_CHECKED => window::control_set_checked(current, arg0, arg1, arg2),
         CONTROL_GET_CHECKED => window::control_get_checked(current, arg0, arg1),
         CONTROL_SET_GROUP => window::control_set_group(current, arg0, arg1, arg2),
+        CONTROL_SET_SLIDER => window::control_set_slider(current, arg0, arg1, arg2, arg3),
+        CONTROL_GET_SLIDER => window::control_get_slider(current, arg0, arg1),
+        CONTROL_SET_SLIDER_VALUE => window::control_set_slider_value(current, arg0, arg1, arg2),
+        THEME_SET => settings::set_theme(root_pa(state, current), arg0),
+        THEME_PREVIEW => settings::preview_theme(root_pa(state, current), arg0),
         DIALOG_REQUEST => window::dialog_request(
             current,
             root_pa(state, current),

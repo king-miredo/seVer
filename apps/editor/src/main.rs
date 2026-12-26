@@ -468,7 +468,7 @@ pub extern "C" fn sver_main() -> ! {
                         changed = true;
                     }
                 }
-                Ok(Some(Event::Dialog { button })) => {
+                Ok(Some(Event::Dialog { button, .. })) => {
                     if editor.handle_dialog(&window, button) {
                         editor.show_status(&window);
                         changed = true;

@@ -7,14 +7,14 @@
 
 use core::cell::UnsafeCell;
 
-use sver_abi::settings::{self as abi_settings, SETTINGS_MAX};
+use sver_abi::settings::{self as abi_settings, SETTINGS_MAX, THEME_WORDS};
 use sver_abi::syscall::{ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_NO_FIT, is_error};
 use sver_abi::{
     DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT,
     DISPLAY_RAMP, DISPLAY_RAMP_ENTRIES, DISPLAY_SCALE, DISPLAY_SIZE_SET, DISPLAY_WIDTH,
     HOST_BOOT_HEIGHT, HOST_BOOT_MODE, HOST_BOOT_MODE_COLOR, HOST_BOOT_MODE_GRAY, HOST_BOOT_SCALE,
     HOST_BOOT_WIDTH, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH,
-    WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
+    WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO,
 };
 
 use crate::{STATE, State, copy_bytes_to_user, copy_user_bytes, read32, write32};
@@ -53,8 +53,30 @@ pub(crate) struct Preview {
     pub(crate) until: u64,
 }
 
-fn wall_seconds() -> u64 {
-    u64::from(read32(WALL_CLOCK_SECONDS_LO)) | (u64::from(read32(WALL_CLOCK_SECONDS_HI)) << 32)
+/// The current theme descriptor and an optional preview waiting to revert.
+struct ThemeState {
+    current: [u32; THEME_WORDS],
+    preview: Option<ThemePreview>,
+}
+
+#[derive(Clone, Copy)]
+struct ThemePreview {
+    saved: [u32; THEME_WORDS],
+    until: u64,
+}
+
+struct ThemeCell(UnsafeCell<ThemeState>);
+
+// SAFETY: the kernel has one core. Syscalls and timer interrupts do not nest.
+unsafe impl Sync for ThemeCell {}
+
+static THEME: ThemeCell = ThemeCell(UnsafeCell::new(ThemeState {
+    current: abi_settings::Theme::default().to_words(),
+    preview: None,
+}));
+
+fn theme_state() -> &'static mut ThemeState {
+    unsafe { &mut *THEME.0.get() }
 }
 
 /// Read the monotonic host millisecond count.
@@ -215,7 +237,123 @@ pub(crate) fn load_at_boot() {
     if parsed.is_some() || override_mode.is_some() {
         apply(&settings);
     }
+    let state = theme_state();
+    state.current = settings.theme.to_words();
+    state.preview = None;
     apply_boot_geometry(&settings);
+}
+
+/// Copy and validate a 16-word theme descriptor from user memory.
+fn copy_theme(root_pa: u32, ptr: u32) -> Option<[u32; THEME_WORDS]> {
+    let mut bytes = [0u8; THEME_WORDS * 4];
+    if !copy_user_bytes(root_pa, ptr, bytes.len() as u32, bytes.as_mut_ptr()) {
+        return None;
+    }
+    let mut words = [0u32; THEME_WORDS];
+    for (index, word) in words.iter_mut().enumerate() {
+        let offset = index * 4;
+        *word = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
+    }
+    abi_settings::Theme::from_words(&words)?;
+    Some(words)
+}
+
+/// Apply a theme descriptor on the host. Returns 0 or an error.
+fn apply_host_theme(words: &[u32; THEME_WORDS]) -> u32 {
+    crate::window::set_theme(words)
+}
+
+/// `theme_set` syscall. Applies the theme and cancels any preview.
+pub(crate) fn set_theme(root_pa: u32, ptr: u32) -> u32 {
+    let words = match copy_theme(root_pa, ptr) {
+        Some(words) => words,
+        None => {
+            // Tell a bad buffer apart from a bad value.
+            let mut probe = [0u8; 4];
+            if !copy_user_bytes(root_pa, ptr, 4, probe.as_mut_ptr()) {
+                return ERR_BAD_BUFFER;
+            }
+            return ERR_BAD_COMMAND;
+        }
+    };
+    let result = apply_host_theme(&words);
+    if result == 0 {
+        let state = theme_state();
+        state.current = words;
+        state.preview = None;
+    }
+    result
+}
+
+/// `theme_preview` syscall. The first preview saves the current theme; later
+/// previews keep that saved theme and move the deadline.
+pub(crate) fn preview_theme(root_pa: u32, ptr: u32) -> u32 {
+    let words = match copy_theme(root_pa, ptr) {
+        Some(words) => words,
+        None => {
+            let mut probe = [0u8; 4];
+            if !copy_user_bytes(root_pa, ptr, 4, probe.as_mut_ptr()) {
+                return ERR_BAD_BUFFER;
+            }
+            return ERR_BAD_COMMAND;
+        }
+    };
+    let result = apply_host_theme(&words);
+    if result == 0 {
+        let state = theme_state();
+        let saved = match state.preview {
+            Some(preview) => preview.saved,
+            None => state.current,
+        };
+        state.current = words;
+        state.preview = Some(ThemePreview {
+            saved,
+            until: now_millis() + abi_settings::PREVIEW_SECONDS * 1000,
+        });
+    }
+    result
+}
+
+/// Earliest active preview deadline in monotonic milliseconds, or 0. The
+/// kernel publishes this with the idle wake deadline so the runner wakes the
+/// guest in time for `check_preview` to restore the preview.
+pub(crate) fn preview_wake_millis() -> u64 {
+    let state = unsafe { &*STATE.0.get() };
+    let ramp = state.preview.map(|preview| preview.until).unwrap_or(0);
+    let theme = theme_state()
+        .preview
+        .map(|preview| preview.until)
+        .unwrap_or(0);
+    match (ramp, theme) {
+        (0, theme) => theme,
+        (ramp, 0) => ramp,
+        (ramp, theme) => ramp.min(theme),
+    }
+}
+
+fn check_theme_preview() {
+    let state = theme_state();
+    let Some(preview) = state.preview else {
+        return;
+    };
+    if now_millis() >= preview.until {
+        crate::window::set_theme_nowait(&preview.saved);
+        state.current = preview.saved;
+        state.preview = None;
+    }
+}
+
+fn cancel_theme_preview() {
+    let state = theme_state();
+    if let Some(preview) = state.preview.take() {
+        let _ = apply_host_theme(&preview.saved);
+        state.current = preview.saved;
+    }
 }
 
 fn copy_ramp(root_pa: u32, ptr: u32) -> Option<[u32; DISPLAY_RAMP_ENTRIES]> {
@@ -317,7 +455,7 @@ pub(crate) fn preview_ramp(root_pa: u32, ptr: u32) -> u32 {
     write_ramp(&ramp);
     state.preview = Some(Preview {
         saved,
-        until: wall_seconds() + abi_settings::PREVIEW_SECONDS,
+        until: now_millis() + abi_settings::PREVIEW_SECONDS * 1000,
     });
     0
 }
@@ -325,11 +463,12 @@ pub(crate) fn preview_ramp(root_pa: u32, ptr: u32) -> u32 {
 /// Revert a ramp preview whose time is up. Called on each timer interrupt.
 pub(crate) fn check_preview(state: &mut State) {
     if let Some(preview) = state.preview {
-        if wall_seconds() >= preview.until {
+        if now_millis() >= preview.until {
             write_ramp(&preview.saved);
             state.preview = None;
         }
     }
+    check_theme_preview();
 }
 
 /// Revert an active preview at once, when its app exits.
@@ -337,4 +476,5 @@ pub(crate) fn cancel_preview(state: &mut State) {
     if let Some(preview) = state.preview.take() {
         write_ramp(&preview.saved);
     }
+    cancel_theme_preview();
 }

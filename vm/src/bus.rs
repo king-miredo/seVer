@@ -624,6 +624,33 @@ impl Bus {
         }
     }
 
+    /// Read a whole volume file for the host UI service, up to `max` bytes.
+    pub fn ui_read(&mut self, path: &str, max: usize) -> Result<Vec<u8>, FileError> {
+        let files = self.files.as_mut().ok_or(FileError::Io)?;
+        let handle = files.open(path, false)?;
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let count = match files.read(handle, &mut buf) {
+                Ok(count) => count,
+                Err(error) => {
+                    let _ = files.close(handle);
+                    return Err(error);
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            if out.len() + count > max {
+                let _ = files.close(handle);
+                return Err(FileError::TooSmall);
+            }
+            out.extend_from_slice(&buf[..count]);
+        }
+        let _ = files.close(handle);
+        Ok(out)
+    }
+
     pub fn ram_size(&self) -> usize {
         self.ram.len()
     }

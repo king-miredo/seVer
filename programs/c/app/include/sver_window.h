@@ -13,6 +13,15 @@
 #define SVER_CONTROL_TEXT_AREA   6u
 #define SVER_CONTROL_CHECKBOX    7u
 #define SVER_CONTROL_RADIO       8u
+#define SVER_CONTROL_SLIDER      9u
+#define SVER_CONTROL_ROW         10u
+#define SVER_CONTROL_COLUMN      11u
+
+/* Anchor bits for sver_control_set_desc. */
+#define SVER_ANCHOR_LEFT   1u
+#define SVER_ANCHOR_RIGHT  2u
+#define SVER_ANCHOR_TOP    4u
+#define SVER_ANCHOR_BOTTOM 8u
 
 /* Mode flags for sver_control_set_text_mode. */
 #define SVER_TEXT_REPLACE     0u
@@ -30,6 +39,21 @@ static inline uint32_t sver_window_create(uint16_t width, uint16_t height, sver_
     uint32_t packed = ((uint32_t)height << 16) | (uint32_t)width;
     return sver_syscall(SVER_SYSCALL_WINDOW_CREATE, packed, (uint32_t)(uintptr_t)title.ptr,
                         title.len, 0u);
+}
+
+/* Create a resizable window with a minimum client size. */
+static inline uint32_t sver_window_create_resizable(uint16_t width, uint16_t height,
+                                                    uint16_t min_w, uint16_t min_h,
+                                                    sver_str title) {
+    uint32_t packed = ((uint32_t)height << 16) | (uint32_t)width;
+    uint32_t resize = 0x80000000u | (uint32_t)min_w | ((uint32_t)(min_h & 0x7fffu) << 16);
+    return sver_syscall(SVER_SYSCALL_WINDOW_CREATE, packed, (uint32_t)(uintptr_t)title.ptr,
+                        title.len, resize);
+}
+
+/* Read the client size as (height << 16) | width, or an error. */
+static inline uint32_t sver_window_get_size(uint32_t window) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_GET_SIZE, window, 0u, 0u, 0u);
 }
 
 /* Set the window title. Returns 0 or an error. */
@@ -55,17 +79,28 @@ static inline uint32_t sver_window_wait_event(uint32_t window) {
     return sver_syscall(SVER_SYSCALL_WINDOW_WAIT_EVENT, window, 0u, 0u, 0u);
 }
 
-/* Create or update a control. Returns 0 or an error. */
+/* Create or update a control from a full 8-word descriptor:
+   kind, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing, anchors. */
+static inline uint32_t sver_control_set_desc(uint32_t window, const uint32_t desc[8],
+                                             sver_str label) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET, window, (uint32_t)(uintptr_t)desc,
+                        (uint32_t)(uintptr_t)label.ptr, label.len);
+}
+
+/* Create or update a fixed control. Returns 0 or an error. */
 static inline uint32_t sver_control_set(uint32_t window, uint32_t kind, uint32_t id,
                                         uint16_t x, uint16_t y, uint16_t width,
                                         uint16_t height, sver_str label) {
-    uint32_t desc[4];
+    uint32_t desc[8];
     desc[0] = kind;
     desc[1] = id;
     desc[2] = ((uint32_t)y << 16) | (uint32_t)x;
     desc[3] = ((uint32_t)height << 16) | (uint32_t)width;
-    return sver_syscall(SVER_SYSCALL_CONTROL_SET, window, (uint32_t)(uintptr_t)desc,
-                        (uint32_t)(uintptr_t)label.ptr, label.len);
+    desc[4] = 0u;
+    desc[5] = 0u;
+    desc[6] = 0u;
+    desc[7] = 0u;
+    return sver_control_set_desc(window, desc, label);
 }
 
 /* Remove control id. Returns 0 or an error. */
@@ -130,17 +165,42 @@ static inline uint32_t sver_control_set_group(uint32_t window, uint32_t id, uint
     return sver_syscall(SVER_SYSCALL_CONTROL_SET_GROUP, window, id, group, 0u);
 }
 
-/* Show a dialog. The answer arrives later as a SVER_EVENT_DIALOG event.
-   kind is SVER_DIALOG_ALERT or SVER_DIALOG_CONFIRM. Returns 0 or an error. */
-static inline uint32_t sver_dialog_request(uint32_t window, uint32_t kind, uint32_t buttons,
-                                           sver_str title, sver_str message) {
-    uint32_t desc[4];
+/* Set the range of a slider (minimum < maximum, 0 to 65535). */
+static inline uint32_t sver_control_set_slider(uint32_t window, uint32_t id,
+                                               uint32_t min, uint32_t max) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET_SLIDER, window, id, min, max);
+}
+
+/* Read the value of a slider. Returns the value or an error. */
+static inline uint32_t sver_control_get_slider(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_GET_SLIDER, window, id, 0u, 0u);
+}
+
+/* Set the value of a slider (clamped into its range, no event). */
+static inline uint32_t sver_control_set_slider_value(uint32_t window, uint32_t id,
+                                                     uint32_t value) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_SET_SLIDER_VALUE, window, id, value, 0u);
+}
+
+/* Show a dialog with an initial color for pickers. The answer arrives later as
+   a SVER_EVENT_DIALOG event; word 2 is the chosen color. */
+static inline uint32_t sver_dialog_request_color(uint32_t window, uint32_t kind,
+                                                 uint32_t buttons, sver_str title,
+                                                 sver_str message, uint32_t initial_color) {
+    uint32_t desc[5];
     desc[0] = (uint32_t)(uintptr_t)title.ptr;
     desc[1] = title.len;
     desc[2] = (uint32_t)(uintptr_t)message.ptr;
     desc[3] = message.len;
+    desc[4] = initial_color;
     return sver_syscall(SVER_SYSCALL_DIALOG_REQUEST, window, kind, buttons,
                         (uint32_t)(uintptr_t)desc);
+}
+
+/* Show a dialog. kind is SVER_DIALOG_ALERT or SVER_DIALOG_CONFIRM. */
+static inline uint32_t sver_dialog_request(uint32_t window, uint32_t kind, uint32_t buttons,
+                                           sver_str title, sver_str message) {
+    return sver_dialog_request_color(window, kind, buttons, title, message, 0u);
 }
 
 /* Show an alert dialog with one OK button. Returns 0 or an error. */
@@ -152,6 +212,42 @@ static inline uint32_t sver_alert(uint32_t window, sver_str title, sver_str mess
 static inline uint32_t sver_confirm(uint32_t window, sver_str title, sver_str message,
                                     uint32_t buttons) {
     return sver_dialog_request(window, SVER_DIALOG_CONFIRM, buttons, title, message);
+}
+
+/* Show the gray color picker (answer level 0 to 15 in event word 2). */
+static inline uint32_t sver_gray_picker(uint32_t window, sver_str title, sver_str message,
+                                        uint32_t initial_color) {
+    return sver_dialog_request_color(window, SVER_DIALOG_GRAY_PICKER, 0u, title, message,
+                                     initial_color);
+}
+
+/* Show the RGB color picker (answer 0x00RRGGBB in event word 2). */
+static inline uint32_t sver_rgb_picker(uint32_t window, sver_str title, sver_str message,
+                                       uint32_t initial_color) {
+    return sver_dialog_request_color(window, SVER_DIALOG_RGB_PICKER, 0u, title, message,
+                                     initial_color);
+}
+
+/* Open a host file dialog. The result arrives as SVER_EVENT_FILE_DIALOG. */
+static inline uint32_t sver_file_dialog(uint32_t window, uint32_t kind, sver_str title) {
+    return sver_syscall(SVER_SYSCALL_FILE_DIALOG, window, kind,
+                        (uint32_t)(uintptr_t)title.ptr, title.len);
+}
+
+/* Copy the chosen path from the last file dialog into buf. */
+static inline uint32_t sver_file_dialog_path(uint32_t window, char *buf, uint32_t len) {
+    return sver_syscall(SVER_SYSCALL_FILE_DIALOG_PATH, window,
+                        (uint32_t)(uintptr_t)buf, len, 0u);
+}
+
+/* Apply a 16-word theme descriptor live and cancel any preview. */
+static inline uint32_t sver_theme_set(const uint32_t theme[16]) {
+    return sver_syscall(SVER_SYSCALL_THEME_SET, (uint32_t)(uintptr_t)theme, 0u, 0u, 0u);
+}
+
+/* Show a 16-word theme descriptor as a preview. */
+static inline uint32_t sver_theme_preview(const uint32_t theme[16]) {
+    return sver_syscall(SVER_SYSCALL_THEME_PREVIEW, (uint32_t)(uintptr_t)theme, 0u, 0u, 0u);
 }
 
 /* Set the window menu bar from a packed definition. An empty slice clears it. */

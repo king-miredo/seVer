@@ -235,7 +235,7 @@ pub extern "C" fn sver_main() -> ! {
                         changed = true;
                     }
                 }
-                Ok(Some(Event::Dialog { button })) => {
+                Ok(Some(Event::Dialog { button, .. })) => {
                     let mut digits = [0u8; 10];
                     let len = format_count(button, &mut digits);
                     let _ = syscall::console_write(b"controls: dialog=");

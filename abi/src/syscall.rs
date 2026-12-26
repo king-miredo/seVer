@@ -181,6 +181,22 @@ pub const FILE_DIALOG: u32 = 45;
 /// into the user buffer at `a1`, length `a2`. Returns the byte count or an
 /// error. The path is relative to the volume root and at most 255 bytes.
 pub const FILE_DIALOG_PATH: u32 = 46;
+/// Set the range of slider control `a1` in window `a0`. `a2` is the minimum
+/// and `a3` the maximum (0 to 65535, minimum < maximum). The step is 1. The
+/// current value clamps into the new range. Returns 0 or an error.
+pub const CONTROL_SET_SLIDER: u32 = 47;
+/// Read the value of slider control `a1` in window `a0`. Returns the value,
+/// or an error.
+pub const CONTROL_GET_SLIDER: u32 = 48;
+/// Set the value of slider control `a1` in window `a0` to `a2`, clamped into
+/// the slider range. Sends no event. Returns 0 or an error.
+pub const CONTROL_SET_SLIDER_VALUE: u32 = 49;
+/// Apply a 16-word theme descriptor at user address `a0`. Returns 0,
+/// `ERR_BAD_BUFFER` or `ERR_BAD_COMMAND`.
+pub const THEME_SET: u32 = 50;
+/// Show a 16-word theme descriptor at user address `a0` as a preview. Returns
+/// 0, `ERR_BAD_BUFFER` or `ERR_BAD_COMMAND`.
+pub const THEME_PREVIEW: u32 = 51;
 /// Read the client size of window `a0`. Returns `(height << 16) | width` in
 /// client pixels, or an error.
 pub const WINDOW_GET_SIZE: u32 = 52;
@@ -205,6 +221,12 @@ pub const ERR_TOO_SMALL: u32 = u32::MAX - 7;
 pub const DIALOG_ALERT: u32 = 1;
 /// Confirm dialog: shows the buttons in the button mask.
 pub const DIALOG_CONFIRM: u32 = 2;
+/// Gray color picker dialog: shows the 16 gray levels. Pass 0 as the button
+/// mask. The answer color is the chosen level 0 to 15.
+pub const DIALOG_GRAY_PICKER: u32 = 3;
+/// RGB color picker dialog: shows red, green and blue sliders and a preview.
+/// Pass 0 as the button mask. The answer color is `0x00RRGGBB`.
+pub const DIALOG_RGB_PICKER: u32 = 4;
 /// Dialog answer button: OK (the only button of an alert dialog).
 pub const DIALOG_BUTTON_OK: u32 = 1;
 /// Dialog button mask bit and answer for a confirm dialog: Yes.
@@ -253,8 +275,9 @@ pub const WINDOW_EVENT_SELECT: u32 = 6;
 /// scroll position in pixels and word 3 is 0.
 pub const WINDOW_EVENT_SCROLL: u32 = 7;
 /// A dialog was answered. Word 1 is the button value (`DIALOG_BUTTON_OK`,
-/// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`) and
-/// words 2 and 3 are 0.
+/// `DIALOG_BUTTON_YES`, `DIALOG_BUTTON_NO` or `DIALOG_BUTTON_CANCEL`). Word 2
+/// is the chosen color for a picker (`0` on cancel or for other dialogs) and
+/// word 3 is 0.
 pub const WINDOW_EVENT_DIALOG: u32 = 8;
 /// A menu bar item was chosen. Word 1 is the item ID given in the menu bar
 /// definition; words 2 and 3 are 0.
@@ -799,13 +822,59 @@ pub fn file_dialog_path(window: u32, buf: &mut [u8]) -> u32 {
     )
 }
 
+/// Set the range of slider `id` in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_slider(window: u32, id: u32, min: u32, max: u32) -> u32 {
+    call(CONTROL_SET_SLIDER, window, id, min, max)
+}
+
+/// Read the value of slider `id` in `window`. Returns the value or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_get_slider(window: u32, id: u32) -> u32 {
+    call(CONTROL_GET_SLIDER, window, id, 0, 0)
+}
+
+/// Set the value of slider `id` in `window`. The value clamps into the slider
+/// range and no event is sent. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn control_set_slider_value(window: u32, id: u32, value: u32) -> u32 {
+    call(CONTROL_SET_SLIDER_VALUE, window, id, value, 0)
+}
+
+/// Apply a 16-word theme descriptor. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn theme_set(theme: &[u32; crate::settings::THEME_WORDS]) -> u32 {
+    call(THEME_SET, theme.as_ptr() as u32, 0, 0, 0)
+}
+
+/// Show a 16-word theme descriptor as a preview. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn theme_preview(theme: &[u32; crate::settings::THEME_WORDS]) -> u32 {
+    call(THEME_PREVIEW, theme.as_ptr() as u32, 0, 0, 0)
+}
+
 #[cfg(target_arch = "riscv32")]
 pub fn dialog_request(window: u32, kind: u32, buttons: u32, title: &[u8], message: &[u8]) -> u32 {
+    dialog_request_color(window, kind, buttons, title, message, 0)
+}
+
+/// Show a modal dialog with an initial color value for pickers. Returns 0 or
+/// an error.
+#[cfg(target_arch = "riscv32")]
+pub fn dialog_request_color(
+    window: u32,
+    kind: u32,
+    buttons: u32,
+    title: &[u8],
+    message: &[u8],
+    initial_color: u32,
+) -> u32 {
     let desc = [
         title.as_ptr() as u32,
         title.len() as u32,
         message.as_ptr() as u32,
         message.len() as u32,
+        initial_color,
     ];
     call(DIALOG_REQUEST, window, kind, buttons, desc.as_ptr() as u32)
 }

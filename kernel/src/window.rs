@@ -12,8 +12,10 @@ use sver_abi::clip;
 use sver_abi::draw::{self, HEADER_WORDS};
 use sver_abi::file::FILE_PATH_MAX;
 use sver_abi::info;
+use sver_abi::settings::{THEME_WORDS, valid_color_word};
 use sver_abi::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_YES, DIALOG_CONFIRM,
+    DIALOG_GRAY_PICKER, DIALOG_RGB_PICKER,
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
     FILE_DIALOG_SAVE, WINDOW_EVENT_BYTES, WINDOW_TITLE_MAX, is_error,
 };
@@ -609,6 +611,7 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::TEXT_AREA
         || kind == control_kind::CHECKBOX
         || kind == control_kind::RADIO
+        || kind == control_kind::SLIDER
         || kind == control_kind::ROW
         || kind == control_kind::COLUMN
 }
@@ -1044,6 +1047,100 @@ pub fn control_set_group(owner: usize, handle: u32, id: u32, group: u32) -> u32 
     }
 }
 
+/// Set the range of slider `id` in the window owned by `owner`.
+pub fn control_set_slider(
+    owner: usize,
+    handle: u32,
+    id: u32,
+    min: u32,
+    max: u32,
+) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX || min >= max || max > 0xffff {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SET_SLIDER,
+        owner,
+        handle,
+        id,
+        min,
+        max,
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Read the value of slider `id` in the window owned by `owner`.
+pub fn control_get_slider(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::CONTROL_GET_SLIDER, owner, handle, id, 0, 0, 0);
+    post_and_wait(&words)
+}
+
+/// Set the value of slider `id` in the window owned by `owner`. The host
+/// clamps the value into the slider range.
+pub fn control_set_slider_value(owner: usize, handle: u32, id: u32, value: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(
+        request::CONTROL_SET_SLIDER_VALUE,
+        owner,
+        handle,
+        id,
+        value,
+        0,
+        0,
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Apply a validated 16-word theme descriptor on the host. Returns 0 or an
+/// error.
+pub fn set_theme(words: &[u32; THEME_WORDS]) -> u32 {
+    let mut request = request_header(request::SET_THEME, 0, 0, 0, 0, 0, 0);
+    for (index, &word) in words.iter().enumerate() {
+        request[REQUEST_HEADER_WORDS + index] = word;
+    }
+    if post_and_wait(&request) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Send a validated theme descriptor to the host without waiting for the
+/// reply. Used by the timer interrupt to restore an expired preview.
+pub fn set_theme_nowait(words: &[u32; THEME_WORDS]) {
+    let mut request = request_header(request::SET_THEME, 0, 0, 0, 0, 0, 0);
+    for (index, &word) in words.iter().enumerate() {
+        request[REQUEST_HEADER_WORDS + index] = word;
+    }
+    post_request(&request);
+}
+
 /// Set the menu bar of the window owned by `owner` from the user bytes at
 /// `ptr`, length `len`. A zero length clears the menu bar. Returns 0 or an
 /// error.
@@ -1173,7 +1270,7 @@ pub fn file_dialog_path(owner: usize, root_pa: u32, handle: u32, ptr: u32, len: 
 
 /// Ask the host UI service to show a modal dialog for the window owned by
 /// `owner`. `desc_ptr` points to `[title_ptr, title_len, message_ptr,
-/// message_len]`. Returns 0 or an error.
+/// message_len, initial_color]`. Returns 0 or an error.
 pub fn dialog_request(
     owner: usize,
     root_pa: u32,
@@ -1182,8 +1279,9 @@ pub fn dialog_request(
     buttons: u32,
     desc_ptr: u32,
 ) -> u32 {
+    let picker = kind == DIALOG_GRAY_PICKER || kind == DIALOG_RGB_PICKER;
     let valid_buttons = match kind {
-        DIALOG_ALERT => buttons == 0,
+        DIALOG_ALERT | DIALOG_GRAY_PICKER | DIALOG_RGB_PICKER => buttons == 0,
         DIALOG_CONFIRM => {
             buttons != 0
                 && buttons & !(DIALOG_BUTTON_YES | DIALOG_BUTTON_NO | DIALOG_BUTTON_CANCEL) == 0
@@ -1193,15 +1291,19 @@ pub fn dialog_request(
     if !valid_buttons {
         return ERR_BAD_COMMAND;
     }
-    let mut desc = [0u32; 4];
-    if !crate::copy_user_bytes(root_pa, desc_ptr, 16, desc.as_mut_ptr() as *mut u8) {
+    let mut desc = [0u32; 5];
+    if !crate::copy_user_bytes(root_pa, desc_ptr, 20, desc.as_mut_ptr() as *mut u8) {
         return ERR_BAD_BUFFER;
     }
     let title_ptr = desc[0];
     let title_len = desc[1];
     let message_ptr = desc[2];
     let message_len = desc[3];
+    let initial_color = desc[4];
     if title_len as usize > DIALOG_TITLE_MAX || message_len as usize > DIALOG_MESSAGE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    if picker && !valid_color_word(initial_color) {
         return ERR_BAD_COMMAND;
     }
     let table = unsafe { &*table() };
@@ -1236,6 +1338,7 @@ pub fn dialog_request(
         message_len,
     );
     words[REQUEST_HEADER_WORDS] = stage_addr();
+    words[REQUEST_HEADER_WORDS + 1] = if picker { initial_color } else { 0 };
     if post_and_wait(&words) == 1 {
         0
     } else {

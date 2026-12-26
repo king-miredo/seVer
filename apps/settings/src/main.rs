@@ -175,7 +175,7 @@ fn field_number(window: &Window, id: u32) -> Option<u32> {
 
 /// Read the palette color fields, the size fields and the scale field. A blank
 /// Mid field means a two-color palette. Returns a message for a bad field.
-fn read_pending(window: &Window, mode: u32) -> Result<Settings, &'static [u8]> {
+fn read_pending(window: &Window, mode: u32, base: &Settings) -> Result<Settings, &'static [u8]> {
     const BAD_COLOR: &[u8] = b"bad color (use RRGGBB)";
     let dark = field_color(window, DARK_ID).ok_or(BAD_COLOR)?;
     let light = field_color(window, LIGHT_ID).ok_or(BAD_COLOR)?;
@@ -208,6 +208,9 @@ fn read_pending(window: &Window, mode: u32) -> Result<Settings, &'static [u8]> {
         width,
         height,
         scale,
+        theme: base.theme,
+        theme_name: base.theme_name,
+        theme_name_len: base.theme_name_len,
     })
 }
 
@@ -372,7 +375,7 @@ pub extern "C" fn sver_main() -> ! {
                     redraw = true;
                     changed = true;
                     if control == PREVIEW_ID {
-                        match read_pending(&window, pending.mode) {
+                        match read_pending(&window, pending.mode, &applied) {
                             Ok(next) => {
                                 pending = next;
                                 let ramp = pending.ramp();
@@ -385,7 +388,7 @@ pub extern "C" fn sver_main() -> ! {
                             Err(message) => set_status(&window, message),
                         }
                     } else if control == APPLY_ID {
-                        match read_pending(&window, pending.mode) {
+                        match read_pending(&window, pending.mode, &applied) {
                             Ok(next) => {
                                 let geometry = syscall::display_set_geometry(
                                     next.width,
@@ -458,7 +461,7 @@ pub extern "C" fn sver_main() -> ! {
                     {
                         redraw = true;
                         changed = true;
-                        match read_pending(&window, pending.mode) {
+                        match read_pending(&window, pending.mode, &applied) {
                             Ok(next) => {
                                 pending = next;
                                 set_status(&window, b"changed (not applied)");

@@ -13,13 +13,14 @@ use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, 
 use sver_vm::file::FILE_PATH_MAX;
 use sver_vm::info;
 use sver_vm::input::{event_character, event_code, event_flags, key_code, key_flag, mouse_button};
+use sver_vm::settings::Theme as AbiTheme;
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO, ERR_NO_SPACE, ERR_TOO_SMALL,
-    FILE_DIALOG_OPEN, FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
-    WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
-    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
-    WINDOW_EVENT_SELECT,
+    DIALOG_CONFIRM, DIALOG_GRAY_PICKER, DIALOG_RGB_PICKER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO,
+    ERR_NO_SPACE, ERR_TOO_SMALL, FILE_DIALOG_OPEN, FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE,
+    WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY,
+    WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
+    WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
@@ -91,23 +92,41 @@ struct Theme {
 
 impl Theme {
     const fn new() -> Self {
+        let base = AbiTheme::default();
         Self {
-            desktop: 2,
-            border_w: 1,
-            title_h: 16,
-            taskbar_h: 16,
-            border_on: 4,
-            border_off: 8,
-            title_on: 13,
-            title_off: 7,
-            title_fg: 0,
-            taskbar_bg: 11,
-            taskbar_fg: 0,
-            control_bg: 15,
-            control_fg: 0,
+            desktop: base.desktop,
+            border_w: base.border_w,
+            title_h: base.title_h,
+            taskbar_h: base.taskbar_h,
+            border_on: base.border_on,
+            border_off: base.border_off,
+            title_on: base.title_on,
+            title_off: base.title_off,
+            title_fg: base.title_fg,
+            taskbar_bg: base.taskbar_bg,
+            taskbar_fg: base.taskbar_fg,
+            control_bg: base.control_bg,
+            control_fg: base.control_fg,
             taskbar_button_bg: 7,
             taskbar_button_fg: 14,
         }
+    }
+
+    /// Copy the flat fallback values from a theme descriptor.
+    fn apply_abi(&mut self, source: &AbiTheme) {
+        self.desktop = source.desktop;
+        self.border_w = source.border_w;
+        self.title_h = source.title_h;
+        self.taskbar_h = source.taskbar_h;
+        self.border_on = source.border_on;
+        self.border_off = source.border_off;
+        self.title_on = source.title_on;
+        self.title_off = source.title_off;
+        self.title_fg = source.title_fg;
+        self.taskbar_bg = source.taskbar_bg;
+        self.taskbar_fg = source.taskbar_fg;
+        self.control_bg = source.control_bg;
+        self.control_fg = source.control_fg;
     }
 }
 
@@ -136,6 +155,10 @@ struct Control {
     /// Radio group of a radio. Radios in one window with the same group
     /// number form one group.
     group: u32,
+    /// Slider range and current value.
+    slider_min: u32,
+    slider_max: u32,
+    slider_value: u32,
     /// Parent row or column control id, or 0 for a free control.
     parent: u32,
     /// Padding in pixels inside a row or column container.
@@ -191,6 +214,10 @@ struct Dialog {
     message_len: usize,
     /// Focused button index in the dialog's button list.
     focus: usize,
+    /// Picker state: gray level 0 to 15, or `0x00RRGGBB`.
+    color: u32,
+    /// Active RGB slider channel (0 red, 1 green, 2 blue).
+    channel: usize,
 }
 
 /// One entry in an open file dialog folder list.
@@ -240,6 +267,9 @@ impl Control {
             anchor: 0,
             checked: false,
             group: 0,
+            slider_min: 0,
+            slider_max: 100,
+            slider_value: 0,
             parent: 0,
             padding: 0,
             spacing: 0,
@@ -699,6 +729,14 @@ pub struct UiService {
     scroll_drag: u32,
     scroll_drag_control: u32,
     scroll_drag_offset: i32,
+    /// Window and control of an active slider drag.
+    slider_drag: u32,
+    slider_drag_control: u32,
+    /// Window and channel of an active picker slider drag.
+    dialog_drag: u32,
+    dialog_drag_channel: usize,
+    /// True after the boot settings file was read.
+    settings_loaded: bool,
     /// Window and control of a mouse drag that selects text, or 0.
     text_drag: u32,
     text_drag_control: u32,
@@ -855,6 +893,7 @@ impl UiService {
                     control_kind::TEXT_AREA => "text_area",
                     control_kind::CHECKBOX => "checkbox",
                     control_kind::RADIO => "radio",
+                    control_kind::SLIDER => "slider",
                     control_kind::ROW => "row",
                     control_kind::COLUMN => "column",
                     _ => "unknown",
@@ -912,6 +951,9 @@ impl UiService {
                         } else {
                             "0".to_string()
                         };
+                    }
+                    control_kind::SLIDER => {
+                        value = control.slider_value.to_string();
                     }
                     _ => {}
                 }
@@ -1343,6 +1385,11 @@ impl UiService {
             scroll_drag: 0,
             scroll_drag_control: 0,
             scroll_drag_offset: 0,
+            slider_drag: 0,
+            slider_drag_control: 0,
+            dialog_drag: 0,
+            dialog_drag_channel: 0,
+            settings_loaded: false,
             text_drag: 0,
             text_drag_control: 0,
             clipboard: None,
@@ -1419,6 +1466,18 @@ impl UiService {
         }
     }
 
+    /// Read the desktop and theme keys of the settings file from the volume.
+    fn load_theme(&mut self, bus: &mut Bus) {
+        if let Ok(bytes) = bus.ui_read(
+            std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings"),
+            sver_vm::settings::SETTINGS_MAX,
+        ) {
+            if let Some(settings) = sver_vm::settings::parse(&bytes) {
+                self.theme.apply_abi(&settings.theme);
+            }
+        }
+    }
+
     /// Give the UI service the host clipboard for text controls and the
     /// `CLIP_SET` and `CLIP_GET` requests.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn HostClipboard>) {
@@ -1475,6 +1534,12 @@ impl UiService {
         }
         if !self.active {
             self.active = true;
+            self.dirty = true;
+            show = true;
+        }
+        if !self.settings_loaded {
+            self.settings_loaded = true;
+            self.load_theme(bus);
             self.dirty = true;
             show = true;
         }
@@ -1656,6 +1721,26 @@ impl UiService {
                 }
                 Reply::none()
             }
+            request::SET_THEME => {
+                let base = REQUEST_HEADER_WORDS;
+                let mut words16 = [0u32; 16];
+                words16.copy_from_slice(&words[base..base + 16]);
+                let mut value = 0u32;
+                if let Some(theme) = AbiTheme::from_words(&words16) {
+                    self.theme.apply_abi(&theme);
+                    let theme = self.theme;
+                    for window in self.windows.iter_mut() {
+                        if window.open {
+                            window.sync_outer(&theme);
+                        }
+                    }
+                    self.clamp_windows(self.screen_width, self.screen_height);
+                    self.dirty = true;
+                    self.present_requested = true;
+                    value = 1;
+                }
+                Reply { token: 0, value }
+            }
             request::MENUBAR_SET => {
                 let len = words[3] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
@@ -1721,6 +1806,7 @@ impl UiService {
                         || kind == control_kind::TEXT_AREA
                         || kind == control_kind::CHECKBOX
                         || kind == control_kind::RADIO
+                        || kind == control_kind::SLIDER
                         || kind == control_kind::ROW
                         || kind == control_kind::COLUMN;
                     let fits = if parent == 0 {
@@ -1772,6 +1858,9 @@ impl UiService {
                             let keep_group = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::RADIO;
+                            let keep_slider = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::SLIDER;
                             control.used = true;
                             control.kind = kind;
                             control.id = id;
@@ -1791,6 +1880,11 @@ impl UiService {
                             }
                             if !keep_group {
                                 control.group = 0;
+                            }
+                            if !keep_slider {
+                                control.slider_min = 0;
+                                control.slider_max = 100;
+                                control.slider_value = 0;
                             }
                             if !keep_value {
                                 control.value = [0; CONTROL_TEXT_MAX];
@@ -2193,6 +2287,60 @@ impl UiService {
                 }
                 Reply { token: 0, value }
             }
+            request::CONTROL_SET_SLIDER => {
+                let id = words[3];
+                let min = words[4];
+                let max = words[5];
+                let mut value = 0u32;
+                if min < max && max <= 0xffff {
+                    if let Some(index) = self.find_window(handle) {
+                        let window = &mut self.windows[index];
+                        if let Some(slot) = find_control(window, id) {
+                            let control = &mut window.controls[slot];
+                            if control.kind == control_kind::SLIDER {
+                                control.slider_min = min;
+                                control.slider_max = max;
+                                control.slider_value = control.slider_value.clamp(min, max);
+                                self.dirty = true;
+                                value = 1;
+                            }
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::CONTROL_GET_SLIDER => {
+                let id = words[3];
+                let mut value = ERR_BAD_COMMAND;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        let control = &window.controls[slot];
+                        if control.kind == control_kind::SLIDER {
+                            value = control.slider_value;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::CONTROL_SET_SLIDER_VALUE => {
+                let id = words[3];
+                let requested = words[4];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let window = &mut self.windows[index];
+                    if let Some(slot) = find_control(window, id) {
+                        let control = &mut window.controls[slot];
+                        if control.kind == control_kind::SLIDER {
+                            control.slider_value =
+                                requested.clamp(control.slider_min, control.slider_max);
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
             request::INFO_TEXT => {
                 let name_len = words[3] as usize;
                 let capacity = words[4] as usize;
@@ -2283,9 +2431,11 @@ impl UiService {
                 let title_len = words[5] as usize;
                 let message_len = words[6] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
+                let initial_color = words[REQUEST_HEADER_WORDS + 1];
+                let picker = kind == DIALOG_GRAY_PICKER || kind == DIALOG_RGB_PICKER;
                 let mut value = 0u32;
                 let valid_buttons = match kind {
-                    DIALOG_ALERT => buttons == 0,
+                    DIALOG_ALERT | DIALOG_GRAY_PICKER | DIALOG_RGB_PICKER => buttons == 0,
                     DIALOG_CONFIRM => {
                         buttons != 0
                             && buttons
@@ -2295,11 +2445,13 @@ impl UiService {
                     _ => false,
                 };
                 if valid_buttons
+                    && (!picker || sver_vm::settings::valid_color_word(initial_color))
                     && title_len <= DIALOG_TITLE_MAX
                     && message_len <= DIALOG_MESSAGE_MAX
                     && !self.has_open_dialog(handle)
                 {
                     if let Some(index) = self.find_window(handle) {
+                        let ramp = *bus.display().ramp();
                         let mut title = [0u8; DIALOG_TITLE_MAX];
                         let mut message = [0u8; DIALOG_MESSAGE_MAX];
                         if title_len > 0 {
@@ -2312,6 +2464,11 @@ impl UiService {
                                 &mut message[..message_len],
                             );
                         }
+                        let color = match kind {
+                            DIALOG_GRAY_PICKER => picker_gray_level(initial_color, &ramp),
+                            DIALOG_RGB_PICKER => picker_rgb(initial_color, &ramp),
+                            _ => 0,
+                        };
                         self.dialogs.push(Dialog {
                             window: handle,
                             kind,
@@ -2321,6 +2478,8 @@ impl UiService {
                             message,
                             message_len,
                             focus: 0,
+                            color,
+                            channel: 0,
                         });
                         self.focus_window(index);
                         self.present_requested = true;
@@ -3611,6 +3770,33 @@ impl UiService {
                                 self.press_check_control(index, slot, bus, event_addr);
                                 consumed = true;
                             }
+                        } else if kind == control_kind::SLIDER {
+                            let code = event_code(event);
+                            let flags = event_flags(event);
+                            if flags & (key_flag::CTRL | key_flag::ALT) == 0 {
+                                let window = &mut self.windows[index];
+                                let handle = window.handle;
+                                let control = &mut window.controls[slot];
+                                let old = control.slider_value;
+                                let value = match code {
+                                    key_code::LEFT => old.saturating_sub(1).max(control.slider_min),
+                                    key_code::RIGHT => (old + 1).min(control.slider_max),
+                                    key_code::HOME => control.slider_min,
+                                    key_code::END => control.slider_max,
+                                    _ => old,
+                                };
+                                if value != old {
+                                    control.slider_value = value;
+                                    self.dirty = true;
+                                    push_event(
+                                        bus,
+                                        event_addr,
+                                        handle,
+                                        [WINDOW_EVENT_CHANGE, focus_id, value, 0],
+                                    );
+                                    consumed = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -3698,13 +3884,13 @@ impl UiService {
                     self.invoke_menu_action(action, bus, event_addr);
                 }
             }
-        } else if let Some((dialog_index, hit_button)) = dialog_click {
+        } else if let Some((dialog_index, hit)) = dialog_click {
             let owner = self.dialogs[dialog_index].window;
             if let Some(index) = self.find_window(owner) {
                 self.focus_window(index);
             }
-            if let Some(button) = hit_button {
-                self.answer_dialog(bus, event_addr, dialog_index, button);
+            if let Some(hit) = hit {
+                self.handle_dialog_click(bus, event_addr, dialog_index, hit, mx);
             }
         } else if let Some((file_index, hit)) = file_dialog_click {
             let owner = self.file_dialogs[file_index].window;
@@ -3781,6 +3967,32 @@ impl UiService {
                             control_kind::CHECKBOX | control_kind::RADIO => {
                                 self.focus_control_slot(index, slot);
                                 self.press_check_control(index, slot, bus, event_addr);
+                            }
+                            control_kind::SLIDER => {
+                                let window = &mut self.windows[index];
+                                let handle = window.handle;
+                                window.focus_control = control.id;
+                                self.mouse_capture = handle;
+                                self.slider_drag = handle;
+                                self.slider_drag_control = control.id;
+                                let value = slider_value_at(
+                                    control.x,
+                                    control.w,
+                                    client_x,
+                                    control.slider_min,
+                                    control.slider_max,
+                                );
+                                let slot_value = &mut window.controls[slot];
+                                if slot_value.slider_value != value {
+                                    slot_value.slider_value = value;
+                                    self.dirty = true;
+                                    push_event(
+                                        bus,
+                                        event_addr,
+                                        handle,
+                                        [WINDOW_EVENT_CHANGE, control.id, value, 0],
+                                    );
+                                }
                             }
                             control_kind::TEXT_AREA => {
                                 let window = &mut self.windows[index];
@@ -4146,6 +4358,60 @@ impl UiService {
             }
         } else if !left && self.scroll_drag != 0 {
             self.scroll_drag = 0;
+        }
+
+        if left && self.slider_drag != 0 {
+            let handle = self.slider_drag;
+            let control_id = self.slider_drag_control;
+            if let Some(index) = self.find_window(handle) {
+                let theme = self.theme;
+                let window = &mut self.windows[index];
+                let client_x = mx - window.client_left(&theme);
+                if let Some(slot) = find_control(window, control_id) {
+                    let control = &mut window.controls[slot];
+                    if control.kind == control_kind::SLIDER {
+                        let value = slider_value_at(
+                            control.x,
+                            control.w,
+                            client_x,
+                            control.slider_min,
+                            control.slider_max,
+                        );
+                        if control.slider_value != value {
+                            control.slider_value = value;
+                            self.dirty = true;
+                            push_event(
+                                bus,
+                                event_addr,
+                                handle,
+                                [WINDOW_EVENT_CHANGE, control_id, value, 0],
+                            );
+                        }
+                    }
+                }
+            }
+        } else if !left && self.slider_drag != 0 {
+            self.slider_drag = 0;
+        }
+
+        if left && self.dialog_drag != 0 {
+            let handle = self.dialog_drag;
+            let channel = self.dialog_drag_channel;
+            if let Some(dialog_index) = self.dialog_index_for_window(handle) {
+                if self.dialogs[dialog_index].kind == DIALOG_RGB_PICKER {
+                    let layout = self.dialog_layout(&self.dialogs[dialog_index]);
+                    let (sx, _sy, sw, _sh) = layout.sliders[channel.min(2)];
+                    let value = slider_value_at(sx, sw, mx, 0, 255);
+                    let dialog = &mut self.dialogs[dialog_index];
+                    let color = set_rgb_channel(dialog.color, channel.min(2), value);
+                    if dialog.color != color {
+                        dialog.color = color;
+                        self.dirty = true;
+                    }
+                }
+            }
+        } else if !left && self.dialog_drag != 0 {
+            self.dialog_drag = 0;
         }
 
         if left && self.text_drag != 0 {
@@ -4850,10 +5116,22 @@ impl UiService {
         let text_cols = ((width.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
         let lines = wrap_dialog_message(&dialog.message[..dialog.message_len], text_cols);
         let line_count = lines.len().max(1) as u32;
+        let gray = dialog.kind == DIALOG_GRAY_PICKER;
+        let rgb = dialog.kind == DIALOG_RGB_PICKER;
+        let picker_h: u32 = if gray {
+            20
+        } else if rgb {
+            56
+        } else {
+            0
+        };
+        let extra_gap = if picker_h > 0 { DIALOG_PAD } else { 0 };
         let height = self.theme.title_h
             + DIALOG_PAD
             + line_count * LIST_ROW_H
             + DIALOG_PAD
+            + picker_h
+            + extra_gap
             + DIALOG_BUTTON_H
             + DIALOG_PAD;
         let usable_h = (self.screen_height - self.theme.taskbar_h as i32).max(0);
@@ -4861,7 +5139,8 @@ impl UiService {
         let y = ((usable_h - height as i32) / 2).max(0);
         let text_x = x + DIALOG_PAD as i32;
         let text_y = y + self.theme.title_h as i32 + DIALOG_PAD as i32;
-        let button_y = text_y + line_count as i32 * LIST_ROW_H as i32 + DIALOG_PAD as i32;
+        let picker_y = text_y + line_count as i32 * LIST_ROW_H as i32 + DIALOG_PAD as i32;
+        let button_y = picker_y + picker_h as i32 + extra_gap as i32;
         let (values, count) = dialog_buttons(dialog);
         let mut widths = [0u32; 3];
         let mut total = 0u32;
@@ -4879,6 +5158,32 @@ impl UiService {
             buttons[index] = (values[index], button_x, widths[index]);
             button_x += widths[index] as i32 + DIALOG_BUTTON_GAP;
         }
+        let mut swatches = [(0i32, 0i32, 0u32, 0u32); 16];
+        if gray {
+            let swatch_w = 12u32;
+            let gap = 2u32;
+            let total = 16 * swatch_w + 15 * gap;
+            let start_x = x + ((width.saturating_sub(total)) / 2) as i32;
+            for (index, slot) in swatches.iter_mut().enumerate() {
+                *slot = (
+                    start_x + index as i32 * (swatch_w as i32 + gap as i32),
+                    picker_y,
+                    swatch_w,
+                    20,
+                );
+            }
+        }
+        let mut sliders = [(0i32, 0i32, 0u32, 0u32); 3];
+        let mut preview = None;
+        if rgb {
+            let slider_x = x + 20;
+            let slider_w = width.saturating_sub(20 + 12 + 8 + 40);
+            for (index, slot) in sliders.iter_mut().enumerate() {
+                *slot = (slider_x, picker_y + index as i32 * 20, slider_w, 16);
+            }
+            let px = x + width as i32 - 40;
+            preview = Some((px, picker_y + 12, 32, 32));
+        }
         DialogLayout {
             x,
             y,
@@ -4890,14 +5195,18 @@ impl UiService {
             button_y,
             buttons,
             button_count: count,
+            swatches,
+            sliders,
+            preview,
         }
     }
 
     /// Find the topmost dialog under a screen point. Returns its index and the
-    /// button under the point, if any.
-    fn dialog_hit(&self, mx: i32, my: i32) -> Option<(usize, Option<u32>)> {
+    /// control under the point, if any.
+    fn dialog_hit(&self, mx: i32, my: i32) -> Option<(usize, Option<DialogClick>)> {
         for index in (0..self.dialogs.len()).rev() {
-            let layout = self.dialog_layout(&self.dialogs[index]);
+            let dialog = &self.dialogs[index];
+            let layout = self.dialog_layout(dialog);
             if mx >= layout.x
                 && mx < layout.x + layout.w as i32
                 && my >= layout.y
@@ -4911,8 +5220,24 @@ impl UiService {
                         && my >= layout.button_y
                         && my < layout.button_y + DIALOG_BUTTON_H as i32
                     {
-                        hit = Some(value);
+                        hit = Some(DialogClick::Button(value));
                         break;
+                    }
+                }
+                if hit.is_none() && dialog.kind == DIALOG_GRAY_PICKER {
+                    for (swatch_index, &(sx, sy, sw, sh)) in layout.swatches.iter().enumerate() {
+                        if mx >= sx && mx < sx + sw as i32 && my >= sy && my < sy + sh as i32 {
+                            hit = Some(DialogClick::Swatch(swatch_index));
+                            break;
+                        }
+                    }
+                }
+                if hit.is_none() && dialog.kind == DIALOG_RGB_PICKER {
+                    for (channel, &(sx, sy, sw, sh)) in layout.sliders.iter().enumerate() {
+                        if mx >= sx && mx < sx + sw as i32 && my >= sy && my < sy + sh as i32 {
+                            hit = Some(DialogClick::Slider(channel));
+                            break;
+                        }
                     }
                 }
                 return Some((index, hit));
@@ -4921,24 +5246,78 @@ impl UiService {
         None
     }
 
+    fn handle_dialog_click(
+        &mut self,
+        bus: &mut Bus,
+        event_addr: u32,
+        index: usize,
+        hit: DialogClick,
+        mx: i32,
+    ) {
+        if index >= self.dialogs.len() {
+            return;
+        }
+        match hit {
+            DialogClick::Button(button) => {
+                self.answer_dialog(bus, event_addr, index, button);
+            }
+            DialogClick::Swatch(swatch) => {
+                if self.dialogs[index].kind == DIALOG_GRAY_PICKER {
+                    self.dialogs[index].color = swatch as u32;
+                    self.dirty = true;
+                }
+            }
+            DialogClick::Slider(channel) => {
+                if self.dialogs[index].kind != DIALOG_RGB_PICKER || channel > 2 {
+                    return;
+                }
+                let layout = self.dialog_layout(&self.dialogs[index]);
+                let (sx, _sy, sw, _sh) = layout.sliders[channel];
+                let value = slider_value_at(sx, sw, mx, 0, 255);
+                let dialog = &mut self.dialogs[index];
+                dialog.channel = channel;
+                dialog.color = set_rgb_channel(dialog.color, channel, value);
+                self.dialog_drag = dialog.window;
+                self.dialog_drag_channel = channel;
+                self.dirty = true;
+            }
+        }
+    }
+
     fn answer_dialog(&mut self, bus: &mut Bus, event_addr: u32, index: usize, button: u32) {
         if index >= self.dialogs.len() {
             return;
         }
         let dialog = self.dialogs.remove(index);
+        if self.dialog_drag == dialog.window {
+            self.dialog_drag = 0;
+        }
+        let color = match dialog.kind {
+            DIALOG_GRAY_PICKER | DIALOG_RGB_PICKER => {
+                if button == DIALOG_BUTTON_OK {
+                    dialog.color
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
         push_event(
             bus,
             event_addr,
             dialog.window,
-            [WINDOW_EVENT_DIALOG, button, 0, 0],
+            [WINDOW_EVENT_DIALOG, button, color, 0],
         );
         self.dirty = true;
     }
 
     /// Handle one key event for an open dialog. Every key is consumed while a
-    /// dialog is open. Left, right, up, down, Tab and Shift+Tab move the focus;
-    /// Enter and Space press the focused button; Escape chooses Cancel when
-    /// present, or OK for an alert.
+    /// dialog is open. For pickers, Left/Right change the selected level or
+    /// active RGB channel, Up/Down change the RGB channel and Home/End go to
+    /// the ends. Left, right, up, down, Tab and Shift+Tab move the button
+    /// focus for other dialogs; Tab moves it for pickers. Enter and Space press
+    /// the focused button; Escape chooses Cancel when present, or OK for an
+    /// alert.
     fn handle_dialog_key(
         &mut self,
         index: usize,
@@ -4957,6 +5336,51 @@ impl UiService {
         let flags = event_flags(event);
         let code = event_code(event);
         let character = event_character(event);
+        let kind = self.dialogs[index].kind;
+        let gray = kind == DIALOG_GRAY_PICKER;
+        let rgb = kind == DIALOG_RGB_PICKER;
+        let picker = gray || rgb;
+        if picker && flags & (key_flag::CTRL | key_flag::ALT) == 0 {
+            let dialog = &mut self.dialogs[index];
+            let mut changed = true;
+            if gray {
+                dialog.color = match code {
+                    key_code::LEFT => dialog.color.saturating_sub(1),
+                    key_code::RIGHT => (dialog.color + 1).min(15),
+                    key_code::HOME => 0,
+                    key_code::END => 15,
+                    _ => {
+                        changed = false;
+                        dialog.color
+                    }
+                };
+            } else {
+                let channel = dialog.channel.min(2);
+                let value = rgb_channel(dialog.color, channel);
+                match code {
+                    key_code::LEFT => {
+                        dialog.color =
+                            set_rgb_channel(dialog.color, channel, value.saturating_sub(1));
+                    }
+                    key_code::RIGHT => {
+                        dialog.color = set_rgb_channel(dialog.color, channel, (value + 1).min(255));
+                    }
+                    key_code::HOME => {
+                        dialog.color = set_rgb_channel(dialog.color, channel, 0);
+                    }
+                    key_code::END => {
+                        dialog.color = set_rgb_channel(dialog.color, channel, 255);
+                    }
+                    key_code::UP => dialog.channel = (channel + 2) % 3,
+                    key_code::DOWN => dialog.channel = (channel + 1) % 3,
+                    _ => changed = false,
+                }
+            }
+            if changed {
+                self.dirty = true;
+                return true;
+            }
+        }
         let activate = if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
             None
         } else if character == b' ' as u32 || code == key_code::ENTER {
@@ -4965,7 +5389,7 @@ impl UiService {
             let dialog = &self.dialogs[index];
             if dialog.kind == DIALOG_ALERT {
                 Some(DIALOG_BUTTON_OK)
-            } else if dialog.buttons & DIALOG_BUTTON_CANCEL != 0 {
+            } else if picker || dialog.buttons & DIALOG_BUTTON_CANCEL != 0 {
                 Some(DIALOG_BUTTON_CANCEL)
             } else {
                 None
@@ -4978,7 +5402,17 @@ impl UiService {
             return true;
         }
         if flags & (key_flag::CTRL | key_flag::ALT) == 0 {
-            let next = if code == key_code::LEFT
+            let next = if picker {
+                if code == key_code::TAB {
+                    if flags & key_flag::SHIFT != 0 {
+                        Some((focus + count - 1) % count)
+                    } else {
+                        Some((focus + 1) % count)
+                    }
+                } else {
+                    None
+                }
+            } else if code == key_code::LEFT
                 || code == key_code::UP
                 || (code == key_code::TAB && flags & key_flag::SHIFT != 0)
             {
@@ -5959,6 +6393,7 @@ fn control_focusable(kind: u32) -> bool {
         || kind == control_kind::TEXT_AREA
         || kind == control_kind::CHECKBOX
         || kind == control_kind::RADIO
+        || kind == control_kind::SLIDER
 }
 
 /// Check the parent rules for control `id`. The parent must be an existing
@@ -6452,6 +6887,31 @@ fn draw_control(
                 list.text(x + padding as i32, text_y, theme.control_fg, visible);
             }
         }
+        control_kind::SLIDER => {
+            let focused = window_focused && window.focus_control == control.id;
+            if focused && control.w > 2 && control.h > 2 {
+                let c = theme.control_fg;
+                list.fill(x, y, control.w, 1, c);
+                list.fill(x, y + control.h as i32 - 1, control.w, 1, c);
+                list.fill(x, y, 1, control.h, c);
+                list.fill(x + control.w as i32 - 1, y, 1, control.h, c);
+            }
+            let track_y = y + (control.h / 2) as i32 - 1;
+            if control.w > 8 {
+                list.fill(x + 4, track_y, control.w - 8, 2, draw::gray(8));
+            }
+            let tx = slider_thumb_x(
+                x,
+                control.w,
+                control.slider_min,
+                control.slider_max,
+                control.slider_value,
+            );
+            let thumb_w = 8u32.min(control.w);
+            if control.h > 2 {
+                list.fill(tx, y + 1, thumb_w, control.h - 2, theme.control_fg);
+            }
+        }
         control_kind::TEXT_FIELD => {
             let focused = window_focused && window.focus_control == control.id;
             let border = if focused {
@@ -6835,6 +7295,74 @@ struct DialogLayout {
     button_y: i32,
     buttons: [(u32, i32, u32); 3],
     button_count: usize,
+    /// Gray picker swatch rectangles.
+    swatches: [(i32, i32, u32, u32); 16],
+    /// RGB picker slider rectangles.
+    sliders: [(i32, i32, u32, u32); 3],
+    /// RGB picker preview swatch rectangle.
+    preview: Option<(i32, i32, u32, u32)>,
+}
+
+#[derive(Clone, Copy)]
+enum DialogClick {
+    Button(u32),
+    Swatch(usize),
+    Slider(usize),
+}
+
+fn picker_gray_level(color: u32, _ramp: &[u32; 16]) -> u32 {
+    if color <= 15 {
+        color
+    } else {
+        let rgb = color & 0x00ff_ffff;
+        let r = (rgb >> 16) & 0xff;
+        let g = (rgb >> 8) & 0xff;
+        let b = rgb & 0xff;
+        let lum = (r * 299 + g * 587 + b * 114) / 1000;
+        ((lum * 15 + 127) / 255).min(15)
+    }
+}
+
+fn picker_rgb(color: u32, ramp: &[u32; 16]) -> u32 {
+    if color <= 15 {
+        ramp[(color & 15) as usize] & 0x00ff_ffff
+    } else {
+        color & 0x00ff_ffff
+    }
+}
+
+fn rgb_channel(color: u32, channel: usize) -> u32 {
+    ((color >> (16 - channel.min(2) * 8)) & 0xff) as u32
+}
+
+fn set_rgb_channel(color: u32, channel: usize, value: u32) -> u32 {
+    let shift = 16 - channel.min(2) * 8;
+    (color & !(0xff << shift)) | ((value & 0xff) << shift)
+}
+
+/// Value of a horizontal slider from a pointer x position.
+fn slider_value_at(x: i32, w: u32, mx: i32, min: u32, max: u32) -> u32 {
+    if max <= min {
+        return min;
+    }
+    let thumb = 8u32.min(w);
+    let usable = w.saturating_sub(thumb);
+    if usable == 0 {
+        return min;
+    }
+    let offset = (mx - (x + thumb as i32 / 2)).clamp(0, usable as i32) as u64;
+    min + ((offset * u64::from(max - min) + u64::from(usable) / 2) / u64::from(usable)) as u32
+}
+
+/// Thumb left edge of a horizontal slider for `value`.
+fn slider_thumb_x(x: i32, w: u32, min: u32, max: u32, value: u32) -> i32 {
+    if max <= min {
+        return x;
+    }
+    let thumb = 8u32.min(w);
+    let usable = w.saturating_sub(thumb);
+    let clamped = value.clamp(min, max) - min;
+    x + ((u64::from(clamped) * u64::from(usable)) / u64::from(max - min)) as i32
 }
 
 enum FileDialogClick {
@@ -6877,6 +7405,9 @@ fn file_dialog_button_label(dialog: &FileDialog, button: u32) -> &'static [u8] {
 fn dialog_buttons(dialog: &Dialog) -> ([u32; 3], usize) {
     if dialog.kind == DIALOG_ALERT {
         return ([DIALOG_BUTTON_OK, 0, 0], 1);
+    }
+    if dialog.kind == DIALOG_GRAY_PICKER || dialog.kind == DIALOG_RGB_PICKER {
+        return ([DIALOG_BUTTON_OK, DIALOG_BUTTON_CANCEL, 0], 2);
     }
     let mut values = [0u32; 3];
     let mut count = 0;
@@ -7157,6 +7688,47 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout, theme: &
             );
         }
     }
+    if dialog.kind == DIALOG_GRAY_PICKER {
+        for (level, &(sx, sy, sw, sh)) in layout.swatches.iter().enumerate() {
+            list.fill(sx, sy, sw, sh, level as u32);
+            if dialog.color as usize == level {
+                let c = theme.control_fg;
+                list.fill(sx - 1, sy - 1, sw + 2, 1, c);
+                list.fill(sx - 1, sy + sh as i32, sw + 2, 1, c);
+                list.fill(sx - 1, sy - 1, 1, sh + 2, c);
+                list.fill(sx + sw as i32, sy - 1, 1, sh + 2, c);
+            }
+        }
+    } else if dialog.kind == DIALOG_RGB_PICKER {
+        let labels = [b"R", b"G", b"B"];
+        for (channel, &(sx, sy, sw, sh)) in layout.sliders.iter().enumerate() {
+            list.text(layout.x + 8, sy, theme.control_fg, labels[channel]);
+            if sw > 8 {
+                list.fill(sx + 4, sy + (sh / 2) as i32 - 1, sw - 8, 2, draw::gray(8));
+            }
+            let value = rgb_channel(dialog.color, channel);
+            let tx = slider_thumb_x(sx, sw, 0, 255, value);
+            list.fill(
+                tx,
+                sy + 1,
+                8u32.min(sw),
+                sh.saturating_sub(2),
+                theme.control_fg,
+            );
+        }
+        if let Some((px, py, pw, ph)) = layout.preview {
+            list.fill(px, py, pw, ph, draw::gray(8));
+            if pw > 4 && ph > 4 {
+                list.fill(
+                    px + 2,
+                    py + 2,
+                    pw - 4,
+                    ph - 4,
+                    sver_vm::settings::RGB_FLAG | (dialog.color & 0x00ff_ffff),
+                );
+            }
+        }
+    }
     for button_index in 0..layout.button_count {
         let (value, button_x, button_w) = layout.buttons[button_index];
         let focused = button_index == dialog.focus;
@@ -7275,6 +7847,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut words = [0u32; REQUEST_WORDS];
         words[0] = request::WINDOW_CREATE;
@@ -7375,6 +7948,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         // Create a 200x100 window. The host places the first window at (40, 40).
         let mut words = [0u32; REQUEST_WORDS];
@@ -7525,6 +8099,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let event_write = |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
 
         let mut req_index = 0u32;
@@ -8121,6 +8696,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -8276,6 +8852,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -8381,6 +8958,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -8586,6 +9164,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -8987,6 +9566,7 @@ mod tests {
             ],
         }));
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -9249,6 +9829,7 @@ mod tests {
             files: vec![("apps/editor/main.rs".to_string(), b"fn main() {}".to_vec())],
         }));
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -9417,6 +9998,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -9604,6 +10186,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -9664,6 +10247,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -9834,6 +10418,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let event_write = |machine: &sver_vm::Machine| machine.bus.read_ram32(event_addr).unwrap();
 
         let mut req_index = 0u32;
@@ -10321,6 +10906,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let write_stage = |machine: &mut Machine, bytes: &[u8]| {
             for (index, chunk) in bytes.chunks(4).enumerate() {
                 let mut word = [0u8; 4];
@@ -10625,6 +11211,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -10783,6 +11370,7 @@ mod tests {
             ram_write_bytes(&mut machine.bus, base + APP_ENTRY_NAME_OFFSET, name);
         }
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         assert!(ui.service(&mut machine.bus, 0));
         assert_eq!(ui.apps.len(), 2);
         assert_eq!(ui.apps[1].name, b"File Manager");
@@ -10823,6 +11411,7 @@ mod tests {
 
         // Start apps match ids and display names without case.
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         ui.set_start_apps(vec!["editor".to_string(), "file manager".to_string()]);
         let _ = ui.service(&mut machine.bus, 0);
         let slot = event_addr + event_slot_offset(1);
@@ -10852,6 +11441,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -11023,6 +11613,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -11174,6 +11765,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let length = info_query(
             &mut machine,
@@ -11246,6 +11838,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let clip = Rc::new(RefCell::new(String::new()));
         ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
 
@@ -11306,6 +11899,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let clip = Rc::new(RefCell::new(String::new()));
         ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
 
@@ -11456,6 +12050,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         let clip = Rc::new(RefCell::new(String::new()));
         ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
 
@@ -11657,6 +12252,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
         ui.set_frame_interval(Duration::from_millis(50));
         let mut words = [0u32; REQUEST_WORDS];
         words[0] = request::FRAME_MS;
@@ -11677,6 +12273,7 @@ mod tests {
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         let mut ui = UiService::new();
+        ui.theme.border_w = 1;
 
         let mut create = [0u32; REQUEST_WORDS];
         create[0] = request::WINDOW_CREATE;
@@ -12176,7 +12773,9 @@ mod tests {
         let event_addr = 0x8001_2000u32;
         machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
-        (machine, request_addr, event_addr, UiService::new())
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        (machine, request_addr, event_addr, ui)
     }
 
     fn create_window_request(
@@ -12241,7 +12840,7 @@ mod tests {
     fn theme_defaults_match_classic_chrome() {
         let theme = Theme::new();
         assert_eq!(theme.desktop, 2);
-        assert_eq!(theme.border_w, 1);
+        assert_eq!(theme.border_w, 2);
         assert_eq!(theme.title_h, 16);
         assert_eq!(theme.taskbar_h, 16);
         assert_eq!(theme.border_on, 4);
@@ -12389,6 +12988,8 @@ mod tests {
             message: [0; DIALOG_MESSAGE_MAX],
             message_len: 0,
             focus: 0,
+            color: 0,
+            channel: 0,
         });
         drag_mouse(&mut machine, &mut ui, (638, 100), (600, 100));
         assert_eq!(ui.windows[0].client_w, 618);
@@ -12601,5 +13202,204 @@ mod tests {
         assert_eq!(control(&ui, 3), (4, 24, 92, 30));
         assert_eq!(control(&ui, 2), (0, 10, 40, 16));
         assert_eq!(control(&ui, 5), (2, 2, 40, 20));
+    }
+
+    #[test]
+    fn service_slider_requests_click_and_snapshot() {
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        let mut set = [0u32; REQUEST_WORDS];
+        set[0] = request::CONTROL_SET;
+        set[1] = 1;
+        set[2] = handle;
+        set[3] = control_kind::SLIDER;
+        set[4] = 5;
+        set[5] = (20 << 16) | 10;
+        set[6] = (16 << 16) | 120;
+        set[REQUEST_HEADER_WORDS] = 0;
+        write_request(&mut machine, request_addr, 1, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        // Set the range to 10..20.
+        let mut range = [0u32; REQUEST_WORDS];
+        range[0] = request::CONTROL_SET_SLIDER;
+        range[1] = 1;
+        range[2] = handle;
+        range[3] = 5;
+        range[4] = 10;
+        range[5] = 20;
+        write_request(&mut machine, request_addr, 2, &range);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        // Set and clamp the value through the requests.
+        let mut value = [0u32; REQUEST_WORDS];
+        value[0] = request::CONTROL_SET_SLIDER_VALUE;
+        value[1] = 1;
+        value[2] = handle;
+        value[3] = 5;
+        value[4] = 15;
+        write_request(&mut machine, request_addr, 3, &value);
+        let _ = ui.service(&mut machine.bus, 0);
+        let mut get = [0u32; REQUEST_WORDS];
+        get[0] = request::CONTROL_GET_SLIDER;
+        get[1] = 1;
+        get[2] = handle;
+        get[3] = 5;
+        write_request(&mut machine, request_addr, 4, &get);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            15
+        );
+        let windows = ui.snapshot();
+        let slider = &windows[0].controls[0];
+        assert_eq!(slider.role, "slider");
+        assert_eq!(slider.value, "15");
+        // Click the right end of the slider: the value goes to the maximum.
+        let screen_x = windows[0].controls[0].x + 120 - 4;
+        let screen_y = windows[0].controls[0].y + 8;
+        machine
+            .bus
+            .push_mouse_sample(screen_x as u32, screen_y as u32, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(screen_x as u32, screen_y as u32, 0);
+        machine.bus.set_mouse(screen_x as u32, screen_y as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_CHANGE);
+        assert_eq!(&event[..4], &[handle, WINDOW_EVENT_CHANGE, 5, 20]);
+    }
+
+    #[test]
+    fn service_gray_and_rgb_pickers_return_colors() {
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        let stage = 0x8001_4000u32;
+        let open_picker = |machine: &mut sver_vm::Machine,
+                           ui: &mut UiService,
+                           index: u32,
+                           kind: u32,
+                           initial: u32| {
+            write_stage_text(machine, stage, b"Pick");
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::DIALOG_REQUEST;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = kind;
+            words[4] = 0;
+            words[5] = 4;
+            words[6] = 0;
+            words[REQUEST_HEADER_WORDS] = stage;
+            words[REQUEST_HEADER_WORDS + 1] = initial;
+            write_request(machine, request_addr, index, &words);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        open_picker(&mut machine, &mut ui, 1, DIALOG_GRAY_PICKER, 7);
+        assert_eq!(ui.dialogs.len(), 1);
+        assert_eq!(ui.dialogs[0].color, 7);
+        let layout = ui.dialog_layout(&ui.dialogs[0]);
+        let (sx, sy, sw, sh) = layout.swatches[12];
+        let click = |machine: &mut sver_vm::Machine, ui: &mut UiService, x: i32, y: i32| {
+            machine
+                .bus
+                .push_mouse_sample(x as u32, y as u32, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x as u32, y as u32, 0);
+            machine.bus.set_mouse(x as u32, y as u32, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        click(
+            &mut machine,
+            &mut ui,
+            sx + sw as i32 / 2,
+            sy + sh as i32 / 2,
+        );
+        assert_eq!(ui.dialogs[0].color, 12);
+        let (_, bx, bw) = layout.buttons[0];
+        click(
+            &mut machine,
+            &mut ui,
+            bx + bw as i32 / 2,
+            layout.button_y + 10,
+        );
+        assert!(ui.dialogs.is_empty());
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG);
+        assert_eq!(
+            &event[..4],
+            &[handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_OK, 12]
+        );
+
+        // RGB picker starts at 0x112233; clicking the right end of red sets 255.
+        open_picker(
+            &mut machine,
+            &mut ui,
+            3,
+            DIALOG_RGB_PICKER,
+            sver_vm::settings::RGB_FLAG | 0x112233,
+        );
+        assert_eq!(ui.dialogs[0].color, 0x112233);
+        let layout = ui.dialog_layout(&ui.dialogs[0]);
+        let (sx, sy, sw, _sh) = layout.sliders[0];
+        click(&mut machine, &mut ui, sx + sw as i32 - 4, sy + 8);
+        assert_eq!(ui.dialogs[0].color, 0xff2233);
+        let (_, bx, bw) = layout.buttons[0];
+        click(
+            &mut machine,
+            &mut ui,
+            bx + bw as i32 / 2,
+            layout.button_y + 10,
+        );
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_DIALOG);
+        assert_eq!(
+            &event[..4],
+            &[handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_OK, 0xff2233]
+        );
+    }
+
+    #[test]
+    fn service_set_theme_applies_live_and_resyncs_windows() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        assert_eq!((ui.windows[0].w, ui.windows[0].h), (202, 117));
+        let mut theme = AbiTheme::default();
+        theme.desktop = 5;
+        theme.border_w = 3;
+        theme.title_h = 20;
+        theme.taskbar_h = 24;
+        let words16 = theme.to_words();
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::SET_THEME;
+        for (index, &word) in words16.iter().enumerate() {
+            words[REQUEST_HEADER_WORDS + index] = word;
+        }
+        write_request(&mut machine, request_addr, 1, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        assert_eq!(ui.theme.desktop, 5);
+        assert_eq!(ui.theme.border_w, 3);
+        assert_eq!(ui.theme.title_h, 20);
+        assert_eq!(ui.theme.taskbar_h, 24);
+        assert_eq!((ui.windows[0].w, ui.windows[0].h), (206, 123));
+        assert_ne!(handle, 0);
     }
 }

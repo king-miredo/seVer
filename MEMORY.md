@@ -91,10 +91,11 @@ that makes a note stale.
 - The UI request header is `[opcode, owner, handle, arg0, arg1, arg2, arg3, 0]`.
   `owner` is the kernel process slot index, not the app id. Header word 7 is
   spare now and is planned for the app table index.
-- UI request opcodes go through `WINDOW_GET_SIZE` (25); 21 is reserved for
-  `SET_THEME` in item 5. Syscall numbers go through `file_dialog_path` (46)
-  plus `window_get_size` (52); planned calls 47-51 are item 5
-  (`control_set_slider` and the theme calls). Errors are down to `ERR_NO_FIT`
+- UI request opcodes go through `SET_THEME` (21), `CONTROL_SET_SLIDER` (26),
+  `CONTROL_GET_SLIDER` (27) and `CONTROL_SET_SLIDER_VALUE` (28); `WINDOW_GET_SIZE`
+  is 25. Syscall numbers go through `window_get_size` (52); 47-51 are
+  `control_set_slider`, `control_get_slider`, `control_set_slider_value`,
+  `theme_set` and `theme_preview`. Errors are down to `ERR_NO_FIT`
   (`0xFFFF_FFF5`); `ERR_DENIED` (`0xFFFF_FFF4`) is planned.
 - Host file dialog (milestone 11 item 3): the kernel stores the app id per
   process and sends it with `request::FILE_DIALOG` (23) after the title bytes
@@ -147,9 +148,13 @@ that makes a note stale.
   controls and wraps; labels and containers are skipped; Tab is intercepted
   before control keys, so text areas do not insert tabs.
 - `runner/src/ui.rs` keeps chrome sizes and colors in `Theme` (`Theme::new`
-  has the classic defaults: border 1, title 16, taskbar 16, colors
-  2/4/8/13/7/0/11/0/15/0 plus taskbar button 7/14; focused border is 4 so
-  light client areas get a visible outline). `TASKBAR_APPS_W` 40 and
+  has the classic defaults from `AbiTheme::default`: border 2, title 16,
+  taskbar 16, colors 2/4/8/13/7/0/11/0/15/0 plus taskbar button 7/14;
+  focused border is 4 so light client areas get a visible outline). Old
+  runner tests assume border 1 and set `ui.theme.border_w = 1`.
+  `load_theme` reads `settings` at boot through `bus.ui_read`; `SET_THEME`
+  applies a validated 16-word theme live and resyncs window outer sizes.
+  `TASKBAR_APPS_W` 40 and
   other layout constants stay at the top. `Window` geometry helpers take
   `&Theme` (`menubar_top`, `client_top`, `client_left`, `sync_outer`,
   `close_box`, `resize_edges_at`); the resize hit zone is `RESIZE_ZONE` 4 px
@@ -178,8 +183,21 @@ that makes a note stale.
   `changed` is set on every text Change and cleared on load/save; close box
   and File > Close call `request_close` (confirm Yes/No/Cancel) and the
   dialog answer comes as `Event::Dialog`.
-- `SETTINGS_MAX` is 256 bytes and `PREVIEW_SECONDS` is 10 at `e2ced68`.
-  Milestone 11 item 5 raises `SETTINGS_MAX` to 512 with the theme keys.
+- `SETTINGS_MAX` is 512 bytes and `PREVIEW_SECONDS` is 10 (item 5).
+  Item 5 (2026-12-26): theme keys `theme`, `desktop`, `border_w`,
+  `title_h`, `taskbar_h`, `border_on/off`, `title_on/off/fg`,
+  `taskbar_bg/fg`, `control_bg/fg`; color values are gray level or 6 hex
+  digits, stored as draw-list color words. The kernel saves the preview
+  theme descriptor and restores it on timer or app exit, forwarding it via
+  `SET_THEME`; `theme_set` cancels preview. Sliders (kind 9, host range
+  default 0..100) and picker dialogs 3/4 use a 5-word dialog descriptor
+  with `initial_color` at `REQUEST_HEADER_WORDS + 1`; dialog answer color
+  is event word 2. Preview deadlines are published in `UI_WAKE_MILLIS` with
+  `window_wait_event` deadlines so the runner wakes the guest at 10s; the
+  timer restore posts `SET_THEME` without waiting (`set_theme_nowait`), and
+  host `SET_THEME` sets `present_requested` so the changed chrome is shown
+  without an app present. Bitmap theme art (`themes/<id>/`, SVI images) is
+  planned, not built.
 - `sver app` JSON parsing handles `\u` surrogate pairs.
 - Window placement inside seVer is a cascade (190x64 steps from 40,40) done by
   the host, not the app.

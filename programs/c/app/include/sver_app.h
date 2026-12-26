@@ -64,4 +64,47 @@ static inline uint32_t sver_display_preview_ramp(const uint32_t ramp[16]) {
                         0u, 0u, 0u);
 }
 
+/* Read the screen size as (height << 16) | width. */
+static inline uint32_t sver_display_get_size(void) {
+    return sver_syscall(SVER_SYSCALL_DISPLAY_GET_SIZE, 0u, 0u, 0u, 0u);
+}
+
+/* Read the host pixel scale in use. */
+static inline uint32_t sver_display_get_scale(void) {
+    return sver_syscall(SVER_SYSCALL_DISPLAY_GET_SCALE, 0u, 0u, 0u, 0u);
+}
+
+/* Set the screen size and host pixel scale at once. */
+static inline uint32_t sver_display_set_geometry(uint32_t width, uint32_t height,
+                                                 uint32_t scale) {
+    return sver_syscall(SVER_SYSCALL_DISPLAY_SET_GEOMETRY, width, height, scale, 0u);
+}
+
+/* Read the monotonic host millisecond clock into *millis. */
+static inline uint32_t sver_clock_millis(uint64_t *millis) {
+    return sver_syscall(SVER_SYSCALL_CLOCK_MILLIS, (uint32_t)(uintptr_t)millis, 8u, 0u, 0u);
+}
+
+/* Ask for one text fact. Returns the byte count written or an error. */
+static inline uint32_t sver_info_text(sver_str name, char *out, uint32_t capacity) {
+    return sver_syscall(SVER_SYSCALL_INFO_TEXT, (uint32_t)(uintptr_t)name.ptr, name.len,
+                        (uint32_t)(uintptr_t)out, capacity);
+}
+
+/* Write UTF-8 text to the host clipboard. Returns 0 or an error. */
+static inline uint32_t sver_clip_set(sver_str text) {
+    return sver_syscall(SVER_SYSCALL_CLIP_SET, (uint32_t)(uintptr_t)text.ptr, text.len,
+                        0u, 0u);
+}
+
+/* Read host clipboard text into buf. Returns the byte count or an error. */
+static inline uint32_t sver_clip_get(char *buf, uint32_t len) {
+    return sver_syscall(SVER_SYSCALL_CLIP_GET, (uint32_t)(uintptr_t)buf, len, 0u, 0u);
+}
+
+/* Milliseconds until the next frame draw window opens. */
+static inline uint32_t sver_frame_ms(void) {
+    return sver_syscall(SVER_SYSCALL_FRAME_MS, 0u, 0u, 0u, 0u);
+}
+
 #endif
