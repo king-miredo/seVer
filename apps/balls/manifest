@@ -1,2 +1,4 @@
 name=Bouncing Balls
 entry=balls.elf
+category=game
+icon=icon.svi

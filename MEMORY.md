@@ -154,7 +154,7 @@ that makes a note stale.
   runner tests assume border 1 and set `ui.theme.border_w = 1`.
   `load_theme` reads `settings` at boot through `bus.ui_read`; `SET_THEME`
   applies a validated 16-word theme live and resyncs window outer sizes.
-  `TASKBAR_APPS_W` 40 and
+  `TASKBAR_APPS_W` 48 (`seVer` label) and
   other layout constants stay at the top. `Window` geometry helpers take
   `&Theme` (`menubar_top`, `client_top`, `client_left`, `sync_outer`,
   `close_box`, `resize_edges_at`); the resize hit zone is `RESIZE_ZONE` 4 px
@@ -198,6 +198,49 @@ that makes a note stale.
   host `SET_THEME` sets `present_requested` so the changed chrome is shown
   without an app present. Bitmap theme art (`themes/<id>/`, SVI images) is
   planned, not built.
+- Item 7 (2026-12-26): manifest `category`/`icon` are parsed by kernel
+  `apps::parse_manifest` and host `app.rs::parse_manifest` (same rules: category
+  1..31 ASCII alnum/`-`/`_`, icon name like entry). The kernel does not store
+  them; the app table stays `[id, name]`. Host `refresh_app_table` reads
+  `apps/<id>/manifest` and the icon file with `bus.ui_read` (needs `&mut Bus`),
+  maps unknown category to `other` (4), stores the 128 pixel bytes without the
+  8-byte header in `AppEntry.icon`; bad/missing icon gives `None`. Icon helper:
+  `sver_vm::app::{ICON_BYTES, ICON_HEADER, valid_icon}`. Stock icons are
+  `apps/*/icon.svi` (136 bytes); `sver app build` validates and copies the icon,
+  `sver app install` copies it, `ImageFiles::install_app` takes
+  `Option<(&str, &[u8])>`.
+- `Window.app_index` for the task bar icon comes from `WINDOW_CREATE` header
+  word 7 (`apps::app_index_for_process(current)`, `u32::MAX` when none);
+  `request_header` leaves word 7 zero for other requests, so no ABI change.
+- `seVer` menu: `MenuItem` has `submenu: Vec<MenuItem>` and `Menu` has
+  `submenu`/`submenu_parent` (one level, categories only). Top items: one per
+  non-empty category (`Games`, `Tools`, `System`, `Media`, `Other`), then
+  `Settings` (disabled when no settings app), `About`, `Quit`. `MenuAction` has
+  `About` and `Quit`; notices are host dialogs (`Notice`, `NoticeKind`) with
+  buttons; Quit starts with No focused. `poll_mouse_sample` calls
+  `update_menu_hover` only when the mouse or buttons changed, else keyboard
+  hover resets every service pass.
+- Launcher: Super is swallowed in `HostWindow::poll` (`Keycode::LGui/RGui` set
+  `launcher_toggle`, `take_launcher_toggle` in `poll_window` calls
+  `UiService::toggle_launcher`); guest never sees Super. State `Launcher { query,
+  selected, scroll }`; rows from `launcher_rows()` (`LauncherRow::Header/App/Empty`),
+  recent app ids in `UiService.recent` (max 5, host only). `launcher_geom` boxes
+  at `LAUNCHER_TOP` 24, width 360, list capped at `LAUNCHER_VISIBLE_H` 240.
+  Typing appends to query; Backspace uses `prev_char_boundary`; Up/Down move;
+  Enter launches; Escape closes; a click on an app row launches, outside closes.
+- Graceful Quit: `start_quit` sends `WINDOW_EVENT_CLOSE` to every open window
+  and sets `quit_deadline` now + 500 ms (or `exit_requested` at once when no
+  window is open). `poll_quit` runs in `service`: exits when no window is open,
+  force-closes all windows at the deadline. `take_exit_request` is checked after
+  every `ui.service` in the runner loop; `quit_wait` joins `frame_wait` for the
+  idle timeout. Tests at this commit: runner 108, abi 31, vm 8/3, others 51.
+- Xvfb (640x360 window at offset 192,204): screen = framebuffer + (192,204).
+  `seVer` task bar button framebuffer (10,350) = screen (206,554); seVer menu
+  rows are 16 px from the menu top: About around y 523, Quit around y 540 with
+  a 6-row menu; Tools submenu opens at the right of the menu, Editor row ~
+  (322,491). Super launcher shown with `xdotool key Super_L`; screenshots in
+  `tmp/item7-*.png`. Quit Yes exits the runner with code 0 within 1.5 s when
+  apps close.
 - `sver app` JSON parsing handles `\u` surrogate pairs.
 - Window placement inside seVer is a cascade (190x64 steps from 40,40) done by
   the host, not the app.
@@ -216,5 +259,5 @@ that makes a note stale.
 - Permissions stay as decided in `DESIGN.md`; the user does not want another
   rethink before item 10.
 - The guest kernel shrink or move is not a priority now.
-- The `Apps` menu is being renamed `seVer`; the code still says `Apps` until
-  milestone 11 item 7 lands.
+- The `Apps` menu rename to `seVer` is built (milestone 11 item 7); code and
+  docs now say `seVer`.

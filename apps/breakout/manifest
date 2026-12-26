@@ -1,2 +1,4 @@
 name=Breakout
 entry=breakout.elf
+category=game
+icon=icon.svi

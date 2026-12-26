@@ -1,2 +1,4 @@
 name=Resource Monitor
 entry=monitor.elf
+category=system
+icon=icon.svi

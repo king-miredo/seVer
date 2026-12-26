@@ -20,6 +20,19 @@ pub const APP_ARG_MAX: usize = 255;
 pub const MANIFEST_MAX: usize = 512;
 /// Largest display name in a manifest, in bytes.
 pub const APP_NAME_MAX: usize = 31;
+/// Largest manifest `category` value in bytes.
+pub const CATEGORY_MAX: usize = 31;
+/// Size of one app icon file: 8-byte header and 128 pixel bytes.
+pub const ICON_BYTES: usize = 136;
+/// Header of an app icon: magic `SVI1`, version 1, flags 0, 16x16 pixels.
+pub const ICON_HEADER: [u8; 8] = *b"SVI1\x01\x00\x10\x10";
+
+/// True when `bytes` is a valid 16x16 4-bit app icon file. Each pixel byte
+/// holds two pixels: the high nibble is the left pixel, and values 0 to 15
+/// are gray ramp levels.
+pub fn valid_icon(bytes: &[u8]) -> bool {
+    bytes.len() == ICON_BYTES && bytes[..8] == ICON_HEADER
+}
 
 #[cfg(test)]
 mod tests {
@@ -35,5 +48,18 @@ mod tests {
         assert_eq!(APP_ARG_MAX, 255);
         assert_eq!(MANIFEST_MAX, 512);
         assert_eq!(APP_NAME_MAX, 31);
+        assert_eq!(CATEGORY_MAX, 31);
+        assert_eq!(ICON_BYTES, 136);
+    }
+
+    #[test]
+    fn icon_check_needs_the_header_and_full_length() {
+        let mut icon = [0u8; ICON_BYTES];
+        icon[..8].copy_from_slice(&ICON_HEADER);
+        assert!(valid_icon(&icon));
+        assert!(!valid_icon(&icon[..135]));
+        assert!(!valid_icon(&[0u8; ICON_BYTES]));
+        icon[8] = 0xff;
+        assert!(valid_icon(&icon));
     }
 }

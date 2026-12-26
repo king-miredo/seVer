@@ -1,2 +1,4 @@
 name=Shell
 entry=shell.elf
+category=tool
+icon=icon.svi

@@ -519,10 +519,18 @@ mkdir -p /tmp/sver-share
 ```
 
 Each installed app is a folder under `<volume>/apps/<id>/` with a `manifest`
-and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes) and
-`entry=...` (the binary file name); it is at most 512 bytes. `#` comments and
-blank lines are allowed; unknown keys are rejected. The source manifest lives
-in the app source folder and is copied on build and install.
+and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes),
+`entry=...` (the binary file name), optional `category=...` (`game`, `tool`,
+`system` or `media`; other values count as `other`) and optional `icon=...`
+(the name of a 16x16 SVI1 icon file, 136 bytes); it is at most 512 bytes. `#`
+comments and blank lines are allowed; unknown keys are rejected. The source
+manifest lives in the app source folder and is copied on build and install.
+`sver app build` checks the icon and copies it into `dist/apps/<id>/`.
+
+Press Super to open the launcher: type to filter apps, use Up and Down to
+pick one, Enter launches it and Escape closes it. Recent apps show first. The
+task bar `seVer` menu groups apps by category and has Settings, About and
+Quit.
 
 Build an app from its folder with cargo alone if needed:
 

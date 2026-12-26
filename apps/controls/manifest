@@ -1,2 +1,4 @@
 name=Controls
 entry=controls.elf
+category=tool
+icon=icon.svi

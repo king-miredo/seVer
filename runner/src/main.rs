@@ -140,6 +140,8 @@ struct HostWindow {
     needs_present: bool,
     /// An SDL event taken by `wait_event`, for the next `poll`.
     pending_event: Option<Event>,
+    /// The Super key was pressed since the last check; the launcher toggles.
+    launcher_toggle: bool,
     // Keep the SDL context alive after the window and event pump are dropped.
     _sdl: sdl3::Sdl,
 }
@@ -223,6 +225,7 @@ impl HostWindow {
             framebuffer_height,
             needs_present: false,
             pending_event: None,
+            launcher_toggle: false,
             _sdl: sdl,
         })
     }
@@ -270,6 +273,10 @@ impl HostWindow {
                         if !repeat {
                             self.toggle_fullscreen();
                         }
+                    } else if matches!(keycode, Some(Keycode::LGui) | Some(Keycode::RGui)) {
+                        if !repeat {
+                            self.launcher_toggle = true;
+                        }
                     } else if !repeat {
                         self.input.push_key(keycode, keymod, false);
                     }
@@ -277,9 +284,11 @@ impl HostWindow {
                 Event::KeyUp {
                     keycode, keymod, ..
                 } => {
-                    // F11 belongs to the host; the guest must not see a
-                    // release without a press.
-                    if keycode != Some(Keycode::F11) {
+                    // F11 and Super belong to the host; the guest must not see
+                    // a release without a press.
+                    if keycode != Some(Keycode::F11)
+                        && !matches!(keycode, Some(Keycode::LGui) | Some(Keycode::RGui))
+                    {
                         self.input.push_key(keycode, keymod, true);
                     }
                 }
@@ -386,6 +395,11 @@ impl HostWindow {
     /// True once after the fullscreen state changed.
     fn take_fullscreen_change(&mut self) -> bool {
         std::mem::take(&mut self.fullscreen_changed)
+    }
+
+    /// True once after the Super key was pressed.
+    fn take_launcher_toggle(&mut self) -> bool {
+        std::mem::take(&mut self.launcher_toggle)
     }
 
     fn fit_logical_size(&mut self) {
@@ -819,6 +833,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 stats.add_steps(steps);
                 pace_steps += steps;
                 let _ = ui.service(&mut machine.bus, minute);
+                if ui.take_exit_request() {
+                    return Ok(0);
+                }
                 ui.request_frame();
                 show_due_frame(
                     &mut window,
@@ -839,6 +856,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 pace_steps += steps;
                 if ui.service(&mut machine.bus, minute) {
                     ui.request_frame();
+                }
+                if ui.take_exit_request() {
+                    return Ok(0);
                 }
                 // A UI wake from a kernel app is not a good place to show a
                 // frame: other apps can still be drawing for this frame, and
@@ -870,6 +890,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     if ui.service(&mut machine.bus, minute) {
                         ui.request_frame();
                     }
+                    if ui.take_exit_request() {
+                        return Ok(0);
+                    }
                     // Precomposite while the host waits for the frame deadline.
                     ui.render_if_dirty(&mut machine.bus, minute);
                     show_due_frame(
@@ -890,7 +913,13 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                         machine.bus.raise_timer_interrupt();
                         break;
                     }
-                    let frame_wait = ui.frame_wait(Instant::now());
+                    let frame_wait = {
+                        let now = Instant::now();
+                        match (ui.frame_wait(now), ui.quit_wait(now)) {
+                            (Some(frame), Some(quit)) => Some(frame.min(quit)),
+                            (frame, quit) => frame.or(quit),
+                        }
+                    };
                     let mut timeout = idle_wait(now, wake, time_until_next_minute(), frame_wait);
                     if let Some(deadline) = deadline {
                         timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
@@ -954,6 +983,10 @@ fn poll_window(
         let redraw = poll_host_window(win, machine);
         if !win.is_open() {
             return false;
+        }
+        if win.take_launcher_toggle() {
+            ui.toggle_launcher();
+            ui.request_frame();
         }
         if redraw {
             ui.request_frame();

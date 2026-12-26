@@ -709,9 +709,15 @@ impl ImageFiles {
         entry: &str,
         manifest: &[u8],
         elf: &[u8],
+        icon: Option<(&str, &[u8])>,
     ) -> Result<(), String> {
         if !valid_name(id) || !valid_name(entry) {
             return Err("bad app id or entry name".to_string());
+        }
+        if let Some((name, _)) = icon {
+            if !valid_name(name) {
+                return Err("bad icon name".to_string());
+            }
         }
         let apps = core::str::from_utf8(sver_vm::app::APP_FOLDER)
             .map_err(|_| "bad app folder name".to_string())?;
@@ -724,6 +730,9 @@ impl ImageFiles {
             .map_err(|e| format!("cannot create {dir}: {}", describe(e)))?;
         self.write_file_bytes(&format!("{dir}/{manifest_name}"), manifest)?;
         self.write_file_bytes(&format!("{dir}/{entry}"), elf)?;
+        if let Some((name, bytes)) = icon {
+            self.write_file_bytes(&format!("{dir}/{name}"), bytes)?;
+        }
         Ok(())
     }
 

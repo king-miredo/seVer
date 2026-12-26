@@ -658,7 +658,15 @@ fn handle_syscall(frame: *mut TrapFrame) {
         }
         CONSOLE_WRITE => console_write(root_pa(state, current), arg0, arg1),
         DRAW_SUBMIT => window::submit_draw(current, root_pa(state, current), arg0, arg1),
-        WINDOW_CREATE => window::create(current, root_pa(state, current), arg0, arg1, arg2, arg3),
+        WINDOW_CREATE => window::create(
+            current,
+            apps::app_index_for_process(current),
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        ),
         WINDOW_SET_TITLE => {
             window::set_title(current, root_pa(state, current), arg0, arg1, arg2)
         }

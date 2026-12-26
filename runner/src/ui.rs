@@ -42,11 +42,34 @@ const MENUBAR_TITLE_PAD: u32 = 4;
 const TASKBAR_PAD: i32 = 4;
 const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
-const TASKBAR_APPS_W: i32 = 40;
+const TASKBAR_APPS_W: i32 = 48;
 const CLOCK_WIDTH: i32 = 40;
 const MENU_ROW_H: u32 = 16;
 const MENU_PAD_X: u32 = 4;
 const MENU_MIN_W: u32 = 64;
+const MENU_ICON_W: u32 = 16;
+const MENU_ARROW_W: u32 = 10;
+/// App categories in `seVer` menu and launcher order.
+const CATEGORY_COUNT: usize = 5;
+const CATEGORY_OTHER: u8 = 4;
+const CATEGORY_NAMES: [&[u8]; CATEGORY_COUNT] = [b"Games", b"Tools", b"System", b"Media", b"Other"];
+/// Recent apps kept in host memory only.
+const RECENT_MAX: usize = 5;
+const LAUNCHER_W: i32 = 360;
+const LAUNCHER_TOP: i32 = 24;
+const LAUNCHER_PAD: u32 = 4;
+const LAUNCHER_FIELD_H: u32 = 20;
+const LAUNCHER_APP_ROW_H: u32 = 20;
+const LAUNCHER_HEADER_H: u32 = 16;
+const LAUNCHER_VISIBLE_H: u32 = 240;
+const LAUNCHER_QUERY_MAX: usize = 64;
+const NOTICE_W: u32 = 320;
+const NOTICE_H: u32 = 112;
+const NOTICE_BUTTON_W: u32 = 64;
+const NOTICE_BUTTON_H: u32 = 20;
+const NOTICE_PAD: u32 = 8;
+/// Time the host waits for apps to close on Quit before it forces exit.
+const QUIT_GRACE_MS: u64 = 500;
 const LIST_ROW_H: u32 = 16;
 const TEXT_AREA_ROW_H: u32 = 16;
 const TEXT_AREA_PAD: u32 = 4;
@@ -361,6 +384,8 @@ struct Window {
     /// Minimum client size of a resizable window, in pixels.
     min_w: u32,
     min_h: u32,
+    /// App table index for the task bar icon, or `u32::MAX`.
+    app_index: u32,
 }
 
 impl Window {
@@ -386,6 +411,7 @@ impl Window {
             resizable: false,
             min_w: 0,
             min_h: 0,
+            app_index: u32::MAX,
         }
     }
 
@@ -514,10 +540,14 @@ impl Window {
     }
 }
 
-/// One app from the kernel app table, shown in the task bar Apps menu.
+/// One app from the kernel app table, shown in the `seVer` menu, launcher
+/// and task bar. `category` is an index into `CATEGORY_NAMES`; `icon` is the
+/// 128 pixel bytes of a valid 16x16 icon, or `None`.
 struct AppEntry {
     id: Vec<u8>,
     name: Vec<u8>,
+    category: u8,
+    icon: Option<Vec<u8>>,
 }
 
 /// Action from a host menu item.
@@ -525,6 +555,8 @@ struct AppEntry {
 enum MenuAction {
     LaunchApp(usize),
     WindowItem { window: u32, id: u32 },
+    About,
+    Quit,
 }
 
 /// Where an open host popup menu came from.
@@ -535,9 +567,12 @@ enum MenuSource {
 }
 
 /// One item in an open host menu. `action` is `None` for a disabled item.
+/// `submenu` is empty for a plain item.
+#[derive(Clone)]
 struct MenuItem {
     label: Vec<u8>,
     action: Option<MenuAction>,
+    submenu: Vec<MenuItem>,
 }
 
 /// One open host popup menu. Menus are drawn above windows and the task bar.
@@ -549,6 +584,67 @@ struct Menu {
     items: Vec<MenuItem>,
     hover: Option<usize>,
     source: MenuSource,
+    /// Child menu of the hovered item, and the item index it belongs to.
+    submenu: Option<Box<Menu>>,
+    submenu_parent: Option<usize>,
+}
+
+/// A host dialog that does not belong to a window: About or Quit confirm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    About,
+    QuitConfirm,
+}
+
+#[derive(Clone, Copy)]
+struct Notice {
+    kind: NoticeKind,
+    /// Focused button index: 0 is OK or Yes, 1 is No.
+    focus: usize,
+}
+
+/// Open launcher overlay with its filter text and selection.
+struct Launcher {
+    query: Vec<u8>,
+    /// Selected app row, counted among app rows only.
+    selected: usize,
+    /// First visible row.
+    scroll: usize,
+}
+
+/// One row of the launcher list.
+enum LauncherRow {
+    Header(&'static [u8]),
+    App(usize),
+    Empty,
+}
+
+fn category_from_name(value: &[u8]) -> u8 {
+    match value {
+        b"game" => 0,
+        b"tool" => 1,
+        b"system" => 2,
+        b"media" => 3,
+        _ => CATEGORY_OTHER,
+    }
+}
+
+fn valid_icon_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= FILE_PATH_MAX
+        && value != "."
+        && value != ".."
+        && !bytes.iter().any(|&byte| byte == b'/' || byte == 0)
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn read_le_u32(data: &[u8], pos: &mut usize) -> Option<u32> {
@@ -785,6 +881,16 @@ pub struct UiService {
     pending_runs: Vec<String>,
     /// Open host popup menu, if any.
     menu: Option<Menu>,
+    /// Recent app ids, most recent first (host memory only).
+    recent: Vec<Vec<u8>>,
+    /// Open launcher overlay, if any.
+    launcher: Option<Launcher>,
+    /// Open About or Quit confirm dialog, if any.
+    notice: Option<Notice>,
+    /// Graceful Quit deadline after close events were sent.
+    quit_deadline: Option<Instant>,
+    /// The host UI asked the runner to exit.
+    exit_requested: bool,
 }
 
 /// List selection and items in a UI snapshot.
@@ -1427,6 +1533,11 @@ impl UiService {
             apps_loaded: false,
             pending_runs: Vec::new(),
             menu: None,
+            recent: Vec::new(),
+            launcher: None,
+            notice: None,
+            quit_deadline: None,
+            exit_requested: false,
         }
     }
 
@@ -1544,6 +1655,7 @@ impl UiService {
             show = true;
         }
         self.drain_requests(bus, request_addr, event_addr);
+        self.poll_quit(Instant::now());
         self.refresh_app_table(bus);
         self.launch_pending_runs(bus, event_addr);
         if self.present_requested {
@@ -1572,7 +1684,8 @@ impl UiService {
     }
 
     /// Read the kernel app table when its address first appears or changes.
-    fn refresh_app_table(&mut self, bus: &Bus) {
+    /// The manifest and icon file of each app are read from the volume.
+    fn refresh_app_table(&mut self, bus: &mut Bus) {
         let addr = match bus.read32(UI_APP_TABLE) {
             Ok(addr) if addr != 0 => addr,
             _ => return,
@@ -1582,8 +1695,8 @@ impl UiService {
         }
         self.app_table_addr = addr;
         self.apps_loaded = true;
-        self.apps.clear();
         let count = ram_read(bus, addr).min(APP_TABLE_MAX as u32) as usize;
+        let mut apps = Vec::with_capacity(count);
         for index in 0..count {
             let base = addr + app_table_entry_offset(index as u32);
             let id_len = (ram_read(bus, base) as usize).min(APP_ENTRY_ID_MAX);
@@ -1592,10 +1705,62 @@ impl UiService {
             ram_read_bytes(bus, base + APP_ENTRY_ID_OFFSET, &mut id);
             let mut name = vec![0u8; name_len];
             ram_read_bytes(bus, base + APP_ENTRY_NAME_OFFSET, &mut name);
-            self.apps.push(AppEntry { id, name });
+            let (category, icon) = self.read_app_meta(bus, &id);
+            apps.push(AppEntry {
+                id,
+                name,
+                category,
+                icon,
+            });
         }
+        self.apps = apps;
+        self.recent
+            .retain(|id| self.apps.iter().any(|app| &app.id == id));
         self.dirty = true;
         self.present_requested = true;
+    }
+
+    /// Read the `category` and `icon` keys of an app manifest, and the icon
+    /// file when it is valid. A missing or bad manifest or icon gives `other`
+    /// and no icon.
+    fn read_app_meta(&self, bus: &mut Bus, id: &[u8]) -> (u8, Option<Vec<u8>>) {
+        let Ok(id_text) = std::str::from_utf8(id) else {
+            return (CATEGORY_OTHER, None);
+        };
+        let mut category = CATEGORY_OTHER;
+        let mut icon_name: Option<String> = None;
+        let manifest_path = format!("apps/{id_text}/manifest");
+        if let Ok(bytes) = bus.ui_read(&manifest_path, sver_vm::app::MANIFEST_MAX) {
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                for raw in text.split('\n') {
+                    let line = raw.trim_matches(|c| c == ' ' || c == '\t' || c == '\r');
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let Some((key, value)) = line.split_once('=') else {
+                        continue;
+                    };
+                    let key = key.trim_matches(|c| c == ' ' || c == '\t');
+                    let value = value.trim_matches(|c| c == ' ' || c == '\t');
+                    if key == "category" {
+                        category = category_from_name(value.as_bytes());
+                    } else if key == "icon" && valid_icon_name(value) {
+                        icon_name = Some(value.to_string());
+                    }
+                }
+            }
+        }
+        let icon = icon_name.and_then(|name| {
+            let path = format!("apps/{id_text}/{name}");
+            bus.ui_read(&path, sver_vm::app::ICON_BYTES)
+                .ok()
+                .filter(|data| sver_vm::app::valid_icon(data))
+                .map(|mut data| {
+                    data.drain(..8);
+                    data
+                })
+        });
+        (category, icon)
     }
 
     /// Find an app by exact id, then by id or display name without case.
@@ -1624,12 +1789,7 @@ impl UiService {
         for query in pending {
             match self.find_app_index(&query) {
                 Some(index) => {
-                    push_event(
-                        bus,
-                        event_addr,
-                        0,
-                        [system_event::APP_LAUNCH, index as u32, 0, 0],
-                    );
+                    self.launch_app(index, bus, event_addr);
                 }
                 None => eprintln!("sver: app not found: {query}"),
             }
@@ -1674,10 +1834,18 @@ impl UiService {
                 let title_len = (words[4] as usize).min(TITLE_MAX).min(REQUEST_TITLE_MAX);
                 let token = words[5];
                 let resize = words[6];
+                let app_index = words[7];
                 let mut title = [0u8; TITLE_MAX];
                 title[..title_len].copy_from_slice(&slot_data(words)[..title_len]);
-                let created =
-                    self.create_window(bus, owner, width, height, resize, &title[..title_len]);
+                let created = self.create_window(
+                    bus,
+                    owner,
+                    app_index,
+                    width,
+                    height,
+                    resize,
+                    &title[..title_len],
+                );
                 Reply {
                     token,
                     value: created,
@@ -2596,6 +2764,7 @@ impl UiService {
         &mut self,
         bus: &mut Bus,
         owner: u32,
+        app_index: u32,
         width: u32,
         height: u32,
         resize: u32,
@@ -2649,6 +2818,7 @@ impl UiService {
         window.resizable = resizable;
         window.min_w = min_w;
         window.min_h = min_h;
+        window.app_index = app_index;
         window.title[..title.len()].copy_from_slice(title);
         window.title_len = title.len();
         window.z = z;
@@ -3714,6 +3884,14 @@ impl UiService {
             if event == 0 {
                 break;
             }
+            if self.notice.is_some() {
+                self.handle_notice_key(event, bus, event_addr);
+                continue;
+            }
+            if self.launcher.is_some() {
+                self.handle_launcher_key(event, bus, event_addr);
+                continue;
+            }
             if self.menu.is_some() {
                 self.handle_menu_key(event, bus, event_addr);
                 continue;
@@ -3823,7 +4001,28 @@ impl UiService {
         let left = buttons & mouse_button::LEFT != 0;
         let changed = mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
         let screen_h = bus.display().height() as i32;
-        if self.menu.is_some() {
+        if self.notice.is_some() {
+            if left && !self.prev_left {
+                self.handle_notice_click(mx, my, bus, event_addr);
+            }
+            self.prev_left = left;
+            self.prev_x = mx;
+            self.prev_y = my;
+            self.prev_buttons = buttons;
+            return;
+        }
+        if self.launcher.is_some() {
+            if left && !self.prev_left {
+                self.handle_launcher_click(mx, my, bus, event_addr);
+            }
+            self.prev_left = left;
+            self.prev_x = mx;
+            self.prev_y = my;
+            self.prev_buttons = buttons;
+            return;
+        }
+        // Keyboard selection stays when the mouse does not move.
+        if self.menu.is_some() && changed {
             self.update_menu_hover(mx, my);
         }
         // Moving onto another title of the open window menu bar switches the
@@ -3870,18 +4069,43 @@ impl UiService {
                 } else {
                     self.open_window_menu(window_index, menu_index);
                 }
-            } else {
-                let item = self.menu_item_at(mx, my);
-                let action = item.and_then(|index| {
-                    self.menu
-                        .as_ref()
-                        .and_then(|menu| menu.items.get(index))
-                        .and_then(|item| item.action)
-                });
-                self.menu = None;
-                self.dirty = true;
+            } else if let Some(sub_row) = self.submenu_item_at(mx, my) {
+                let action = self
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| menu.submenu.as_ref())
+                    .and_then(|sub| sub.items.get(sub_row))
+                    .and_then(|item| item.action);
                 if let Some(action) = action {
+                    self.menu = None;
+                    self.dirty = true;
                     self.invoke_menu_action(action, bus, event_addr);
+                }
+            } else {
+                let row = self.menu_item_at(mx, my);
+                let has_submenu = row
+                    .map(|index| {
+                        self.menu
+                            .as_ref()
+                            .map(|menu| !menu.items[index].submenu.is_empty())
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if has_submenu {
+                    let index = row.unwrap_or(0);
+                    self.open_submenu(index);
+                } else {
+                    let action = row.and_then(|index| {
+                        self.menu
+                            .as_ref()
+                            .and_then(|menu| menu.items.get(index))
+                            .and_then(|item| item.action)
+                    });
+                    self.menu = None;
+                    self.dirty = true;
+                    if let Some(action) = action {
+                        self.invoke_menu_action(action, bus, event_addr);
+                    }
                 }
             }
         } else if let Some((dialog_index, hit)) = dialog_click {
@@ -3904,7 +4128,7 @@ impl UiService {
             let bar_y = screen_h - theme.taskbar_h as i32;
             if my >= bar_y {
                 if self.taskbar_apps_at(mx, my) {
-                    self.open_apps_menu();
+                    self.open_sever_menu();
                 } else if let Some(index) = self.taskbar_button_at(mx, my) {
                     self.focus_window(index);
                 }
@@ -5470,6 +5694,7 @@ impl UiService {
                     window: handle,
                     id: item.id,
                 }),
+                submenu: Vec::new(),
             });
         }
         if items.is_empty() {
@@ -5500,42 +5725,114 @@ impl UiService {
                 window: handle,
                 menu: menu_index,
             },
+            submenu: None,
+            submenu_parent: None,
         });
         self.dirty = true;
     }
 
-    /// Open the task bar Apps menu above the Apps button.
-    fn open_apps_menu(&mut self) {
+    /// App entry display name, or its id when the name is empty.
+    fn app_label(&self, index: usize) -> Vec<u8> {
+        let app = &self.apps[index];
+        if app.name.is_empty() {
+            app.id.clone()
+        } else {
+            app.name.clone()
+        }
+    }
+
+    /// Icon pixel bytes of a menu item that launches an app.
+    fn menu_item_icon(&self, action: Option<MenuAction>) -> Option<&[u8]> {
+        match action {
+            Some(MenuAction::LaunchApp(index)) => {
+                self.apps.get(index).and_then(|app| app.icon.as_deref())
+            }
+            _ => None,
+        }
+    }
+
+    /// Width of one menu item box, including an icon and a submenu arrow.
+    fn menu_item_width(&self, item: &MenuItem) -> u32 {
+        let mut w = text_cells(&item.label) as u32 * 8 + 2 * MENU_PAD_X + 2;
+        if self.menu_item_icon(item.action).is_some() {
+            w += MENU_ICON_W;
+        }
+        if !item.submenu.is_empty() {
+            w += MENU_ARROW_W;
+        }
+        w
+    }
+
+    fn menu_width(&self, items: &[MenuItem]) -> u32 {
+        items
+            .iter()
+            .map(|item| self.menu_item_width(item))
+            .max()
+            .unwrap_or(0)
+            .max(MENU_MIN_W)
+    }
+
+    /// Top items of the `seVer` menu: one submenu per category that has apps,
+    /// then Settings, About and Quit.
+    fn sever_menu_items(&self) -> Vec<MenuItem> {
         let mut items = Vec::new();
+        for category in 0..CATEGORY_COUNT as u8 {
+            let submenu: Vec<MenuItem> = self
+                .apps
+                .iter()
+                .enumerate()
+                .filter(|(_, app)| app.category == category)
+                .map(|(index, _)| MenuItem {
+                    label: self.app_label(index),
+                    action: Some(MenuAction::LaunchApp(index)),
+                    submenu: Vec::new(),
+                })
+                .collect();
+            if !submenu.is_empty() {
+                items.push(MenuItem {
+                    label: CATEGORY_NAMES[category as usize].to_vec(),
+                    action: None,
+                    submenu,
+                });
+            }
+        }
         if self.apps.is_empty() {
             items.push(MenuItem {
                 label: b"(no apps)".to_vec(),
                 action: None,
+                submenu: Vec::new(),
             });
-        } else {
-            for (index, app) in self.apps.iter().enumerate() {
-                let label = if app.name.is_empty() {
-                    app.id.clone()
-                } else {
-                    app.name.clone()
-                };
-                items.push(MenuItem {
-                    label,
-                    action: Some(MenuAction::LaunchApp(index)),
-                });
-            }
         }
-        let max_label = items
-            .iter()
-            .map(|item| text_cells(&item.label))
-            .max()
-            .unwrap_or(0) as u32;
-        let w = (max_label * 8 + 2 * MENU_PAD_X + 2).max(MENU_MIN_W);
+        let settings_index = self.apps.iter().position(|app| app.id == b"settings");
+        items.push(MenuItem {
+            label: b"Settings".to_vec(),
+            action: settings_index.map(MenuAction::LaunchApp),
+            submenu: Vec::new(),
+        });
+        items.push(MenuItem {
+            label: b"About".to_vec(),
+            action: Some(MenuAction::About),
+            submenu: Vec::new(),
+        });
+        items.push(MenuItem {
+            label: b"Quit".to_vec(),
+            action: Some(MenuAction::Quit),
+            submenu: Vec::new(),
+        });
+        items
+    }
+
+    /// Open the `seVer` menu above the `seVer` task bar button.
+    fn open_sever_menu(&mut self) {
+        let items = self.sever_menu_items();
+        let w = self.menu_width(&items);
         let bar_y = self.screen_height - self.theme.taskbar_h as i32;
         let max_rows = ((bar_y.max(0) as u32) / MENU_ROW_H).max(1) as usize;
-        if items.len() > max_rows {
-            items.truncate(max_rows);
-        }
+        let items = if items.len() > max_rows {
+            items.into_iter().take(max_rows).collect()
+        } else {
+            items
+        };
         let h = items.len() as u32 * MENU_ROW_H + 2;
         let x = TASKBAR_PAD;
         let y = (bar_y - h as i32).max(0);
@@ -5547,12 +5844,70 @@ impl UiService {
             items,
             hover: None,
             source: MenuSource::Apps,
+            submenu: None,
+            submenu_parent: None,
         });
         self.dirty = true;
     }
 
-    fn menu_item_at(&self, mx: i32, my: i32) -> Option<usize> {
-        let menu = self.menu.as_ref()?;
+    /// Open the submenu of main item `parent_index`, or keep the open one.
+    fn open_submenu(&mut self, parent_index: usize) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let Some(item) = menu.items.get(parent_index) else {
+            return;
+        };
+        if item.submenu.is_empty() {
+            return;
+        }
+        if menu.submenu_parent == Some(parent_index) && menu.submenu.is_some() {
+            return;
+        }
+        let items = item.submenu.clone();
+        let w = self.menu_width(&items);
+        let h = items.len() as u32 * MENU_ROW_H + 2;
+        let bar_y = self.screen_height - self.theme.taskbar_h as i32;
+        let mut x = menu.x + menu.w as i32;
+        if x + w as i32 > self.screen_width {
+            x = (menu.x - w as i32).max(0);
+        }
+        let mut y = menu.y + 1 + parent_index as i32 * MENU_ROW_H as i32;
+        if y + h as i32 > bar_y {
+            y = (bar_y - h as i32).max(menu.y);
+        }
+        let source = menu.source;
+        let mut submenu = Menu {
+            x,
+            y,
+            w,
+            h,
+            items,
+            hover: None,
+            source,
+            submenu: None,
+            submenu_parent: None,
+        };
+        submenu.hover = submenu.items.iter().position(|item| item.action.is_some());
+        if let Some(menu) = self.menu.as_mut() {
+            menu.hover = Some(parent_index);
+            menu.submenu_parent = Some(parent_index);
+            menu.submenu = Some(Box::new(submenu));
+        }
+        self.dirty = true;
+    }
+
+    fn close_submenu(&mut self) {
+        if let Some(menu) = self.menu.as_mut() {
+            if menu.submenu.take().is_some() {
+                self.dirty = true;
+            }
+            menu.submenu_parent = None;
+        }
+    }
+
+    /// Row under a screen point in menu `menu`, or `None`.
+    fn menu_rect_item_at(menu: &Menu, mx: i32, my: i32) -> Option<usize> {
         if mx < menu.x
             || mx >= menu.x + menu.w as i32
             || my < menu.y
@@ -5571,30 +5926,99 @@ impl UiService {
         }
     }
 
+    fn submenu_item_at(&self, mx: i32, my: i32) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        let submenu = menu.submenu.as_ref()?;
+        Self::menu_rect_item_at(submenu, mx, my)
+    }
+
+    fn menu_item_at(&self, mx: i32, my: i32) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        Self::menu_rect_item_at(menu, mx, my)
+    }
+
     fn update_menu_hover(&mut self, mx: i32, my: i32) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        if let Some(sub) = &menu.submenu {
+            if let Some(row) = Self::menu_rect_item_at(sub, mx, my) {
+                let changed = sub.hover != Some(row);
+                if let Some(sub) = self.menu.as_mut().and_then(|menu| menu.submenu.as_mut()) {
+                    sub.hover = Some(row);
+                }
+                if changed {
+                    self.dirty = true;
+                }
+                return;
+            }
+        }
         let hover = self.menu_item_at(mx, my);
+        let current_parent = self.menu.as_ref().and_then(|menu| menu.submenu_parent);
+        let wants_submenu = hover
+            .map(|index| {
+                self.menu
+                    .as_ref()
+                    .map(|menu| !menu.items[index].submenu.is_empty())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
         if let Some(menu) = self.menu.as_mut() {
             if menu.hover != hover {
                 menu.hover = hover;
                 self.dirty = true;
             }
         }
+        if wants_submenu {
+            if current_parent != hover {
+                if let Some(index) = hover {
+                    self.open_submenu(index);
+                }
+            }
+        } else if current_parent.is_some() {
+            self.close_submenu();
+        }
     }
 
     fn invoke_menu_action(&mut self, action: MenuAction, bus: &mut Bus, event_addr: u32) {
         match action {
-            MenuAction::LaunchApp(index) => {
-                push_event(
-                    bus,
-                    event_addr,
-                    0,
-                    [system_event::APP_LAUNCH, index as u32, 0, 0],
-                );
-            }
+            MenuAction::LaunchApp(index) => self.launch_app(index, bus, event_addr),
             MenuAction::WindowItem { window, id } => {
                 push_event(bus, event_addr, window, [WINDOW_EVENT_MENU, id, 0, 0]);
             }
+            MenuAction::About => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::About,
+                    focus: 0,
+                });
+                self.dirty = true;
+            }
+            MenuAction::Quit => {
+                self.notice = Some(Notice {
+                    kind: NoticeKind::QuitConfirm,
+                    focus: 1,
+                });
+                self.dirty = true;
+            }
         }
+    }
+
+    /// Send an app launch to the kernel and remember it as recent.
+    fn launch_app(&mut self, index: usize, bus: &mut Bus, event_addr: u32) {
+        let Some(app) = self.apps.get(index) else {
+            return;
+        };
+        let id = app.id.clone();
+        self.recent.retain(|recent| recent != &id);
+        self.recent.insert(0, id);
+        self.recent.truncate(RECENT_MAX);
+        push_event(
+            bus,
+            event_addr,
+            0,
+            [system_event::APP_LAUNCH, index as u32, 0, 0],
+        );
+        self.dirty = true;
     }
 
     /// Apply one key to the open menu. Returns true (all keys are consumed
@@ -5609,25 +6033,79 @@ impl UiService {
         let code = event_code(event);
         let character = event_character(event);
         if code == key_code::ESCAPE {
-            self.menu = None;
-            self.dirty = true;
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.submenu.is_some())
+            {
+                self.close_submenu();
+            } else {
+                self.menu = None;
+                self.dirty = true;
+            }
+            return true;
+        }
+        if code == key_code::RIGHT {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.submenu.is_none())
+            {
+                if let Some(index) = self.menu.as_ref().and_then(|menu| menu.hover) {
+                    self.open_submenu(index);
+                }
+            }
+            return true;
+        }
+        if code == key_code::LEFT {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.submenu.is_some())
+            {
+                self.close_submenu();
+            }
             return true;
         }
         if code == key_code::DOWN || code == key_code::UP {
-            let actionable: Vec<usize> = self
+            let submenu_open = self
                 .menu
                 .as_ref()
-                .map(|menu| {
-                    menu.items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| item.action.is_some())
-                        .map(|(index, _)| index)
-                        .collect()
-                })
-                .unwrap_or_default();
+                .is_some_and(|menu| menu.submenu.is_some());
+            let items: &[MenuItem] = if submenu_open {
+                self.menu
+                    .as_ref()
+                    .and_then(|menu| menu.submenu.as_ref())
+                    .map(|sub| sub.items.as_slice())
+                    .unwrap_or(&[])
+            } else {
+                self.menu
+                    .as_ref()
+                    .map(|menu| menu.items.as_slice())
+                    .unwrap_or(&[])
+            };
+            let actionable: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.action.is_some() || !item.submenu.is_empty())
+                .map(|(index, _)| index)
+                .collect();
             if !actionable.is_empty() {
-                if let Some(menu) = self.menu.as_mut() {
+                if submenu_open {
+                    if let Some(sub) = self.menu.as_mut().and_then(|menu| menu.submenu.as_mut()) {
+                        let current = sub
+                            .hover
+                            .and_then(|hover| actionable.iter().position(|&index| index == hover));
+                        let next = match (current, code) {
+                            (Some(pos), key_code::DOWN) => (pos + 1) % actionable.len(),
+                            (Some(pos), _) => (pos + actionable.len() - 1) % actionable.len(),
+                            (None, key_code::DOWN) => 0,
+                            (None, _) => actionable.len() - 1,
+                        };
+                        sub.hover = Some(actionable[next]);
+                        self.dirty = true;
+                    }
+                } else if let Some(menu) = self.menu.as_mut() {
                     let current = menu
                         .hover
                         .and_then(|hover| actionable.iter().position(|&index| index == hover));
@@ -5638,16 +6116,30 @@ impl UiService {
                         (None, _) => actionable.len() - 1,
                     };
                     menu.hover = Some(actionable[next]);
+                    if menu.items[actionable[next]].submenu.is_empty() {
+                        menu.submenu = None;
+                        menu.submenu_parent = None;
+                    }
                     self.dirty = true;
                 }
             }
             return true;
         }
         if code == key_code::ENTER || character == b' ' as u32 {
-            let action = self.menu.as_ref().and_then(|menu| {
-                let hover = menu.hover?;
-                menu.items.get(hover).and_then(|item| item.action)
-            });
+            let action = match self.menu.as_ref() {
+                Some(menu) => {
+                    if let Some(sub) = menu.submenu.as_ref() {
+                        sub.hover
+                            .and_then(|hover| sub.items.get(hover))
+                            .and_then(|item| item.action)
+                    } else {
+                        menu.hover
+                            .and_then(|hover| menu.items.get(hover))
+                            .and_then(|item| item.action)
+                    }
+                }
+                None => None,
+            };
             if let Some(action) = action {
                 self.menu = None;
                 self.dirty = true;
@@ -5655,6 +6147,470 @@ impl UiService {
             }
         }
         true
+    }
+
+    /// Toggle the launcher overlay. It starts with an empty filter.
+    pub fn toggle_launcher(&mut self) {
+        if self.launcher.is_some() {
+            self.launcher = None;
+        } else {
+            self.menu = None;
+            self.notice = None;
+            self.launcher = Some(Launcher {
+                query: Vec::new(),
+                selected: 0,
+                scroll: 0,
+            });
+        }
+        self.dirty = true;
+    }
+
+    /// True once after the host UI asked the runner to exit.
+    pub fn take_exit_request(&mut self) -> bool {
+        std::mem::take(&mut self.exit_requested)
+    }
+
+    /// Time left until the Quit grace period ends, or `None`.
+    pub fn quit_wait(&self, now: Instant) -> Option<Duration> {
+        self.quit_deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+    }
+
+    /// Start graceful Quit: ask every open window to close, then exit at once
+    /// when no window is open or after the grace period.
+    fn start_quit(&mut self, bus: &mut Bus, event_addr: u32) {
+        self.menu = None;
+        self.launcher = None;
+        if self.quit_deadline.is_some() {
+            return;
+        }
+        let mut any = false;
+        for index in 0..MAX_WINDOWS {
+            if self.windows[index].open {
+                any = true;
+                let handle = self.windows[index].handle;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CLOSE, 0, 0, 0]);
+            }
+        }
+        if !any {
+            self.exit_requested = true;
+        }
+        self.quit_deadline = Some(Instant::now() + Duration::from_millis(QUIT_GRACE_MS));
+        self.dirty = true;
+    }
+
+    /// Exit when all windows closed after Quit, or force-close them at the
+    /// deadline.
+    fn poll_quit(&mut self, now: Instant) {
+        let Some(deadline) = self.quit_deadline else {
+            return;
+        };
+        if self.exit_requested {
+            self.quit_deadline = None;
+            return;
+        }
+        let any_open = self.windows.iter().any(|window| window.open);
+        if !any_open {
+            self.exit_requested = true;
+            self.quit_deadline = None;
+            return;
+        }
+        if now < deadline {
+            return;
+        }
+        for window in self.windows.iter_mut() {
+            window.open = false;
+        }
+        self.dialogs.clear();
+        self.file_dialogs.clear();
+        self.file_dialog_paths.clear();
+        self.lists.clear();
+        self.scrolls.clear();
+        self.text_areas.clear();
+        self.focused = 0;
+        self.menu = None;
+        self.launcher = None;
+        self.notice = None;
+        self.exit_requested = true;
+        self.quit_deadline = None;
+        self.dirty = true;
+    }
+
+    /// Notice dialog box position and size.
+    fn notice_rect(&self) -> (i32, i32, u32, u32) {
+        let w = NOTICE_W.min(self.screen_width.max(0) as u32);
+        let h = NOTICE_H;
+        let x = ((self.screen_width - w as i32) / 2).max(0);
+        let usable_h = self.screen_height - self.theme.taskbar_h as i32;
+        let y = ((usable_h - h as i32) / 2).max(0);
+        (x, y, w, h)
+    }
+
+    /// Button rectangles of the open notice, in button order.
+    fn notice_button_rects(&self) -> Vec<(i32, i32, u32, u32)> {
+        let Some(notice) = &self.notice else {
+            return Vec::new();
+        };
+        let (x, y, w, h) = self.notice_rect();
+        let labels: &[&[u8]] = match notice.kind {
+            NoticeKind::About => &[b"OK"],
+            NoticeKind::QuitConfirm => &[b"Yes", b"No"],
+        };
+        let count = labels.len() as u32;
+        let gap = 8u32;
+        let total = count * NOTICE_BUTTON_W + (count - 1) * gap;
+        let start_x = x + w as i32 - NOTICE_PAD as i32 - total as i32;
+        let button_y = y + h as i32 - NOTICE_PAD as i32 - NOTICE_BUTTON_H as i32;
+        (0..count)
+            .map(|index| {
+                (
+                    start_x + (index * (NOTICE_BUTTON_W + gap)) as i32,
+                    button_y,
+                    NOTICE_BUTTON_W,
+                    NOTICE_BUTTON_H,
+                )
+            })
+            .collect()
+    }
+
+    fn notice_button_at(&self, mx: i32, my: i32) -> Option<usize> {
+        self.notice_button_rects()
+            .iter()
+            .position(|&(x, y, w, h)| mx >= x && mx < x + w as i32 && my >= y && my < y + h as i32)
+    }
+
+    fn handle_notice_click(&mut self, mx: i32, my: i32, bus: &mut Bus, event_addr: u32) {
+        let Some(notice) = self.notice else {
+            return;
+        };
+        match notice.kind {
+            NoticeKind::About => {
+                self.notice = None;
+                self.dirty = true;
+            }
+            NoticeKind::QuitConfirm => {
+                let hit = self.notice_button_at(mx, my);
+                match hit {
+                    Some(0) => {
+                        self.notice = None;
+                        self.dirty = true;
+                        self.start_quit(bus, event_addr);
+                    }
+                    Some(1) => {
+                        self.notice = None;
+                        self.dirty = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn notice_activate_focus(&mut self, bus: &mut Bus, event_addr: u32) {
+        let Some(notice) = self.notice else {
+            return;
+        };
+        match notice.kind {
+            NoticeKind::About => {
+                self.notice = None;
+                self.dirty = true;
+            }
+            NoticeKind::QuitConfirm => {
+                if notice.focus == 0 {
+                    self.notice = None;
+                    self.dirty = true;
+                    self.start_quit(bus, event_addr);
+                } else {
+                    self.notice = None;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Apply one key to the open About or Quit dialog. Returns true (modal).
+    fn handle_notice_key(&mut self, event: u32, bus: &mut Bus, event_addr: u32) -> bool {
+        let Some(notice) = self.notice else {
+            return false;
+        };
+        if event_flags(event) & key_flag::RELEASED != 0 {
+            return true;
+        }
+        let code = event_code(event);
+        let character = event_character(event);
+        if code == key_code::ESCAPE {
+            self.notice = None;
+            self.dirty = true;
+            return true;
+        }
+        if notice.kind == NoticeKind::QuitConfirm
+            && (code == key_code::LEFT || code == key_code::RIGHT || code == key_code::TAB)
+        {
+            if let Some(notice) = self.notice.as_mut() {
+                notice.focus = 1 - notice.focus.min(1);
+            }
+            self.dirty = true;
+            return true;
+        }
+        if code == key_code::ENTER || character == b' ' as u32 {
+            self.notice_activate_focus(bus, event_addr);
+        }
+        true
+    }
+
+    /// Rows of the open launcher: recent apps first, then one section per
+    /// category. A filter shows matching apps only, without section headers.
+    fn launcher_rows(&self) -> Vec<LauncherRow> {
+        let Some(launcher) = &self.launcher else {
+            return Vec::new();
+        };
+        let query = launcher.query.as_slice();
+        let recent_indices: Vec<usize> = self
+            .recent
+            .iter()
+            .filter_map(|id| self.apps.iter().position(|app| &app.id == id))
+            .collect();
+        let matches = |app: &AppEntry| -> bool {
+            contains_ignore_ascii_case(&app.name, query)
+                || contains_ignore_ascii_case(&app.id, query)
+        };
+        if !query.is_empty() {
+            let mut rows = Vec::new();
+            for &index in &recent_indices {
+                if matches(&self.apps[index]) {
+                    rows.push(LauncherRow::App(index));
+                }
+            }
+            for (index, app) in self.apps.iter().enumerate() {
+                if matches(app) && !recent_indices.contains(&index) {
+                    rows.push(LauncherRow::App(index));
+                }
+            }
+            if rows.is_empty() {
+                rows.push(LauncherRow::Empty);
+            }
+            return rows;
+        }
+        let mut rows = Vec::new();
+        if !recent_indices.is_empty() {
+            rows.push(LauncherRow::Header(b"Recent"));
+            for index in recent_indices {
+                rows.push(LauncherRow::App(index));
+            }
+        }
+        for category in 0..CATEGORY_COUNT as u8 {
+            let mut header = false;
+            for (index, app) in self.apps.iter().enumerate() {
+                if app.category == category {
+                    if !header {
+                        rows.push(LauncherRow::Header(CATEGORY_NAMES[category as usize]));
+                        header = true;
+                    }
+                    rows.push(LauncherRow::App(index));
+                }
+            }
+        }
+        if rows.is_empty() {
+            rows.push(LauncherRow::Empty);
+        }
+        rows
+    }
+
+    fn launcher_row_height(row: &LauncherRow) -> u32 {
+        match row {
+            LauncherRow::Header(_) => LAUNCHER_HEADER_H,
+            _ => LAUNCHER_APP_ROW_H,
+        }
+    }
+
+    /// Launcher box geometry: `(x, y, w, h, field_x, field_y, field_w, row_y, row_w, list_h)`.
+    fn launcher_geom(
+        &self,
+        rows: &[LauncherRow],
+    ) -> (i32, i32, u32, u32, i32, i32, u32, i32, u32, u32) {
+        let w = LAUNCHER_W.min(self.screen_width.max(0));
+        let x = ((self.screen_width - w) / 2).max(0);
+        let total_h: u32 = rows.iter().map(Self::launcher_row_height).sum();
+        let list_h = total_h.min(LAUNCHER_VISIBLE_H);
+        let h = LAUNCHER_PAD + LAUNCHER_FIELD_H + LAUNCHER_PAD + list_h + LAUNCHER_PAD;
+        let bar_y = self.screen_height - self.theme.taskbar_h as i32;
+        let mut y = LAUNCHER_TOP;
+        if y + h as i32 > bar_y {
+            y = (bar_y - h as i32).max(0);
+        }
+        let inner_w = (w as u32).saturating_sub(2 * LAUNCHER_PAD);
+        let field_x = x + LAUNCHER_PAD as i32;
+        let field_y = y + LAUNCHER_PAD as i32;
+        let row_y = field_y + LAUNCHER_FIELD_H as i32 + LAUNCHER_PAD as i32;
+        (
+            x, y, w as u32, h, field_x, field_y, inner_w, row_y, inner_w, list_h,
+        )
+    }
+
+    /// Keep the selected app row inside the visible launcher list.
+    fn ensure_launcher_visible(&mut self) {
+        let rows = self.launcher_rows();
+        let Some(launcher) = self.launcher.as_mut() else {
+            return;
+        };
+        let app_rows: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, LauncherRow::App(_)))
+            .map(|(index, _)| index)
+            .collect();
+        if app_rows.is_empty() {
+            launcher.selected = 0;
+            launcher.scroll = 0;
+            return;
+        }
+        launcher.selected = launcher.selected.min(app_rows.len() - 1);
+        let target = app_rows[launcher.selected];
+        let row_h = |row: &LauncherRow| Self::launcher_row_height(row);
+        let list_h = rows.iter().map(row_h).sum::<u32>().min(LAUNCHER_VISIBLE_H);
+        if target < launcher.scroll {
+            launcher.scroll = target;
+        }
+        while launcher.scroll < target {
+            let used: u32 = rows[launcher.scroll..=target].iter().map(row_h).sum();
+            if used <= list_h {
+                break;
+            }
+            launcher.scroll += 1;
+        }
+    }
+
+    /// Apply one key to the open launcher. Returns true (modal).
+    fn handle_launcher_key(&mut self, event: u32, bus: &mut Bus, event_addr: u32) {
+        if self.launcher.is_none() {
+            return;
+        }
+        if event_flags(event) & key_flag::RELEASED != 0 {
+            return;
+        }
+        let code = event_code(event);
+        let character = event_character(event);
+        let flags = event_flags(event);
+        if code == key_code::ESCAPE {
+            self.launcher = None;
+            self.dirty = true;
+            return;
+        }
+        if flags & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return;
+        }
+        if code == key_code::BACKSPACE {
+            if let Some(launcher) = self.launcher.as_mut() {
+                let end = launcher.query.len();
+                let index = prev_char_boundary(&launcher.query, end);
+                launcher.query.truncate(index);
+                launcher.selected = 0;
+                launcher.scroll = 0;
+            }
+            self.ensure_launcher_visible();
+            self.dirty = true;
+            return;
+        }
+        if code == key_code::UP || code == key_code::DOWN {
+            let count = self
+                .launcher_rows()
+                .iter()
+                .filter(|row| matches!(row, LauncherRow::App(_)))
+                .count();
+            if count > 0 {
+                if let Some(launcher) = self.launcher.as_mut() {
+                    if code == key_code::UP {
+                        launcher.selected = launcher.selected.saturating_sub(1);
+                    } else {
+                        launcher.selected = (launcher.selected + 1).min(count - 1);
+                    }
+                }
+                self.ensure_launcher_visible();
+                self.dirty = true;
+            }
+            return;
+        }
+        if code == key_code::ENTER {
+            let rows = self.launcher_rows();
+            let app_rows: Vec<usize> = rows
+                .iter()
+                .filter_map(|row| match row {
+                    LauncherRow::App(index) => Some(*index),
+                    _ => None,
+                })
+                .collect();
+            let selected = self
+                .launcher
+                .as_ref()
+                .map(|launcher| launcher.selected)
+                .unwrap_or(0);
+            if let Some(&index) = app_rows.get(selected) {
+                self.launcher = None;
+                self.dirty = true;
+                self.launch_app(index, bus, event_addr);
+            }
+            return;
+        }
+        if character != 0 && character != b' ' as u32 {
+            let mut encoded = [0u8; 4];
+            let len = encode_utf8(character, &mut encoded);
+            if let Some(launcher) = self.launcher.as_mut() {
+                if launcher.query.len() + len <= LAUNCHER_QUERY_MAX {
+                    launcher.query.extend_from_slice(&encoded[..len]);
+                    launcher.selected = 0;
+                    launcher.scroll = 0;
+                }
+            }
+            self.ensure_launcher_visible();
+            self.dirty = true;
+        } else if character == b' ' as u32 {
+            if let Some(launcher) = self.launcher.as_mut() {
+                if launcher.query.len() < LAUNCHER_QUERY_MAX {
+                    launcher.query.push(b' ');
+                    launcher.selected = 0;
+                    launcher.scroll = 0;
+                }
+            }
+            self.ensure_launcher_visible();
+            self.dirty = true;
+        }
+    }
+
+    /// Apply one left click while the launcher is open.
+    fn handle_launcher_click(&mut self, mx: i32, my: i32, bus: &mut Bus, event_addr: u32) {
+        let rows = self.launcher_rows();
+        let (x, y, w, h, _field_x, _field_y, _field_w, row_y, row_w, list_h) =
+            self.launcher_geom(&rows);
+        if mx < x || mx >= x + w as i32 || my < y || my >= y + h as i32 {
+            self.launcher = None;
+            self.dirty = true;
+            return;
+        }
+        let Some(launcher) = self.launcher.as_ref() else {
+            return;
+        };
+        let mut cursor_y = row_y;
+        let mut row_index = launcher.scroll;
+        while row_index < rows.len() {
+            let rh = Self::launcher_row_height(&rows[row_index]) as i32;
+            if cursor_y + rh > row_y + list_h as i32 {
+                break;
+            }
+            if my >= cursor_y
+                && my < cursor_y + rh
+                && mx >= x + LAUNCHER_PAD as i32
+                && mx < x + LAUNCHER_PAD as i32 + row_w as i32
+            {
+                if let LauncherRow::App(index) = rows[row_index] {
+                    self.launcher = None;
+                    self.dirty = true;
+                    self.launch_app(index, bus, event_addr);
+                }
+                return;
+            }
+            cursor_y += rh;
+            row_index += 1;
+        }
     }
 
     fn taskbar_apps_at(&self, mx: i32, my: i32) -> bool {
@@ -5771,6 +6727,8 @@ impl UiService {
         }
         self.draw_taskbar(&mut list, clock_minute);
         self.draw_menu(&mut list);
+        self.draw_launcher(&mut list);
+        self.draw_notice(&mut list);
 
         let words = list.finish();
         let status = bus.ui_submit_draw_list(&words);
@@ -5809,7 +6767,7 @@ impl UiService {
             bar_h,
             apps_background,
         );
-        list.text(TASKBAR_PAD + 4, bar_y, apps_foreground, b"Apps");
+        list.text(TASKBAR_PAD + 4, bar_y, apps_foreground, b"seVer");
 
         let (windows, count) = self.ordered_windows();
         let (start, button_w) = self.taskbar_start_and_width(count);
@@ -5828,14 +6786,24 @@ impl UiService {
                 theme.taskbar_button_fg
             };
             list.fill(x, bar_y, button_w as u32, bar_h, background);
-            let max_cells = if button_w > 8 {
-                ((button_w - 8) / 8) as usize
+            let text_x = if let Some(pixels) = self.window_app_icon(window) {
+                if button_w >= 20 {
+                    draw_icon(list, x + 2, bar_y, pixels);
+                    x + 20
+                } else {
+                    x + 4
+                }
+            } else {
+                x + 4
+            };
+            let max_cells = if x + button_w > text_x {
+                ((x + button_w - text_x - 4) / 8) as usize
             } else {
                 0
             };
             let title = truncate_utf8_cells(&window.title[..window.title_len], max_cells);
             if !title.is_empty() {
-                list.text(x + 4, bar_y, foreground, title);
+                list.text(text_x, bar_y, foreground, title);
             }
         }
 
@@ -5848,10 +6816,20 @@ impl UiService {
         );
     }
 
+    /// Icon pixels for a window task bar button, from its app index.
+    fn window_app_icon(&self, window: &Window) -> Option<&[u8]> {
+        let index = usize::try_from(window.app_index).ok()?;
+        self.apps.get(index).and_then(|app| app.icon.as_deref())
+    }
+
     fn draw_menu(&self, list: &mut List) {
         let Some(menu) = &self.menu else {
             return;
         };
+        self.draw_menu_box(list, menu);
+    }
+
+    fn draw_menu_box(&self, list: &mut List, menu: &Menu) {
         if menu.w < 2 || menu.h < 2 {
             return;
         }
@@ -5863,26 +6841,264 @@ impl UiService {
             menu.h - 2,
             draw::gray(15),
         );
-        let max_cells = ((menu.w.saturating_sub(2 + 2 * MENU_PAD_X)) / 8) as usize;
         for (index, item) in menu.items.iter().enumerate() {
             let y = menu.y + 1 + index as i32 * MENU_ROW_H as i32;
             let hovered = menu.hover == Some(index);
             if hovered {
                 list.fill(menu.x + 1, y, menu.w - 2, MENU_ROW_H, draw::gray(7));
             }
-            let foreground = if item.action.is_none() {
+            let disabled = item.action.is_none() && item.submenu.is_empty();
+            let foreground = if disabled {
                 draw::gray(8)
             } else if hovered {
                 draw::gray(14)
             } else {
                 draw::gray(0)
             };
+            let icon = self.menu_item_icon(item.action);
+            let mut text_x = menu.x + 1 + MENU_PAD_X as i32;
+            let mut reserved = 0u32;
+            if let Some(pixels) = icon {
+                draw_icon(list, text_x, y, pixels);
+                text_x += MENU_ICON_W as i32;
+                reserved += MENU_ICON_W;
+            }
+            let arrow = !item.submenu.is_empty();
+            if arrow {
+                reserved += MENU_ARROW_W;
+            }
+            let inner = menu.w.saturating_sub(2 + 2 * MENU_PAD_X + reserved);
+            let max_cells = (inner / 8) as usize;
             let label = truncate_utf8_cells(&item.label, max_cells);
             if !label.is_empty() {
-                list.text(menu.x + 1 + MENU_PAD_X as i32, y, foreground, label);
+                list.text(text_x, y, foreground, label);
+            }
+            if arrow {
+                let arrow_x = menu.x + menu.w as i32 - 1 - MENU_PAD_X as i32 - 8;
+                list.text(arrow_x, y, foreground, b">");
             }
         }
+        if let Some(submenu) = &menu.submenu {
+            self.draw_menu_box(list, submenu);
+        }
     }
+
+    fn draw_launcher(&self, list: &mut List) {
+        let Some(launcher) = &self.launcher else {
+            return;
+        };
+        let rows = self.launcher_rows();
+        let (x, y, w, h, field_x, field_y, field_w, row_y, row_w, list_h) =
+            self.launcher_geom(&rows);
+        list.fill(x, y, w, h, draw::gray(0));
+        list.fill(x + 1, y + 1, w - 2, h - 2, draw::gray(15));
+        list.fill(field_x, field_y, field_w, LAUNCHER_FIELD_H, draw::gray(15));
+        list.fill(field_x, field_y, field_w, 1, draw::gray(8));
+        list.fill(
+            field_x,
+            field_y + LAUNCHER_FIELD_H as i32 - 1,
+            field_w,
+            1,
+            draw::gray(8),
+        );
+        list.fill(field_x, field_y, 1, LAUNCHER_FIELD_H, draw::gray(8));
+        list.fill(
+            field_x + field_w as i32 - 1,
+            field_y,
+            1,
+            LAUNCHER_FIELD_H,
+            draw::gray(8),
+        );
+        let field_cells = (field_w.saturating_sub(8) / 8) as usize;
+        if launcher.query.is_empty() {
+            list.text(field_x + 4, field_y + 2, draw::gray(8), b"Type to filter");
+        } else {
+            let shown = truncate_utf8_cells(&launcher.query, field_cells);
+            list.text(field_x + 4, field_y + 2, draw::gray(0), shown);
+        }
+        let app_rows: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, LauncherRow::App(_)))
+            .map(|(index, _)| index)
+            .collect();
+        let selected_row = if app_rows.is_empty() {
+            None
+        } else {
+            app_rows
+                .get(launcher.selected.min(app_rows.len() - 1))
+                .copied()
+        };
+        let mut cursor_y = row_y;
+        for (index, row) in rows.iter().enumerate().skip(launcher.scroll) {
+            let rh = Self::launcher_row_height(row) as i32;
+            if cursor_y + rh > row_y + list_h as i32 {
+                break;
+            }
+            match row {
+                LauncherRow::Header(label) => {
+                    let cells = (row_w.saturating_sub(8) / 8) as usize;
+                    let shown = truncate_utf8_cells(label, cells);
+                    list.text(x + LAUNCHER_PAD as i32 + 4, cursor_y, draw::gray(8), shown);
+                }
+                LauncherRow::App(app_index) => {
+                    let selected = selected_row == Some(index);
+                    if selected {
+                        list.fill(
+                            x + LAUNCHER_PAD as i32,
+                            cursor_y,
+                            row_w,
+                            rh as u32,
+                            draw::gray(7),
+                        );
+                    }
+                    let foreground = if selected {
+                        draw::gray(14)
+                    } else {
+                        draw::gray(0)
+                    };
+                    let mut text_x = x + LAUNCHER_PAD as i32 + 4;
+                    let mut reserved = 0u32;
+                    if let Some(pixels) = self.apps[*app_index].icon.as_deref() {
+                        draw_icon(list, text_x, cursor_y + 2, pixels);
+                        text_x += 16;
+                        reserved += 16;
+                    }
+                    let label = self.app_label(*app_index);
+                    let cells = (row_w.saturating_sub(8 + reserved) / 8) as usize;
+                    let shown = truncate_utf8_cells(&label, cells);
+                    list.text(text_x, cursor_y + 2, foreground, shown);
+                }
+                LauncherRow::Empty => {
+                    let shown: &[u8] = if launcher.query.is_empty() {
+                        b"No apps"
+                    } else {
+                        b"No matches"
+                    };
+                    list.text(
+                        x + LAUNCHER_PAD as i32 + 4,
+                        cursor_y + 2,
+                        draw::gray(8),
+                        shown,
+                    );
+                }
+            }
+            cursor_y += rh;
+        }
+    }
+
+    fn draw_notice(&self, list: &mut List) {
+        let Some(notice) = &self.notice else {
+            return;
+        };
+        let (x, y, w, h) = self.notice_rect();
+        list.fill(x, y, w, h, draw::gray(0));
+        list.fill(x + 1, y + 1, w - 2, h - 2, draw::gray(15));
+        let (title, message): (&[u8], &[u8]) = match notice.kind {
+            NoticeKind::About => (
+                b"About seVer",
+                concat!(
+                    "seVer ",
+                    env!("CARGO_PKG_VERSION"),
+                    "\nA small RISC-V desktop."
+                )
+                .as_bytes(),
+            ),
+            NoticeKind::QuitConfirm => (
+                b"Quit seVer",
+                b"Quit seVer? Apps with unsaved work may ask to save.",
+            ),
+        };
+        list.text(x + NOTICE_PAD as i32, y + 8, draw::gray(0), title);
+        let max_cells = (w.saturating_sub(2 * NOTICE_PAD) / 8) as usize;
+        let mut line_y = y + 8 + 16;
+        for paragraph in message.split(|&byte| byte == b'\n') {
+            let lines = wrap_text(paragraph, max_cells);
+            for line in lines {
+                list.text(x + NOTICE_PAD as i32, line_y, draw::gray(0), &line);
+                line_y += 16;
+            }
+        }
+        let labels: &[&[u8]] = match notice.kind {
+            NoticeKind::About => &[b"OK"],
+            NoticeKind::QuitConfirm => &[b"Yes", b"No"],
+        };
+        for (index, (bx, by, bw, bh)) in self.notice_button_rects().into_iter().enumerate() {
+            let focused = notice.focus == index;
+            let background = if focused {
+                draw::gray(0)
+            } else {
+                draw::gray(15)
+            };
+            let foreground = if focused {
+                draw::gray(15)
+            } else {
+                draw::gray(0)
+            };
+            list.fill(bx, by, bw, bh, draw::gray(0));
+            list.fill(bx + 1, by + 1, bw - 2, bh - 2, background);
+            let label = labels.get(index).copied().unwrap_or(b"");
+            let cells = text_cells(label);
+            let text_x = bx + ((bw as usize).saturating_sub(cells * 8) / 2) as i32;
+            list.text(text_x, by + 2, foreground, label);
+        }
+    }
+}
+
+/// Draw one 16x16 app icon with its 128 pixel bytes (two 4-bit levels per
+/// byte, high nibble first). Same-level pixels in a row become one fill.
+fn draw_icon(list: &mut List, x: i32, y: i32, pixels: &[u8]) {
+    if pixels.len() < 128 {
+        return;
+    }
+    for row in 0..16i32 {
+        let mut col = 0usize;
+        while col < 16 {
+            let mut run = 0usize;
+            let mut level = 0u8;
+            while col + run < 16 {
+                let current = col + run;
+                let byte = pixels[row as usize * 8 + current / 2];
+                let value = if current % 2 == 0 {
+                    byte >> 4
+                } else {
+                    byte & 0x0f
+                };
+                if run == 0 {
+                    level = value;
+                } else if value != level {
+                    break;
+                }
+                run += 1;
+            }
+            list.fill(x + col as i32, y + row, run as u32, 1, draw::gray(level));
+            col += run.max(1);
+        }
+    }
+}
+
+/// Split text into lines of at most `max_cells` cells at space boundaries.
+fn wrap_text(text: &[u8], max_cells: usize) -> Vec<Vec<u8>> {
+    let max_cells = max_cells.max(1);
+    let mut lines = Vec::new();
+    let mut line: Vec<u8> = Vec::new();
+    for word in text.split(|&byte| byte == b' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let extra = if line.is_empty() { 0 } else { 1 };
+        if !line.is_empty() && text_cells(&line) + extra + text_cells(word) > max_cells {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(b' ');
+        }
+        line.extend_from_slice(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// Encode one Unicode code point as UTF-8. Returns the byte count.
@@ -9448,23 +10664,50 @@ mod tests {
     struct MockFiles {
         dirs: Vec<String>,
         files: Vec<(String, Vec<u8>)>,
+        /// Open read handles: file index and byte offset.
+        handles: Vec<(usize, usize)>,
     }
 
     impl sver_vm::HostFiles for MockFiles {
-        fn open(&mut self, _path: &str, _write: bool) -> Result<u32, sver_vm::FileError> {
-            Err(sver_vm::FileError::Io)
+        fn open(&mut self, path: &str, write: bool) -> Result<u32, sver_vm::FileError> {
+            if write {
+                return Err(sver_vm::FileError::Io);
+            }
+            match self.files.iter().position(|(name, _)| name == path) {
+                Some(index) => {
+                    self.handles.push((index, 0));
+                    Ok(self.handles.len() as u32)
+                }
+                None => Err(sver_vm::FileError::NotFound),
+            }
         }
 
-        fn read(&mut self, _handle: u32, _buf: &mut [u8]) -> Result<usize, sver_vm::FileError> {
-            Err(sver_vm::FileError::Io)
+        fn read(&mut self, handle: u32, buf: &mut [u8]) -> Result<usize, sver_vm::FileError> {
+            let slot = (handle as usize)
+                .checked_sub(1)
+                .and_then(|index| self.handles.get_mut(index))
+                .ok_or(sver_vm::FileError::Io)?;
+            let data = &self.files[slot.0].1;
+            let remaining = &data[slot.1.min(data.len())..];
+            let count = remaining.len().min(buf.len());
+            buf[..count].copy_from_slice(&remaining[..count]);
+            slot.1 += count;
+            Ok(count)
         }
 
         fn write(&mut self, _handle: u32, _data: &[u8]) -> Result<usize, sver_vm::FileError> {
             Err(sver_vm::FileError::Io)
         }
 
-        fn close(&mut self, _handle: u32) -> Result<(), sver_vm::FileError> {
-            Err(sver_vm::FileError::Io)
+        fn close(&mut self, handle: u32) -> Result<(), sver_vm::FileError> {
+            let Some(slot) = (handle as usize)
+                .checked_sub(1)
+                .and_then(|index| self.handles.get_mut(index))
+            else {
+                return Err(sver_vm::FileError::Io);
+            };
+            slot.0 = usize::MAX;
+            Ok(())
         }
 
         fn create(&mut self, _path: &str) -> Result<(), sver_vm::FileError> {
@@ -9564,6 +10807,7 @@ mod tests {
                 ("apps/editor/notes.txt".to_string(), b"notes".to_vec()),
                 ("apps/editor/sub/inner.txt".to_string(), b"inner".to_vec()),
             ],
+            handles: Vec::new(),
         }));
         let mut ui = UiService::new();
         ui.theme.border_w = 1;
@@ -9827,6 +11071,7 @@ mod tests {
         machine.bus.set_host_files(Box::new(MockFiles {
             dirs: vec!["apps".to_string(), "apps/editor".to_string()],
             files: vec![("apps/editor/main.rs".to_string(), b"fn main() {}".to_vec())],
+            handles: Vec::new(),
         }));
         let mut ui = UiService::new();
         ui.theme.border_w = 1;
@@ -11349,6 +12594,24 @@ mod tests {
         assert_eq!((area.caret, area.top_line), (17, 5));
     }
 
+    fn write_app_table(bus: &mut sver_vm::Bus, table_addr: u32, apps: &[(&[u8], &[u8])]) {
+        ram_write(bus, table_addr, apps.len() as u32);
+        for (index, (id, name)) in apps.iter().enumerate() {
+            let base = table_addr + app_table_entry_offset(index as u32);
+            ram_write(bus, base, id.len() as u32);
+            ram_write(bus, base + 4, name.len() as u32);
+            ram_write_bytes(bus, base + APP_ENTRY_ID_OFFSET, id);
+            ram_write_bytes(bus, base + APP_ENTRY_NAME_OFFSET, name);
+        }
+    }
+
+    fn sample_icon() -> Vec<u8> {
+        let mut icon = vec![0u8; sver_vm::app::ICON_BYTES];
+        icon[..8].copy_from_slice(&sver_vm::app::ICON_HEADER);
+        icon[8] = 0x21;
+        icon
+    }
+
     #[test]
     fn service_apps_menu_launch_and_start_apps() {
         use sver_vm::Machine;
@@ -11361,14 +12624,7 @@ mod tests {
         machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
         machine.bus.write32(UI_APP_TABLE, table_addr).unwrap();
         let apps: [(&[u8], &[u8]); 2] = [(b"editor", b"Editor"), (b"files", b"File Manager")];
-        ram_write(&mut machine.bus, table_addr, apps.len() as u32);
-        for (index, (id, name)) in apps.iter().enumerate() {
-            let base = table_addr + app_table_entry_offset(index as u32);
-            ram_write(&mut machine.bus, base, id.len() as u32);
-            ram_write(&mut machine.bus, base + 4, name.len() as u32);
-            ram_write_bytes(&mut machine.bus, base + APP_ENTRY_ID_OFFSET, id);
-            ram_write_bytes(&mut machine.bus, base + APP_ENTRY_NAME_OFFSET, name);
-        }
+        write_app_table(&mut machine.bus, table_addr, &apps);
         let mut ui = UiService::new();
         ui.theme.border_w = 1;
         assert!(ui.service(&mut machine.bus, 0));
@@ -11381,15 +12637,30 @@ mod tests {
             machine.bus.set_mouse(x, y, 0);
             let _ = ui.service(&mut machine.bus, 0);
         };
-        // The Apps button is at the left of the task bar (y 344..360).
+        // The seVer button is at the left of the task bar (y 344..360).
         click(&mut machine, &mut ui, 10, 350);
         let menu = ui.menu.as_ref().unwrap();
-        assert_eq!(menu.items.len(), 2);
-        assert_eq!(menu.items[0].label, b"Editor");
-        assert_eq!(menu.items[1].label, b"File Manager");
-        // Click the second item. It starts app index 1.
-        let item_x = menu.x as u32 + 10;
-        let item_y = menu.y as u32 + 1 + MENU_ROW_H + 8;
+        let labels: Vec<&[u8]> = menu
+            .items
+            .iter()
+            .map(|item| item.label.as_slice())
+            .collect();
+        assert_eq!(labels, vec![&b"Other"[..], b"Settings", b"About", b"Quit"]);
+        assert_eq!(menu.items[0].submenu.len(), 2);
+        assert_eq!(menu.items[0].submenu[0].label, b"Editor");
+        assert_eq!(menu.items[0].submenu[1].label, b"File Manager");
+        // Settings is disabled when the volume has no settings app.
+        assert!(menu.items[1].action.is_none());
+        // Click Other to open its submenu, then click the second app.
+        let (other_x, other_y) = (menu.x as u32 + 10, menu.y as u32 + 8);
+        click(&mut machine, &mut ui, other_x, other_y);
+        let sub = ui
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.submenu.as_ref())
+            .expect("Other submenu");
+        let item_x = sub.x as u32 + 10;
+        let item_y = sub.y as u32 + 1 + MENU_ROW_H + 8;
         click(&mut machine, &mut ui, item_x, item_y);
         assert!(ui.menu.is_none());
         let slot = event_addr + event_slot_offset(0);
@@ -11428,6 +12699,390 @@ mod tests {
             system_event::APP_LAUNCH
         );
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
+    }
+
+    fn app_test_machine() -> (sver_vm::Machine, u32, u32, u32) {
+        let mut machine =
+            sver_vm::Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let table_addr = 0x8001_6000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.write32(UI_APP_TABLE, table_addr).unwrap();
+        (machine, request_addr, event_addr, table_addr)
+    }
+
+    fn app_test_files() -> MockFiles {
+        MockFiles {
+            dirs: vec!["apps".to_string()],
+            files: vec![
+                (
+                    "apps/editor/manifest".to_string(),
+                    b"name=Editor\nentry=editor.elf\ncategory=tool\nicon=icon.svi\n".to_vec(),
+                ),
+                ("apps/editor/icon.svi".to_string(), sample_icon()),
+                (
+                    "apps/balls/manifest".to_string(),
+                    b"name=Balls\nentry=balls.elf\ncategory=game\n".to_vec(),
+                ),
+                (
+                    "apps/settings/manifest".to_string(),
+                    b"name=Settings\nentry=settings.elf\ncategory=system\n".to_vec(),
+                ),
+                (
+                    "apps/weird/manifest".to_string(),
+                    b"name=Weird\nentry=weird.elf\ncategory=bogus\nicon=missing.svi\n".to_vec(),
+                ),
+            ],
+            handles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn service_sever_menu_categories_icons_about_and_quit() {
+        use sver_vm::input::key_event;
+        let (mut machine, _request_addr, event_addr, table_addr) = app_test_machine();
+        machine.bus.set_host_files(Box::new(app_test_files()));
+        let apps: [(&[u8], &[u8]); 4] = [
+            (b"editor", b"Editor"),
+            (b"balls", b"Balls"),
+            (b"settings", b"Settings"),
+            (b"weird", b"Weird"),
+        ];
+        write_app_table(&mut machine.bus, table_addr, &apps);
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        assert!(ui.service(&mut machine.bus, 0));
+        assert_eq!(ui.apps.len(), 4);
+        assert_eq!(ui.apps[0].category, 1);
+        assert_eq!(ui.apps[1].category, 0);
+        assert_eq!(ui.apps[2].category, 2);
+        assert_eq!(ui.apps[3].category, 4);
+        assert_eq!(ui.apps[0].icon.as_deref().map(|icon| icon.len()), Some(128));
+        assert_eq!(ui.apps[0].icon.as_deref().map(|icon| icon[0]), Some(0x21));
+        assert!(ui.apps[1].icon.is_none());
+        assert!(ui.apps[3].icon.is_none());
+
+        let click = |machine: &mut sver_vm::Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, 0);
+            machine.bus.set_mouse(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        let labels: Vec<&[u8]> = menu
+            .items
+            .iter()
+            .map(|item| item.label.as_slice())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                &b"Games"[..],
+                b"Tools",
+                b"System",
+                b"Other",
+                b"Settings",
+                b"About",
+                b"Quit"
+            ]
+        );
+        assert_eq!(menu.items[0].submenu[0].label, b"Balls");
+        assert_eq!(menu.items[1].submenu[0].label, b"Editor");
+        assert_eq!(menu.items[2].submenu[0].label, b"Settings");
+        assert_eq!(menu.items[3].submenu[0].label, b"Weird");
+
+        // Keyboard: Down selects Games, Right opens its submenu, Enter launches Balls.
+        machine.bus.push_key_event(key_event(0, key_code::DOWN, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        machine.bus.push_key_event(key_event(0, key_code::RIGHT, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        let sub = ui
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.submenu.as_ref())
+            .unwrap();
+        assert_eq!(sub.hover, Some(0));
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.menu.is_none());
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            system_event::APP_LAUNCH
+        );
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
+        assert_eq!(ui.recent, vec![b"balls".to_vec()]);
+
+        // Mouse: click Tools to open the submenu, then click Editor.
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        let tools_x = menu.x as u32 + 10;
+        let tools_y = menu.y as u32 + 1 + MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, tools_x, tools_y);
+        let sub = ui
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.submenu.as_ref())
+            .expect("Tools submenu");
+        let sub_x = sub.x as u32 + 10;
+        let sub_y = sub.y as u32 + 8;
+        click(&mut machine, &mut ui, sub_x, sub_y);
+        assert!(ui.menu.is_none());
+        let slot = event_addr + event_slot_offset(1);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 0);
+        assert_eq!(ui.recent, vec![b"editor".to_vec(), b"balls".to_vec()]);
+
+        // Settings launches the settings app (index 2).
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        let settings_x = menu.x as u32 + 10;
+        let settings_y = menu.y as u32 + 1 + 4 * MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, settings_x, settings_y);
+        assert!(ui.menu.is_none());
+        let slot = event_addr + event_slot_offset(2);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 2);
+
+        // About opens a notice; a click closes it.
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        let about_x = menu.x as u32 + 10;
+        let about_y = menu.y as u32 + 1 + 5 * MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, about_x, about_y);
+        assert!(ui.menu.is_none());
+        assert!(matches!(
+            ui.notice,
+            Some(Notice {
+                kind: NoticeKind::About,
+                ..
+            })
+        ));
+        click(&mut machine, &mut ui, 320, 180);
+        assert!(ui.notice.is_none());
+
+        // Quit: No starts focused; Left moves to Yes; with no windows exit is at once.
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        let quit_x = menu.x as u32 + 10;
+        let quit_y = menu.y as u32 + 1 + 6 * MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, quit_x, quit_y);
+        assert!(matches!(
+            ui.notice,
+            Some(Notice {
+                kind: NoticeKind::QuitConfirm,
+                focus: 1
+            })
+        ));
+        machine.bus.push_key_event(key_event(0, key_code::LEFT, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(matches!(
+            ui.notice,
+            Some(Notice {
+                kind: NoticeKind::QuitConfirm,
+                focus: 0
+            })
+        ));
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.notice.is_none());
+        assert!(ui.take_exit_request());
+    }
+
+    #[test]
+    fn service_launcher_filters_groups_recent_and_launches() {
+        use sver_vm::input::key_event;
+        let (mut machine, _request_addr, event_addr, table_addr) = app_test_machine();
+        machine.bus.set_host_files(Box::new(app_test_files()));
+        let apps: [(&[u8], &[u8]); 4] = [
+            (b"editor", b"Editor"),
+            (b"balls", b"Balls"),
+            (b"settings", b"Settings"),
+            (b"weird", b"Weird"),
+        ];
+        write_app_table(&mut machine.bus, table_addr, &apps);
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let type_key = |machine: &mut sver_vm::Machine, ui: &mut UiService, character: char| {
+            machine
+                .bus
+                .push_key_event(key_event(character as u32, 0, 0));
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+
+        ui.toggle_launcher();
+        let rows = ui.launcher_rows();
+        assert!(matches!(rows[0], LauncherRow::Header(b"Games")));
+        assert!(matches!(rows[1], LauncherRow::App(1)));
+        assert!(matches!(rows[2], LauncherRow::Header(b"Tools")));
+        assert!(matches!(rows[3], LauncherRow::App(0)));
+        assert!(matches!(rows[4], LauncherRow::Header(b"System")));
+        assert!(matches!(rows[5], LauncherRow::App(2)));
+        assert!(matches!(rows[6], LauncherRow::Header(b"Other")));
+        assert!(matches!(rows[7], LauncherRow::App(3)));
+
+        // Filter "ed" and launch Editor.
+        type_key(&mut machine, &mut ui, 'e');
+        type_key(&mut machine, &mut ui, 'd');
+        let rows = ui.launcher_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0], LauncherRow::App(0)));
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.launcher.is_none());
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 0);
+        assert_eq!(ui.recent, vec![b"editor".to_vec()]);
+
+        // Reopen: the query is empty and Recent comes first.
+        ui.toggle_launcher();
+        let rows = ui.launcher_rows();
+        assert!(matches!(rows[0], LauncherRow::Header(b"Recent")));
+        assert!(matches!(rows[1], LauncherRow::App(0)));
+        assert!(matches!(rows[2], LauncherRow::Header(b"Games")));
+        assert!(matches!(rows[3], LauncherRow::App(1)));
+        // Down selects Balls; Enter launches it.
+        machine.bus.push_key_event(key_event(0, key_code::DOWN, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        let slot = event_addr + event_slot_offset(1);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), 1);
+        assert_eq!(ui.recent, vec![b"balls".to_vec(), b"editor".to_vec()]);
+
+        // No match shows one empty row; Enter does nothing; Escape closes.
+        ui.toggle_launcher();
+        for character in "zzz".chars() {
+            type_key(&mut machine, &mut ui, character);
+        }
+        let rows = ui.launcher_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0], LauncherRow::Empty));
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.launcher.is_some());
+        machine
+            .bus
+            .push_key_event(key_event(0, key_code::ESCAPE, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.launcher.is_none());
+
+        // A click on an app row launches it.
+        ui.toggle_launcher();
+        let _ = ui.service(&mut machine.bus, 0);
+        let rows = ui.launcher_rows();
+        let (x, _y, _w, _h, _fx, _fy, _fw, row_y, row_w, _lh) = ui.launcher_geom(&rows);
+        let mut cursor_y = row_y;
+        let mut target = None;
+        for row in &rows {
+            let rh = UiService::launcher_row_height(row) as i32;
+            if let LauncherRow::App(index) = row {
+                target = Some((cursor_y + rh / 2, *index));
+                break;
+            }
+            cursor_y += rh;
+        }
+        let (click_y, index) = target.unwrap();
+        let click_x = x + LAUNCHER_PAD as i32 + row_w as i32 / 2;
+        machine
+            .bus
+            .push_mouse_sample(click_x as u32, click_y as u32, mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(click_x as u32, click_y as u32, 0);
+        machine.bus.set_mouse(click_x as u32, click_y as u32, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.launcher.is_none());
+        let slot = event_addr + event_slot_offset(2);
+        assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), index as u32);
+
+        // Super toggles the launcher closed again.
+        ui.toggle_launcher();
+        assert!(ui.launcher.is_some());
+        ui.toggle_launcher();
+        assert!(ui.launcher.is_none());
+    }
+
+    #[test]
+    fn service_quit_sends_close_and_force_exits() {
+        use sver_vm::input::key_event;
+        let (mut machine, request_addr, event_addr, _table_addr) = app_test_machine();
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+        assert_ne!(handle, 0);
+
+        let click = |machine: &mut sver_vm::Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, 0);
+            machine.bus.set_mouse(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        // No apps: (no apps), Settings, About, Quit.
+        click(&mut machine, &mut ui, 10, 350);
+        let menu = ui.menu.as_ref().unwrap();
+        assert_eq!(menu.items.last().unwrap().label, b"Quit");
+        let quit_x = menu.x as u32 + 10;
+        let quit_y = menu.y as u32 + 1 + 3 * MENU_ROW_H + 8;
+        click(&mut machine, &mut ui, quit_x, quit_y);
+        // Left moves to Yes; Enter sends WINDOW_EVENT_CLOSE to the window.
+        machine.bus.push_key_event(key_event(0, key_code::LEFT, 0));
+        machine.bus.push_key_event(key_event(0, key_code::ENTER, 0));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(!ui.take_exit_request());
+        let slot = event_addr + event_slot_offset(0);
+        assert_eq!(machine.bus.read_ram32(slot).unwrap(), handle);
+        assert_eq!(
+            machine.bus.read_ram32(slot + 4).unwrap(),
+            WINDOW_EVENT_CLOSE
+        );
+        // The app does not close: the host force-closes at the deadline.
+        ui.quit_deadline = Some(Instant::now() - Duration::from_millis(1));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.windows.iter().all(|window| !window.open));
+        assert!(ui.take_exit_request());
+    }
+
+    #[test]
+    fn service_quit_exits_when_windows_close() {
+        let (mut machine, request_addr, event_addr, _table_addr) = app_test_machine();
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+        assert_ne!(handle, 0);
+        ui.start_quit(&mut machine.bus, event_addr);
+        assert!(!ui.take_exit_request());
+        // The app closes its window with a WINDOW_CLOSE request.
+        let mut close = [0u32; REQUEST_WORDS];
+        close[0] = request::WINDOW_CLOSE;
+        close[2] = handle;
+        write_request(&mut machine, request_addr, 1, &close);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.windows.iter().all(|window| !window.open));
+        assert!(ui.take_exit_request());
     }
 
     #[test]

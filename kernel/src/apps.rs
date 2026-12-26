@@ -9,8 +9,8 @@
 use core::cell::UnsafeCell;
 
 use sver_abi::app::{
-    APP_ARG_MAX, APP_FOLDER, APP_ID_MAX, APP_NAME_MAX, BOOT_FILE, BOOT_MAX, MANIFEST_MAX,
-    MANIFEST_NAME,
+    APP_ARG_MAX, APP_FOLDER, APP_ID_MAX, APP_NAME_MAX, BOOT_FILE, BOOT_MAX, CATEGORY_MAX,
+    MANIFEST_MAX, MANIFEST_NAME,
 };
 use sver_abi::file::{self, FILE_IO_MAX, FILE_LIST_HEADER_BYTES, FILE_PATH_MAX, list_entry_bytes};
 use sver_abi::syscall::{
@@ -157,6 +157,14 @@ fn valid_entry(name: &[u8]) -> bool {
         && core::str::from_utf8(name).is_ok()
 }
 
+fn valid_category(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= CATEGORY_MAX
+        && name
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 fn append_path(
     dst: &mut [u8; FILE_PATH_MAX],
     len: &mut usize,
@@ -209,6 +217,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
     };
     let mut have_name = false;
     let mut have_entry = false;
+    let mut have_category = false;
+    let mut have_icon = false;
     for raw_line in bytes.split(|&byte| byte == b'\n') {
         let line = trim(raw_line);
         if line.is_empty() || line[0] == b'#' {
@@ -238,6 +248,16 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
             manifest.entry[..value.len()].copy_from_slice(value);
             manifest.entry_len = value.len();
             have_entry = true;
+        } else if key == &b"category"[..] {
+            if have_category || !valid_category(value) {
+                return Err(AppError::BadCommand);
+            }
+            have_category = true;
+        } else if key == &b"icon"[..] {
+            if have_icon || !valid_entry(value) {
+                return Err(AppError::BadCommand);
+            }
+            have_icon = true;
         } else {
             return Err(AppError::BadCommand);
         }
@@ -761,6 +781,22 @@ pub fn queue_boot_apps() -> usize {
         }
     }
     queued
+}
+
+/// App table index of the app that process `owner` runs, or `u32::MAX` when
+/// the process is not running an app from the table.
+pub fn app_index_for_process(owner: usize) -> u32 {
+    let state = unsafe { &*STATE.0.get() };
+    let process = &state.processes[owner];
+    let id = &process.app_id[..process.app_id_len as usize];
+    let table = unsafe { &*APP_TABLE.0.get() };
+    for index in 0..table.count as usize {
+        let entry = &table.entries[index];
+        if entry.id_len as usize == id.len() && &entry.id[..id.len()] == id {
+            return index as u32;
+        }
+    }
+    u32::MAX
 }
 
 /// Start app `index` from the app table with an empty argument.

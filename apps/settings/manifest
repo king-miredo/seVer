@@ -1,2 +1,4 @@
 name=Settings
 entry=settings.elf
+category=system
+icon=icon.svi

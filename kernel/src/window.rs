@@ -363,6 +363,7 @@ fn put_data_bytes(words: &mut [u32; REQUEST_WORDS], bytes: &[u8]) {
 /// packed `ui::window_resize` word.
 pub fn create(
     owner: usize,
+    app_index: u32,
     root_pa: u32,
     packed_dims: u32,
     title_ptr: u32,
@@ -413,6 +414,8 @@ pub fn create(
         token,
         resize,
     );
+    // Header word 7 carries the app table index for the task bar icon.
+    words[7] = app_index;
     put_data_bytes(&mut words, &title[..title_len as usize]);
     let handle = match post_create_and_wait(&words, token) {
         Some(handle) => handle,

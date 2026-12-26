@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sver_vm::app::{APP_ID_MAX, APP_NAME_MAX, MANIFEST_MAX};
+use sver_vm::app::{APP_ID_MAX, APP_NAME_MAX, CATEGORY_MAX, ICON_BYTES, MANIFEST_MAX, valid_icon};
 use sver_vm::file::FILE_PATH_MAX;
 
 use crate::image::ImageFiles;
@@ -22,6 +22,7 @@ struct SourceApp {
     id: String,
     manifest: Vec<u8>,
     entry: String,
+    icon: Option<String>,
 }
 
 fn trim_line(raw: &str) -> &str {
@@ -46,13 +47,24 @@ fn valid_entry(name: &str) -> bool {
         && !bytes.iter().any(|&byte| byte == b'/' || byte == 0)
 }
 
-fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
+fn valid_category(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= CATEGORY_MAX
+        && bytes
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String, Option<String>), String> {
     if bytes.len() > MANIFEST_MAX {
         return Err(format!("manifest is larger than {MANIFEST_MAX} bytes"));
     }
     let text = core::str::from_utf8(bytes).map_err(|_| "manifest is not UTF-8".to_string())?;
     let mut have_name = false;
+    let mut have_category = false;
     let mut entry = None;
+    let mut icon = None;
     for raw in text.split('\n') {
         let line = trim_line(raw);
         if line.is_empty() || line.starts_with('#') {
@@ -76,6 +88,18 @@ fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
                 }
                 entry = Some(value.to_string());
             }
+            "category" => {
+                if have_category || !valid_category(value) {
+                    return Err("manifest category is invalid or repeated".to_string());
+                }
+                have_category = true;
+            }
+            "icon" => {
+                if icon.is_some() || !valid_entry(value) {
+                    return Err("manifest icon is invalid or repeated".to_string());
+                }
+                icon = Some(value.to_string());
+            }
             _ => return Err(format!("unknown manifest key: {key}")),
         }
     }
@@ -83,7 +107,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
         return Err("manifest needs name and entry".to_string());
     }
     let entry = entry.ok_or_else(|| "manifest needs name and entry".to_string())?;
-    Ok((bytes.to_vec(), entry))
+    Ok((bytes.to_vec(), entry, icon))
 }
 
 fn resolve_app(dir: &str) -> Result<SourceApp, String> {
@@ -102,12 +126,13 @@ fn resolve_app(dir: &str) -> Result<SourceApp, String> {
     let manifest_path = root.join("manifest");
     let manifest_bytes = fs::read(&manifest_path)
         .map_err(|e| format!("cannot read manifest in {}: {e}", root.display()))?;
-    let (manifest, entry) = parse_manifest(&manifest_bytes)?;
+    let (manifest, entry, icon) = parse_manifest(&manifest_bytes)?;
     Ok(SourceApp {
         root,
         id,
         manifest,
         entry,
+        icon,
     })
 }
 
@@ -368,6 +393,19 @@ fn run_build(args: &[String]) -> Result<String, String> {
         .map_err(|e| format!("cannot copy ELF to {}: {e}", dest.display()))?;
     fs::write(dest.join("manifest"), &app.manifest)
         .map_err(|e| format!("cannot write manifest to {}: {e}", dest.display()))?;
+    if let Some(icon) = &app.icon {
+        let icon_path = app.root.join(icon);
+        let icon_bytes = fs::read(&icon_path)
+            .map_err(|e| format!("cannot read icon {}: {e}", icon_path.display()))?;
+        if !valid_icon(&icon_bytes) {
+            return Err(format!(
+                "icon {} is not a 16x16 SVI1 icon file of {ICON_BYTES} bytes",
+                icon_path.display()
+            ));
+        }
+        fs::write(dest.join(icon), &icon_bytes)
+            .map_err(|e| format!("cannot copy icon to {}: {e}", dest.display()))?;
+    }
     Ok(format!("built {} at {}", app.id, dest.display()))
 }
 
@@ -427,6 +465,19 @@ fn run_install(args: &[String]) -> Result<String, String> {
             elf_path.display()
         )
     })?;
+    let icon = match &app.icon {
+        Some(name) => {
+            let path = built.join(name);
+            let bytes = fs::read(&path).map_err(|e| {
+                format!(
+                    "cannot read built icon {}: {e} (run sver app build first)",
+                    path.display()
+                )
+            })?;
+            Some((name.clone(), bytes))
+        }
+        None => None,
+    };
 
     if let Some(volume) = folder {
         let volume_path = Path::new(&volume);
@@ -446,12 +497,19 @@ fn run_install(args: &[String]) -> Result<String, String> {
             .map_err(|e| format!("cannot write manifest: {e}"))?;
         fs::write(dest.join(&app.entry), &elf)
             .map_err(|e| format!("cannot write {}: {e}", app.entry))?;
+        if let Some((name, bytes)) = &icon {
+            fs::write(dest.join(name), bytes)
+                .map_err(|e| format!("cannot write icon {name}: {e}"))?;
+        }
         return Ok(format!("installed {} into {}", app.id, volume));
     }
 
     let image_path = image.expect("checked one install target");
     let mut image = ImageFiles::open_or_create(&image_path)?;
-    image.install_app(&app.id, &app.entry, &app.manifest, &elf)?;
+    let icon_ref = icon
+        .as_ref()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()));
+    image.install_app(&app.id, &app.entry, &app.manifest, &elf, icon_ref)?;
     Ok(format!("installed {} into {}", app.id, image_path))
 }
 
@@ -531,6 +589,77 @@ mod tests {
         assert!(parse_manifest(long_name.as_bytes()).is_err());
         let long_manifest = vec![b'#'; app::MANIFEST_MAX + 1];
         assert!(parse_manifest(&long_manifest).is_err());
+    }
+
+    #[test]
+    fn manifest_accepts_one_category_and_one_icon() {
+        let (_, entry, icon) =
+            parse_manifest(b"name=Demo\nentry=demo.elf\ncategory=tool\nicon=icon.svi\n").unwrap();
+        assert_eq!(entry, "demo.elf");
+        assert_eq!(icon.as_deref(), Some("icon.svi"));
+        let (_, _, icon) = parse_manifest(b"name=Demo\nentry=demo.elf\ncategory=bogus\n").unwrap();
+        assert_eq!(icon, None);
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\ncategory=bad value\n").is_err());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\ncategory=\n").is_err());
+        assert!(
+            parse_manifest(b"name=Demo\nentry=demo.elf\ncategory=tool\ncategory=game\n").is_err()
+        );
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=dir/icon.svi\n").is_err());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=..\n").is_err());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=icon.svi\nicon=other\n").is_err());
+    }
+
+    fn make_built_app_with_icon(
+        parent: &TempPath,
+        id: &str,
+        icon_name: &str,
+        icon: &[u8],
+    ) -> PathBuf {
+        let dir = parent.path().join(id);
+        let built = dir.join("dist/apps").join(id);
+        fs::create_dir_all(&built).unwrap();
+        let manifest = format!("name=Demo\nentry=demo.elf\ncategory=tool\nicon={icon_name}\n");
+        fs::write(dir.join("manifest"), &manifest).unwrap();
+        fs::write(built.join("manifest"), &manifest).unwrap();
+        fs::write(built.join("demo.elf"), b"\x7fELFdemo").unwrap();
+        fs::write(built.join(icon_name), icon).unwrap();
+        dir
+    }
+
+    #[test]
+    fn install_copies_icon_into_folder_and_image() {
+        let temp = TempPath::new("install-icon");
+        let mut icon = vec![0u8; sver_vm::app::ICON_BYTES];
+        icon[..8].copy_from_slice(&sver_vm::app::ICON_HEADER);
+        icon[8] = 0x5a;
+        let app_dir = make_built_app_with_icon(&temp, "demo", "icon.svi", &icon);
+        let volume = temp.path().join("volume");
+        fs::create_dir_all(&volume).unwrap();
+        run_tool(&[
+            "install".to_string(),
+            "--folder".to_string(),
+            volume.to_str().unwrap().to_string(),
+            app_dir.to_str().unwrap().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(fs::read(volume.join("apps/demo/icon.svi")).unwrap(), icon);
+
+        let image_path = temp.path().join("disk.img");
+        let image_str = image_path.to_str().unwrap();
+        ImageFiles::create_new(image_str).unwrap();
+        run_tool(&[
+            "install".to_string(),
+            "--image".to_string(),
+            image_str.to_string(),
+            app_dir.to_str().unwrap().to_string(),
+        ])
+        .unwrap();
+        let mut image = ImageFiles::open_existing(image_str).unwrap();
+        let handle = image.open("apps/demo/icon.svi", false).unwrap();
+        let mut buf = [0u8; 160];
+        let n = image.read(handle, &mut buf).unwrap();
+        image.close(handle).unwrap();
+        assert_eq!(&buf[..n], &icon[..]);
     }
 
     #[test]
