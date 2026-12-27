@@ -80,33 +80,19 @@ Each fact has one owner. Do not copy the same fact into several docs.
 
 | Path | Crate | Role |
 | --- | --- | --- |
-| `vm/` | `sver-vm` | VM core: `cpu.rs` (RV32IM, CSRs, traps), `mmu.rs` (Sv32), `bus.rs` (devices, RAM, file bridge, optional host clock source for the millisecond registers), `files.rs` (host file backend trait), `engine.rs` (draw engine, surfaces), `font.rs` (Unifont ROM), `machine.rs` (run loop, trap handler). Tests in `vm/tests/machine.rs` and `vm/tests/files.rs`. |
+| `vm/` | `sver-vm` | VM core: RV32IM CPU and CSRs (`cpu.rs`), Sv32 MMU (`mmu.rs`), bus and devices (`bus.rs`), file backends (`files.rs`), draw engine (`engine.rs`), Unifont ROM (`font.rs`), run loop and traps (`machine.rs`). Tests in `vm/tests/`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
-| `runner/` | `sver-runner` | Host binary `sver`: console output, window (`sdl3`) with integer pixel scaling, screen frame pacing (`--max-fps`, SDL refresh rate, 60 fallback), run stats (`--stats`, `--stats-file` in `src/stats.rs`) and the host clock source in `src/main.rs`, CLI in `src/cli.rs`, keyboard/mouse input in `src/input.rs` (with the fullscreen bar offset), fullscreen (`--fullscreen`, F11 toggle, centered picture with black bars, whole-display fit area, host display area update), screen mode overrides (`--color`, `--gray` as boot override registers read by the kernel), host folder backend in `src/folder.rs`, shared `host` mount wrapper in `src/share.rs`, image backend and `sver image` tools in `src/image.rs`, app new/build/install in `src/app.rs`, debug monitor with breakpoints, registers, memory, syscall trace and UI snapshot and actions in `src/debug.rs`, local wall clock helper in `src/clock.rs`, host UI service (windows, edge and corner resize drags with anchors and resize events, task bar, host `Theme` table for chrome sizes and colors, `seVer` menu with category submenus and About, F1 launcher with recent apps and icons, graceful Quit, in-window menu bars, controls, dialogs, host file dialog, control layout with row and column containers and Tab order, agent snapshot and actions, input, UI channel, text info host queries, open-window clamp on screen shrink), window and input mapping that follow live screen size and pixel scale changes in `src/ui.rs`. |
-| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: boot entry, trap handler, timer interrupt, 8 process slots with per-process Sv32 page tables and user pages from a RAM page allocator (`mem.rs`) with 128 KiB per process for now, round-robin process switch, `ecall` syscalls, file syscalls (`files.rs`), boot settings, host screen fit, remembered requested geometry and host-area refit on the timer interrupt, display syscalls (size, scale, mode, ramp preview revert) and the `clock_millis` syscall in `settings.rs`, text info API (`info.rs`), guest CPU busy accounting (`cpu.rs`), app table scan, boot file, manifest/ELF loader and launcher (`apps.rs`), supervisor idle loop (`wfi` stops the VM until the runner has host work), process wait state for `window_wait_event` (with an optional timeout deadline) and `app_wait`, the idle wake deadline registers for the runner, parent/child links and child exit codes, window (including resize word and size query), control, menu bar, dialog and file dialog request forwarder, app launch event queue and owner table for the host UI service (`window.rs`). Builds to a flat binary at `0x8000_0000`. |
-| `abi/` | `sver-abi` | `no_std` contract between VM and programs: memory map and display/host register constants, host file bridge constants (`file.rs`), app constants (`app.rs`), text info query names and limits (`info.rs`), clipboard text limit (`clip.rs`), UI channel and control contract (`ui.rs`, including the `window_resize` word), settings file format, palette ramp builder and host screen fit rule (`settings.rs`), syscall numbers/errors and helpers. Single source of truth. |
-| `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic handling, window/event wrappers (including `create_resizable`, `size` and `Event::Resize`), control wrappers (`ControlDesc` for layout and anchor fields), draw list helper (including fills, lines, text and clip rectangles), `clock_millis`, `wait_event_timeout` and `abi` re-export. `sdk/template/` is the `sver app new` source template. |
-| `apps/` | - | Built-in apps for the kernel. They use `sver-sdk`; `apps/app.ld` links apps as ELF32 at `0x4000_0000`. Each app keeps `manifest` in its source folder. Apps live at top level, not under `programs/`, because `programs/.cargo/config.toml` merges its rustflags into child crates. |
-| `apps/editor/` | - | Text editor app: opens a file, edits up to 8 KiB in a text area control with a vertical scrollbar, saves with Ctrl+S, its Save button or the File menu, and closes from the File menu. Open (Ctrl+O, its Open button or the File menu) and Save as (Ctrl+Shift+S or the File menu) use the host file dialog. Its window is resizable (400x240, minimum 240x140), its controls use anchors and it redraws its background on resize. |
-| `apps/files/` | - | File manager app: a list control of folders and files, buttons and keys to open, go up, create and delete files, and start Editor on a file. |
-| `apps/controls/` | - | Controls demo app: system-drawn labels, buttons with a counter, a confirm dialog, a text field, a check box, two radio groups, a list and a clipped scroll area, all with scrollbars and arrow buttons. |
-| `apps/balls/` | - | Bouncing balls animation demo: 8 colored balls in a 400x240 window, fill ops, fixed-point motion from `clock_millis`, 16 ms frames with `window_wait_event` timeout. |
-| `apps/breakout/` | - | Breakout sample game: 400x280 window with five brick rows, paddle and ball; fill and line ops, score/lives/message text, fixed-point motion from `clock_millis`, opens on the game over screen, Left/Right/A/D/mouse paddle, Space/Enter or left click starts and restarts after a win or loss, P pauses and resumes. |
-| `apps/monitor/` | - | Resource monitor app: six label rows (screen, host area, RAM free and total, CPU use, processes, uptime), refreshed each second with `info_text`, `clock_millis` and `window_wait_event` timeout. |
-| `apps/settings/` | - | Settings app: screen mode (Gray/Color radio pair), palette (two or three color stops), screen width/height and pixel scale fields, palette strip, fixed RGB color swatches, a `now` label for the size and scale in use, Preview (kernel reverts after 10 seconds), Apply (size and scale apply at once with no restart; refused with a message if the size does not fit the host), Undo, Reset; saves to the volume file `settings`. |
-| `apps/shell/` | - | Shell app: a text area for the last 15 lines of output and a text field for the command line; built-ins `help`, `ls`, `cd`, `cat`, `edit`, `files`, `run`, `rm`, `echo`, `clear`, `exit`; resolves paths against a current folder; `edit`, `files` and `run` wait for the app to exit with `app_wait`. |
-| `rt/` | `sver-rt` | `no_std` guest startup: sets stack, clears `.bss`, calls `sver_main`. |
-| `programs/` | - | Sample programs. Shared Cargo config in `programs/.cargo/` and linker script `programs/link.ld`. |
-| `programs/hello/`, `programs/fb/` | - | Rust samples: console hello, framebuffer checkerboard. |
-| `programs/demo/` | - | Draw-engine and input demo: text, Japanese glyphs, shapes, scaled sprites, key/mouse echo. |
-| `programs/c/` | - | Small C runtime: bare-metal headers, startup and `programs/c/hello/` example; desktop app headers, startup and `programs/c/hello-app/` example in `programs/c/app/`. |
-| `scripts/` | - | Helper scripts for local checks and images. Temporary output goes in `tmp/`. |
+| `runner/` | `sver-runner` | Host binary `sver`: console, SDL3 window and input, fullscreen, frame pacing and run stats, CLI (`cli.rs`), folder and image backends, `sver app` and `sver image` tools, debug monitor (`debug.rs`), host UI service (`ui.rs`: windows, task bar, menus, launcher, controls, dialogs, file dialog, theme). |
+| `kernel/` | `kernel` | seVer kernel in `no_std` Rust: traps, timer switch, per-process Sv32 tables, RAM page allocator (`mem.rs`), syscalls, files (`files.rs`), settings, info and CPU accounting, app loader and table (`apps.rs`), UI request forwarder (`window.rs`). Flat binary at `0x8000_0000`. |
+| `abi/` | `sver-abi` | `no_std` contract between VM, kernel and apps: memory map, registers, syscall numbers and errors, UI channel and control contract, draw constants, settings format and host fit rule. Single source of truth. |
+| `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic, window and event wrappers, control and draw helpers, clock and wait wrappers. `sdk/template/` is the `sver app new` template. |
+| `apps/` | - | Built-in apps (`editor`, `files`, `controls`, `settings`, `shell`, `balls`, `breakout`, `monitor`), built with `sver-sdk` and linked by `apps/app.ld`. Keep them top level: `programs/.cargo/config.toml` merges its rustflags into child crates. |
+| `programs/` | - | Sample programs: `hello`, `fb`, `demo`, and the C runtime, headers and examples in `programs/c/` (`hello`, `hello-app`, `theme-app`). Shared Cargo config and linker script live here. |
+| `rt/` | `sver-rt` | `no_std` guest startup: sets the stack, clears `.bss`, calls `sver_main`. |
+| `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
-| `MEMORY.md` | - | Agent working notes: host gotchas, checks, pitfalls. Not design. |
-| `DESIGN.md` | - | Current decisions. |
-| `ROADMAP.md` | - | Milestones and current status. |
-| `IDEAS.md` | - | Open ideas for the user to decide. Append-only. |
 | `old-docs/` | - | Untracked historical notes. Do not edit. |
+| `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
 
 ## Commands
 
@@ -116,82 +102,44 @@ cargo test                                   # workspace tests (VM, CLI, ABI, SD
 cargo build --release -p sver-runner         # build ./target/release/sver (needs SDL3-devel on Fedora)
 ./target/release/sver programs/hello/target/riscv32i-unknown-none-elf/release/hello
 ./target/release/sver programs/fb/target/riscv32i-unknown-none-elf/release/fb
-cd programs/demo && cargo build --release && cd ../..
-./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
+(cd programs/demo && cargo build --release) && ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
+make -C programs/c/hello-app                 # C desktop app -> dist/apps/hello-app/
+```
+
+Build the kernel and apps, then run with a folder volume:
+
+```sh
 cd kernel && cargo build --release && cd ..
-./target/release/sver app build apps/editor
-./target/release/sver app build apps/files
-./target/release/sver app build apps/controls
-./target/release/sver app build apps/settings
-./target/release/sver app build apps/shell
-./target/release/sver app build apps/balls
-./target/release/sver app build apps/breakout
-./target/release/sver app build apps/monitor
-mkdir -p /tmp/sver-share
-./target/release/sver app install --folder /tmp/sver-share apps/editor
-./target/release/sver app install --folder /tmp/sver-share apps/files
-./target/release/sver app install --folder /tmp/sver-share apps/controls
-./target/release/sver app install --folder /tmp/sver-share apps/settings
-./target/release/sver app install --folder /tmp/sver-share apps/shell
-./target/release/sver app install --folder /tmp/sver-share apps/balls
-./target/release/sver app install --folder /tmp/sver-share apps/breakout
-./target/release/sver app install --folder /tmp/sver-share apps/monitor
-./target/release/sver --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
-./target/release/sver --stats --stats-file tmp/stats.tsv --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
+for app in editor files controls settings shell balls breakout monitor; do
+  ./target/release/sver app build apps/$app
+  ./target/release/sver app install --folder /tmp/sver-share apps/$app
+done
 ./target/release/sver --folder /tmp/sver-share --run editor kernel/target/riscv32i-unknown-none-elf/release/kernel
-mkdir -p /tmp/sver-host
+```
+
+Other runner and image commands:
+
+```sh
 ./target/release/sver --folder /tmp/sver-share --share /tmp/sver-host kernel/target/riscv32i-unknown-none-elf/release/kernel
-./target/release/sver app new /tmp/myapp
-./target/release/sver app build /tmp/myapp
 ./target/release/sver debug --folder /tmp/sver-share kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver image mkimage /tmp/sver.img
 ./target/release/sver image import /tmp/sver.img /tmp/sver-share
-./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./target/release/sver image export /tmp/sver.img /tmp/sver-export
-./target/release/sver image compact /tmp/sver.img
+./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./scripts/build-all-image.sh                # build the kernel, all apps and tmp/sver-all.img
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
 ./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
-make -C programs/c/hello                     # C bare-metal example -> hello.bin
-./target/release/sver programs/c/hello/hello.bin
-make -C programs/c/hello-app                 # C desktop app -> dist/apps/hello-app/
-./target/release/sver app install --folder /tmp/sver-share programs/c/hello-app
-./target/release/sver --folder /tmp/sver-share --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+./target/release/sver app new /tmp/myapp && ./target/release/sver app build /tmp/myapp
 ```
 
-Build a Rust program from its own folder, so `programs/.cargo/config.toml` applies:
+The kernel needs a volume with an `apps` folder to show apps in the `seVer` menu and launcher. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...`, `entry=...`, optional `category=...` and optional `icon=...` (16x16 SVI1 icon file, 136 bytes). Boot starts the apps listed in the volume file `boot` (one app id per line, blank and `#` lines ignored); without that file or `--run` it shows an empty desktop with the task bar. Without a volume, the desktop has no apps. Bad app folders are skipped. See `README.md` for the full CLI list and usage.
 
-```sh
-cd programs/<name> && cargo build --release && cd ../..
-```
-
-Build kernel apps with the app CLI (or from their own folders with cargo):
-
-```sh
-./target/release/sver app build apps/editor
-./target/release/sver app build apps/files
-./target/release/sver app build apps/controls
-./target/release/sver app build apps/settings
-./target/release/sver app build apps/shell
-./target/release/sver app build apps/balls
-./target/release/sver app build apps/breakout
-./target/release/sver app build apps/monitor
-```
-
-The kernel needs a volume with an `apps` folder to show apps in the `seVer` menu and launcher. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...`, `entry=...`, optional `category=...` and optional `icon=...` (16x16 SVI1 icon file, 136 bytes). Keep apps in top-level `apps/`, not under `programs/`: `programs/.cargo/config.toml` merges its rustflags into child crates and forces a flat binary. Boot starts the apps listed in the volume file `boot` (one app id per line, blank and `#` lines ignored); without that file or `--run` it shows an empty desktop with the task bar. Without a volume, the desktop has no apps. Bad app folders are skipped.
-
-The RISC-V cross compiler is `riscv32-linux-gnu-gcc` (installed by the user). Link an ELF, then use `objcopy -O binary`. RISC-V `ld` cannot write a flat binary directly.
-
-Window tests on a headless host:
-
-```sh
-/usr/bin/Xvfb :99 -screen 0 1024x768x24 &
-env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>
-```
+Window tests on a headless host: start Xvfb, then
+`env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>`.
 
 Host notes:
 
-- The main development host runs KDE/Wayland at 125% display scale. SDL reports the display content scale as 1.0 and display bounds in scaled points there. The runner gets the real scale from a hidden high-pixel-density window. If host or window sizes look wrong, check that path first. Details are in `DESIGN.md` under `Host display registers`.
+- The main development host runs KDE/Wayland at 125% display scale. SDL reports the display content scale as 1.0 and display bounds in scaled points there. The runner gets the real scale from a hidden high-pixel-density window. If host or window sizes look wrong, check that path first. Details are in `DESIGN.md` under `Machine contract`.
 
 ## Code rules
 

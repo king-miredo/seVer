@@ -41,11 +41,7 @@ mode (kernel) and user mode (apps), plus Sv32 paging with a per-process page
 table. Details are in `DESIGN.md` under "Memory protection and multitasking".
 The simple sample programs run in supervisor mode with paging off (bare mode).
 
-Implementation status: the VM has the fixed memory map constants, sparse RAM
-allocated in 4 KiB pages on demand, a framebuffer with 4-bit gray default
-mode and 32-bit color mode, and a draw engine with engine-owned surfaces,
-draw lists and GNU Unifont JP 8x16/16x16 text. Keyboard events and mouse
-state are available to guest code. The kernel runs apps from `<volume>/apps`
+See `ROADMAP.md` for what is built. The kernel runs apps from `<volume>/apps`
 and provides file, draw, window and app syscalls. Sample programs still run in
 supervisor mode with paging off; `programs/demo` uses the draw engine and
 input devices; `programs/fb` and the C example draw bytes directly into the
@@ -558,7 +554,7 @@ mode the balls use gray levels. Click the `x` close box to exit. Each frame
 asks `frame_ms` (44) for the time to the next host frame draw window and waits
 with `window_wait_event` timeout for that window or an earlier event, so the
 balls keep the same speed on any host. Repeat `--run balls` or
-pick the app again in the `Apps` menu to run several copies; their frames
+pick the app again in the `seVer` menu to run several copies; their frames
 share the same screen update slots.
 
 To try the Breakout sample, build and install `apps/breakout`:
@@ -622,7 +618,7 @@ list item, scroll position and dialog answer to the console.
 
 At boot the kernel starts the apps listed in the volume file `boot` (one app
 id per line, for example `editor`). Without that file it starts no apps and
-the desktop shows an empty background and the task bar. Click `Apps` at the
+the desktop shows an empty background and the task bar. Click `seVer` at the
 left of the task bar to open a menu of the apps in `/apps`, then click an app
 to start it. Click an app again to start another copy. Use `--run <app>`
 (repeatable) to start apps at boot for debug and tests; boot apps start
@@ -645,7 +641,7 @@ size and scale change at once with no restart. Width and height are 640 to
 screen at scale 1, `Apply` changes nothing and shows `does not fit on this
 screen`; when the host lowers the scale to fit, the `now` label shows the
 scale in use. `Undo` drops unapplied edits; `Reset` puts the defaults into
-the fields without applying them. The task bar at the bottom has an `Apps`
+the fields without applying them. The task bar at the bottom has a `seVer`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor has a `File` menu bar with `Open`, `Save`, `Save as` and `Close`. Click `File` to open
@@ -674,7 +670,7 @@ the current folder (`/>` at the root). Commands: `help`, `ls [dir]`,
 current folder; `.` and `..` work. `edit`, `files` and `run` start the app,
 wait until it exits, and print `app exited with code N` when the code is not
 0. The output shows the last 15 lines. When all windows are closed, the
-desktop stays open with the task bar, and the `Apps` menu can start apps
+desktop stays open with the task bar, and the `seVer` menu can start apps
 again. A failed app launch prints `kernel: app launch failed`.
 
 On a HiDPI screen, set `scale=2` in the volume `settings` file, use the
