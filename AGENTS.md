@@ -74,7 +74,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
 - `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
-- `IDEAS.md`: open ideas for the user to decide. Append-only. Agents add entries; only the user removes or decides them.
+- `IDEAS.md`: open ideas for the user to decide, for things that are not in the plan or the roadmap. Append-only. Agents add entries; only the user removes or decides them. An idea that enters the agreed plan goes in `ROADMAP.md`, not here.
 
 ## Repo map
 

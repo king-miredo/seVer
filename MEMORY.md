@@ -19,7 +19,8 @@ that makes a note stale.
 - Do not commit `some-thoughts-new.txt`. Keep the top part of it unchanged;
   agent text goes below the line.
 - `IDEAS.md` is append-only for agents: add ideas at the end, never remove or
-  reword them. The user decides. The user does not want design ideas only in
+  reword them. The user decides. It is only for things that are not in the
+  plan or roadmap (user, 2026-12-27); agreed plan items go in `ROADMAP.md`. The user does not want design ideas only in
   MEMORY or chat. When a thought says "not asked", that is usually an
   `IDEAS.md` candidate; add it at the end unless it is clearly useless (user,
   2026-12-24).
