@@ -25,8 +25,17 @@ that makes a note stale.
   2026-12-24).
 - `seVer-design-doc` moved to the untracked `old-docs/` folder on 2026-12-24
   (last changed 2026-12-20). Do not edit files in `old-docs/`.
-- `asdf.sh`, `odd-screen-size.png`, `old-docs/` and `tmp/` stay untracked.
-  Scratch files and screenshots go in `tmp/`.
+- `asdf.sh`, `odd-screen-size.png`, `old-docs/`, `sll-design-doc.txt`,
+  `yet-more-thoughts.txt` and `tmp/` stay untracked. User notes are not
+  edited (except `some-thoughts-new.txt` below the line). Scratch files and
+  screenshots go in `tmp/`.
+- Plan order agreed 2026-12-27 is in `ROADMAP.md` "Agreed plan order". Main
+  points: launcher key moves to F1 (Super belongs to the host); docs trim;
+  `MAX_PROCS` 8 -> 32; read-only text area and non-focusable controls (ABI
+  change); then bitmap themes, items 8-10, bad-input test pass, BASIC, network
+  and LLM client, Archaic port. Releases use Apache-2.0 with OFL text for
+  Unifont; no top-level `LICENSE` yet. UI consistency goes with Settings.
+  Archaic is a host-proxied page renderer; wait for the network bridge.
 - HEAD at the time of this doc review: `6eb1d75` (layout kit); resizable windows and the host theme table come next.
 
 ## Checks
