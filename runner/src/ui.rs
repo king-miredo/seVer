@@ -12999,7 +12999,7 @@ mod tests {
         let slot = event_addr + event_slot_offset(2);
         assert_eq!(machine.bus.read_ram32(slot + 8).unwrap(), index as u32);
 
-        // Super toggles the launcher closed again.
+        // The launcher key toggles it closed again.
         ui.toggle_launcher();
         assert!(ui.launcher.is_some());
         ui.toggle_launcher();

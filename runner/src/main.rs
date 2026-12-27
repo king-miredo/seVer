@@ -140,7 +140,7 @@ struct HostWindow {
     needs_present: bool,
     /// An SDL event taken by `wait_event`, for the next `poll`.
     pending_event: Option<Event>,
-    /// The Super key was pressed since the last check; the launcher toggles.
+    /// The F1 key was pressed since the last check; the launcher toggles.
     launcher_toggle: bool,
     // Keep the SDL context alive after the window and event pump are dropped.
     _sdl: sdl3::Sdl,
@@ -273,7 +273,7 @@ impl HostWindow {
                         if !repeat {
                             self.toggle_fullscreen();
                         }
-                    } else if matches!(keycode, Some(Keycode::LGui) | Some(Keycode::RGui)) {
+                    } else if keycode == Some(Keycode::F1) {
                         if !repeat {
                             self.launcher_toggle = true;
                         }
@@ -284,11 +284,9 @@ impl HostWindow {
                 Event::KeyUp {
                     keycode, keymod, ..
                 } => {
-                    // F11 and Super belong to the host; the guest must not see
+                    // F11 and F1 belong to the host; the guest must not see
                     // a release without a press.
-                    if keycode != Some(Keycode::F11)
-                        && !matches!(keycode, Some(Keycode::LGui) | Some(Keycode::RGui))
-                    {
+                    if !is_host_key(keycode) {
                         self.input.push_key(keycode, keymod, true);
                     }
                 }
@@ -397,7 +395,7 @@ impl HostWindow {
         std::mem::take(&mut self.fullscreen_changed)
     }
 
-    /// True once after the Super key was pressed.
+    /// True once after the F1 key was pressed.
     fn take_launcher_toggle(&mut self) -> bool {
         std::mem::take(&mut self.launcher_toggle)
     }
@@ -972,6 +970,14 @@ fn poll_host_window(window: &mut HostWindow, machine: &mut Machine) -> bool {
     redraw
 }
 
+/// True when a key is a host shortcut: fullscreen (F11) or launcher (F1).
+/// Host keys do not reach the guest. Super is not a host key here; seVer has
+/// no guest key code for it, so it does nothing inside seVer and stays free
+/// for the host desktop.
+fn is_host_key(keycode: Option<Keycode>) -> bool {
+    matches!(keycode, Some(Keycode::F11) | Some(Keycode::F1))
+}
+
 /// Poll SDL events and feed input to the guest. Returns false when the window
 /// was closed. A window redraw (size or scale change) requests a frame.
 fn poll_window(
@@ -1124,6 +1130,15 @@ mod tests {
         assert_eq!(picture_origin(1024, 768, 1024, 720), (0, 24));
         // A picture larger than the window starts at the top-left edge.
         assert_eq!(picture_origin(1024, 768, 1280, 920), (0, 0));
+    }
+
+    #[test]
+    fn host_keys_do_not_reach_the_guest() {
+        assert!(is_host_key(Some(Keycode::F1)));
+        assert!(is_host_key(Some(Keycode::F11)));
+        assert!(!is_host_key(Some(Keycode::LGui)));
+        assert!(!is_host_key(Some(Keycode::RGui)));
+        assert!(!is_host_key(Some(Keycode::Escape)));
     }
 
     #[test]

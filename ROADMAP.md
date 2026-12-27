@@ -18,9 +18,10 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - Milestone 11 (usability plan) is in progress. Items 1-7 are done (host frame
   clock, budget check and tuning, host file dialog, layout kit, theme keys and
   sliders and pickers, Shell/Files/Editor redo, categories/icons/launcher/menu
-  and graceful Quit), with the C API headers updated in the same work. Next is
-  the agreed plan order below: bitmap themes come after the launcher key, docs
-  trim, process slots and controls; then items 8-10.
+  and graceful Quit), with the C API headers updated in the same work. The
+  launcher key is now F1 (Super is left to the host desktop). Next is the docs trim, then
+  process slots, controls, and bitmap themes from the agreed plan order below;
+  then items 8-10.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Bouncing Balls,
   Breakout and Resource Monitor. All are `no_std` Rust apps built with
   `sver-sdk`.
@@ -139,29 +140,31 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 Order agreed with the user after milestone 11 item 7. Each step is its own
 unit. Details of the design stay in `DESIGN.md`.
 
-1. Launcher key: move the launcher from Super to F1. Super belongs to the host
-   OS task bar.
-2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current and
+- [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host
+  and does not reach the guest; seVer no longer grabs Super, so the host
+  desktop keeps it. Verified by runner tests and an Xvfb run (F1 opens and
+  closes the launcher, Super no longer opens it).
+- [ ] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current and
    decided rules, and `MEMORY.md` keeps facts that still guide work.
-3. Process slots: raise `MAX_PROCS` from 8 to 32. A RAM-based limit comes
+- [ ] 3. Process slots: raise `MAX_PROCS` from 8 to 32. A RAM-based limit comes
    later. Today each process has 128 KiB of user pages and default RAM is
    16 MiB (target 1 GiB).
-4. Controls: a read-only multi-line text area, and a flag that keeps a control
+- [ ] 4. Controls: a read-only multi-line text area, and a flag that keeps a control
    out of the Tab focus list. Needs an ABI change, the C headers and one C
    example. Removes the Shell output area hack.
-5. Bitmap themes and their art (window frames and close box first; task bar and
+- [ ] 5. Bitmap themes and their art (window frames and close box first; task bar and
    menu bar bitmaps later).
-6. Milestone 11 item 8: window menu and per-window zoom.
-7. Milestone 11 item 9: Settings pages.
-8. Milestone 11 item 10: capabilities, with the default app write rule: an app
+- [ ] 6. Milestone 11 item 8: window menu and per-window zoom.
+- [ ] 7. Milestone 11 item 9: Settings pages.
+- [ ] 8. Milestone 11 item 10: capabilities, with the default app write rule: an app
    may write only to `apps/<id>/files/` and its share space; writes elsewhere
    under `apps` and to `host/` need the install permission.
-9. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and
+- [ ] 9. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and
    ELF files, and illegal user instructions must kill only that app.
-10. BASIC interpreter app with named labels for `goto`, after the first sll
+- [ ] 10. BASIC interpreter app with named labels for `goto`, after the first sll
     hello-window program.
-11. Network bridge, then the OpenAI-compatible LLM client app.
-12. Archaic browser port: a host proxy does the page rendering and sends image
+- [ ] 11. Network bridge, then the OpenAI-compatible LLM client app.
+- [ ] 12. Archaic browser port: a host proxy does the page rendering and sends image
     data to the app. Needs the network bridge. Large; not in the current
     milestone.
 
@@ -200,4 +203,4 @@ sll:
 
 ## Next step
 
-Next: the steps in "Agreed plan order (2026-12-27)": launcher key, docs trim, process slots, controls, bitmap themes and their art, then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: the steps in "Agreed plan order (2026-12-27)": the launcher key is done; next is docs trim, process slots, controls, bitmap themes and their art, then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.

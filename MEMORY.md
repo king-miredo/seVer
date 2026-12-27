@@ -31,7 +31,7 @@ that makes a note stale.
   edited (except `some-thoughts-new.txt` below the line). Scratch files and
   screenshots go in `tmp/`.
 - Plan order agreed 2026-12-27 is in `ROADMAP.md` "Agreed plan order". Main
-  points: launcher key moves to F1 (Super belongs to the host); docs trim;
+  points: launcher key moved to F1 (done, Super belongs to the host); docs trim;
   `MAX_PROCS` 8 -> 32; read-only text area and non-focusable controls (ABI
   change); then bitmap themes, items 8-10, bad-input test pass, BASIC, network
   and LLM client, Archaic port. Releases use Apache-2.0 with OFL text for
@@ -230,9 +230,12 @@ that makes a note stale.
   buttons; Quit starts with No focused. `poll_mouse_sample` calls
   `update_menu_hover` only when the mouse or buttons changed, else keyboard
   hover resets every service pass.
-- Launcher: Super is swallowed in `HostWindow::poll` (`Keycode::LGui/RGui` set
+- Launcher: F1 is swallowed in `HostWindow::poll` (`Keycode::F1` sets
   `launcher_toggle`, `take_launcher_toggle` in `poll_window` calls
-  `UiService::toggle_launcher`); guest never sees Super. State `Launcher { query,
+  `UiService::toggle_launcher`); guest never sees F1. Super (LGui/RGui) is no
+  longer a host key: it goes through `input.push_key`, which has no guest key
+  code for it, so it does nothing inside seVer and the host desktop keeps it.
+  Adding a guest key code for Super would be an ABI change. State `Launcher { query,
   selected, scroll }`; rows from `launcher_rows()` (`LauncherRow::Header/App/Empty`),
   recent app ids in `UiService.recent` (max 5, host only). `launcher_geom` boxes
   at `LAUNCHER_TOP` 24, width 360, list capped at `LAUNCHER_VISIBLE_H` 240.
@@ -248,7 +251,7 @@ that makes a note stale.
   `seVer` task bar button framebuffer (10,350) = screen (206,554); seVer menu
   rows are 16 px from the menu top: About around y 523, Quit around y 540 with
   a 6-row menu; Tools submenu opens at the right of the menu, Editor row ~
-  (322,491). Super launcher shown with `xdotool key Super_L`; screenshots in
+  (322,491). F1 launcher shown with `xdotool key F1`; screenshots in
   `tmp/item7-*.png`. Quit Yes exits the runner with code 0 within 1.5 s when
   apps close.
 - `sver app` JSON parsing handles `\u` surrogate pairs.

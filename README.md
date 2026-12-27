@@ -527,8 +527,8 @@ comments and blank lines are allowed; unknown keys are rejected. The source
 manifest lives in the app source folder and is copied on build and install.
 `sver app build` checks the icon and copies it into `dist/apps/<id>/`.
 
-Press Super to open the launcher: type to filter apps, use Up and Down to
-pick one, Enter launches it and Escape closes it. Recent apps show first. The
+Press F1 to open the launcher: type to filter apps, use Up and Down to
+pick one, Enter launches it and Escape or F1 closes it. Recent apps show first. The
 task bar `seVer` menu groups apps by category and has Settings, About and
 Quit.
 
