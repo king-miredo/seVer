@@ -30,3 +30,15 @@ limit.
 - (2026-12-28) Temporary ELF check until step 18: reject ELF files with
   compressed or A-extension instructions at app build or install time with a
   clear message, so a toolchain mismatch does not become a guest trap.
+- (2026-12-28) Split capabilities (plan step 9) into smaller verified units:
+  app identity and checks first, then the permissions file and Allow/Deny
+  dialog, then the Settings Apps page.
+- (2026-12-28) Give sll its own first step (design notes and one hello-window
+  program) or make the BASIC app independent of sll; plan step 11 depends on
+  an sll program that has no step.
+- (2026-12-28) Decide whether the host file dialog needs the `files`
+  capability or hides volume files for apps without it. Today an app without
+  `files` could still list names in the dialog before `file_open` is denied.
+- (2026-12-28) Run a quick Pi Zero smoke test before RVC, the shared C runtime
+  or dynarec work, so host CPU and SDL3 limits are known before choosing
+  optimizations.
