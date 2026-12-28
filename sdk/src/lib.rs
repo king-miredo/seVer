@@ -31,9 +31,9 @@ mod imp {
     use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, op};
     use sver_abi::syscall::{
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
-        WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
-        WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
-        WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY,
+        WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
+        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -300,6 +300,11 @@ mod imp {
         Resize {
             width: u32,
             height: u32,
+        },
+        /// A terminal input line was submitted. `control` is the terminal
+        /// control id; read the line with `terminal_read`.
+        Input {
+            control: u32,
         },
     }
 
@@ -619,6 +624,32 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
+        /// Set the keyboard focus control of the window to `id`. Labels,
+        /// containers, unknown ids and controls with `NO_FOCUS` are rejected.
+        pub fn control_focus(&self, id: u32) -> Result<(), u32> {
+            let result = syscall::control_focus(self.handle, id);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Write output to terminal control `id` before its input line. `mode`
+        /// uses `abi::ui::terminal_mode`. The text is valid UTF-8 with no NUL
+        /// and no control characters other than newline and tab.
+        pub fn terminal_write(&self, id: u32, text: &[u8], mode: u32) -> Result<(), u32> {
+            let result = syscall::terminal_write(self.handle, id, text, mode);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Read the pending line of terminal control `id` into `buf`. Returns
+        /// the byte count. The line has no trailing newline.
+        pub fn terminal_read(&self, id: u32, buf: &mut [u8]) -> Result<usize, u32> {
+            let result = syscall::terminal_read(self.handle, id, buf);
+            if is_error(result) {
+                Err(result)
+            } else {
+                Ok(result as usize)
+            }
+        }
+
         /// Open a host file dialog. `kind` is `abi::syscall::FILE_DIALOG_OPEN`
         /// or `abi::syscall::FILE_DIALOG_SAVE`. The result arrives as an
         /// `Event::FileDialog` event.
@@ -772,6 +803,7 @@ mod imp {
                     width: record[1],
                     height: record[2],
                 },
+                WINDOW_EVENT_INPUT => Event::Input { control: record[1] },
                 _ => return Ok(None),
             };
             Ok(Some(event))

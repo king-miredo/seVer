@@ -22,11 +22,12 @@ use sver_abi::syscall::{
 use sver_abi::ui::{
     CONTROL_ID_MAX, CONTROL_SET_ANCHORS_WORD, CONTROL_SET_PADDING_WORD, CONTROL_SET_PARENT_WORD,
     CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
-    FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
+    FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
+    TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
-    UI_EVENT_RING, UI_REQUEST_RING, control_flag, control_kind, request, system_event, text_mode,
-    window_resize,
+    UI_EVENT_RING, UI_REQUEST_RING, control_flag, control_kind, request, system_event,
+    terminal_mode, text_mode, window_resize,
 };
 
 /// Number of open windows, one per process slot.
@@ -619,6 +620,7 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::SLIDER
         || kind == control_kind::ROW
         || kind == control_kind::COLUMN
+        || kind == control_kind::TERMINAL
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -1125,6 +1127,127 @@ pub fn control_set_slider_value(owner: usize, handle: u32, id: u32, value: u32) 
     } else {
         ERR_BAD_COMMAND
     }
+}
+
+/// True when the staged terminal text is valid UTF-8 with no NUL and no
+/// control characters other than newline and tab.
+fn stage_terminal_text_valid(offset: usize, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: the caller copied these bytes into the shared staging buffer.
+    let text = unsafe { core::slice::from_raw_parts(stage_ptr().add(offset), len) };
+    match core::str::from_utf8(text) {
+        Ok(value) => value
+            .chars()
+            .all(|c| !c.is_control() || c == '\n' || c == '\t'),
+        Err(_) => false,
+    }
+}
+
+/// Set the keyboard focus control of the window owned by `owner`.
+pub fn control_focus(owner: usize, handle: u32, id: u32) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::CONTROL_FOCUS, owner, handle, id, 0, 0, 0);
+    match post_and_wait(&words) {
+        1 => 0,
+        ERR_BAD_WINDOW => ERR_BAD_WINDOW,
+        _ => ERR_BAD_COMMAND,
+    }
+}
+
+/// Write terminal output from the user bytes at `ptr`. `packed` holds the
+/// byte length in bits 0–15 and the mode in bits 16–31.
+pub fn terminal_write(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    id: u32,
+    ptr: u32,
+    packed: u32,
+) -> u32 {
+    let len = packed & 0xffff;
+    let mode = packed >> 16;
+    if id == 0
+        || id > CONTROL_ID_MAX
+        || len as usize > TERMINAL_TEXT_MAX
+        || mode & !terminal_mode::MASK != 0
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    if len > 0 && !crate::copy_user_bytes(root_pa, ptr, len, stage_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    if !stage_terminal_text_valid(0, len as usize) {
+        return ERR_BAD_COMMAND;
+    }
+    let words = request_header(
+        request::TERMINAL_WRITE,
+        owner,
+        handle,
+        id,
+        len,
+        mode,
+        stage_addr(),
+    );
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Read the pending terminal line into the user buffer at `ptr`, length
+/// `len`. Returns the byte count or an error.
+pub fn terminal_read(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    id: u32,
+    ptr: u32,
+    len: u32,
+) -> u32 {
+    if id == 0 || id > CONTROL_ID_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let capacity = len.min(TERMINAL_LINE_MAX as u32);
+    if capacity > 0 && !crate::user_range_writable(root_pa, ptr, capacity) {
+        return ERR_BAD_BUFFER;
+    }
+    let words = request_header(
+        request::TERMINAL_READ,
+        owner,
+        handle,
+        id,
+        capacity,
+        stage_addr(),
+        0,
+    );
+    let reply = post_and_wait(&words);
+    if is_error(reply) {
+        return reply;
+    }
+    if reply > len {
+        return ERR_TOO_SMALL;
+    }
+    if reply > 0 && !crate::copy_bytes_to_user(root_pa, stage_ptr(), ptr, reply) {
+        return ERR_BAD_BUFFER;
+    }
+    reply
 }
 
 /// Apply a validated 16-word theme descriptor on the host. Returns 0 or an

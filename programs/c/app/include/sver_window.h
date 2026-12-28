@@ -16,11 +16,17 @@
 #define SVER_CONTROL_SLIDER      9u
 #define SVER_CONTROL_ROW         10u
 #define SVER_CONTROL_COLUMN      11u
+#define SVER_CONTROL_TERMINAL    12u
 
 /* Flag bits for the kind word of sver_control_set and sver_control_set_desc.
-   READ_ONLY is valid only with SVER_CONTROL_TEXT_AREA. */
+   READ_ONLY is valid only with SVER_CONTROL_TEXT_AREA. NO_FOCUS means the
+   control never gets keyboard focus: Tab, clicks and sver_control_focus skip
+   it. */
 #define SVER_CONTROL_READ_ONLY   (1u << 24)
 #define SVER_CONTROL_NO_FOCUS    (1u << 25)
+
+/* Mode flags for sver_terminal_write. */
+#define SVER_TERMINAL_CLEAR      (1u << 0)
 
 /* Anchor bits for sver_control_set_desc. */
 #define SVER_ANCHOR_LEFT   1u
@@ -37,6 +43,8 @@
 /* Limits from the UI service. */
 #define SVER_CONTROL_TEXT_MAX    255u
 #define SVER_TEXT_AREA_TEXT_MAX  8192u
+#define SVER_TERMINAL_TEXT_MAX   16384u
+#define SVER_TERMINAL_LINE_MAX   1024u
 #define SVER_WINDOW_TITLE_MAX    31u
 
 /* Create a window. Returns the window handle or SVER_ERR_*. */
@@ -186,6 +194,34 @@ static inline uint32_t sver_control_get_slider(uint32_t window, uint32_t id) {
 static inline uint32_t sver_control_set_slider_value(uint32_t window, uint32_t id,
                                                      uint32_t value) {
     return sver_syscall(SVER_SYSCALL_CONTROL_SET_SLIDER_VALUE, window, id, value, 0u);
+}
+
+/* Set the keyboard focus control of a window. Labels, containers, unknown
+   ids and NO_FOCUS controls are rejected. Returns 0 or an error. */
+static inline uint32_t sver_control_focus(uint32_t window, uint32_t id) {
+    return sver_syscall(SVER_SYSCALL_CONTROL_FOCUS, window, id, 0u, 0u);
+}
+
+/* Write output to a terminal control before its input line. mode uses
+   SVER_TERMINAL_CLEAR. Returns 0 or an error. */
+static inline uint32_t sver_terminal_write_mode(uint32_t window, uint32_t id,
+                                                sver_str text, uint32_t mode) {
+    uint32_t packed = (mode << 16) | (text.len & 0xffffu);
+    return sver_syscall(SVER_SYSCALL_TERMINAL_WRITE, window, id,
+                        (uint32_t)(uintptr_t)text.ptr, packed);
+}
+
+/* Append output to a terminal control. Returns 0 or an error. */
+static inline uint32_t sver_terminal_write(uint32_t window, uint32_t id, sver_str text) {
+    return sver_terminal_write_mode(window, id, text, 0u);
+}
+
+/* Read the pending input line of a terminal control into buf. Returns the
+   byte count or an error. */
+static inline uint32_t sver_terminal_read(uint32_t window, uint32_t id, char *buf,
+                                          uint32_t len) {
+    return sver_syscall(SVER_SYSCALL_TERMINAL_READ, window, id,
+                        (uint32_t)(uintptr_t)buf, len);
 }
 
 /* Show a dialog with an initial color for pickers. The answer arrives later as

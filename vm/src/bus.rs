@@ -434,6 +434,8 @@ pub struct Bus {
     mouse_buttons: u32,
     /// Button transitions waiting for the host UI service.
     mouse_samples: VecDeque<(u32, u32, u32)>,
+    /// Mouse wheel steps (positive is up) waiting for the host UI service.
+    wheel_delta: i32,
     files: Option<Box<dyn HostFiles>>,
     file_op: u32,
     file_args: [u32; 4],
@@ -493,6 +495,7 @@ impl Bus {
             mouse_y: 0,
             mouse_buttons: 0,
             mouse_samples: VecDeque::new(),
+            wheel_delta: 0,
             files: None,
             file_op: 0,
             file_args: [0; 4],
@@ -586,6 +589,17 @@ impl Bus {
     /// Pop the next queued mouse sample for the host UI service.
     pub fn take_mouse_sample(&mut self) -> Option<(u32, u32, u32)> {
         self.mouse_samples.pop_front()
+    }
+
+    /// Queue a mouse wheel step for the host UI service. Positive steps
+    /// scroll up. Steps add up until the host takes them.
+    pub fn push_wheel(&mut self, delta: i32) {
+        self.wheel_delta = self.wheel_delta.saturating_add(delta);
+    }
+
+    /// Take the queued mouse wheel steps for the host UI service.
+    pub fn take_wheel_delta(&mut self) -> i32 {
+        std::mem::take(&mut self.wheel_delta)
     }
 
     /// Attach the host file backend. The file bridge registers are always

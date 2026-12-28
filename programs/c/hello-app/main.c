@@ -1,6 +1,6 @@
 /* C desktop app example: a window with built-in controls.
-   Shows a label, a Count button, a Reset button and a read-only log text area
-   that Tab skips. Closing the window exits. */
+   Shows a label, a Count button, a Reset button and a terminal that logs
+   button presses and echoes typed lines. Closing the window exits. */
 
 #include "sver.h"
 
@@ -71,11 +71,12 @@ int main(void) {
                                       28, sver_cstr("Reset")))) {
         sver_exit(1u);
     }
-    if (sver_is_error(sver_control_set(
-            window, SVER_CONTROL_TEXT_AREA | SVER_CONTROL_READ_ONLY | SVER_CONTROL_NO_FOCUS,
-            LOG_ID, 12, 108, 276, 56, sver_cstr("Log")))) {
+    if (sver_is_error(sver_control_set(window, SVER_CONTROL_TERMINAL, LOG_ID, 12, 108, 276,
+                                      56, sver_cstr("Log")))) {
         sver_exit(1u);
     }
+    (void)sver_control_focus(window, LOG_ID);
+    (void)sver_terminal_write(window, LOG_ID, sver_cstr("Ready\n"));
 
     /* The host draws the controls; fill the window background once. */
     sver_draw_begin(&draw_list, window);
@@ -106,13 +107,25 @@ int main(void) {
             if (record[0] == SVER_EVENT_PRESS && record[1] == COUNT_ID) {
                 count++;
                 show_count(window, count);
-                (void)sver_control_set_text(window, LOG_ID, sver_cstr("Count pressed"));
+                (void)sver_terminal_write(window, LOG_ID, sver_cstr("Count pressed\n"));
                 changed = 1;
             } else if (record[0] == SVER_EVENT_PRESS && record[1] == RESET_ID) {
                 count = 0u;
                 show_count(window, count);
-                (void)sver_control_set_text(window, LOG_ID, sver_cstr("Reset pressed"));
+                (void)sver_terminal_write(window, LOG_ID, sver_cstr("Reset pressed\n"));
                 changed = 1;
+            } else if (record[0] == SVER_EVENT_INPUT && record[1] == LOG_ID) {
+                char line[128];
+                uint32_t len = sver_terminal_read(window, LOG_ID, line, (uint32_t)sizeof(line));
+                if (!sver_is_error(len)) {
+                    sver_str text;
+                    text.ptr = line;
+                    text.len = len;
+                    (void)sver_terminal_write(window, LOG_ID, sver_cstr("echo: "));
+                    (void)sver_terminal_write(window, LOG_ID, text);
+                    (void)sver_terminal_write(window, LOG_ID, sver_cstr("\n"));
+                    changed = 1;
+                }
             }
         }
         if (changed && sver_is_error(sver_window_present(window))) {

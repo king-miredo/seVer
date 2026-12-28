@@ -17,10 +17,10 @@ use sver_vm::settings::Theme as AbiTheme;
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
     DIALOG_CONFIRM, DIALOG_GRAY_PICKER, DIALOG_RGB_PICKER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO,
-    ERR_NO_SPACE, ERR_TOO_SMALL, FILE_DIALOG_OPEN, FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE,
-    WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_KEY,
-    WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
-    WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    ERR_NO_SPACE, ERR_NOT_FOUND, ERR_TOO_SMALL, FILE_DIALOG_OPEN, FILE_DIALOG_SAVE,
+    WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG,
+    WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
+    WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
@@ -29,9 +29,10 @@ use sver_vm::ui::{
     DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
     LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
     MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
-    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
-    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind,
-    event_slot_offset, request, request_slot_offset, system_event, text_mode, window_resize,
+    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TERMINAL_HISTORY_MAX,
+    TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX, TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING,
+    UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind, event_slot_offset,
+    request, request_slot_offset, system_event, terminal_mode, text_mode, window_resize,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
@@ -232,6 +233,79 @@ struct TextAreaState {
     anchor: usize,
     /// First visible line.
     top_line: usize,
+}
+
+/// Output, input line, history and view of one terminal control.
+struct TerminalState {
+    window: u32,
+    control: u32,
+    /// Committed output bytes.
+    output: Vec<u8>,
+    /// Editable input line bytes.
+    input: Vec<u8>,
+    /// Byte index of the caret in `input`.
+    caret: usize,
+    /// Selection ends in the combined text `output ++ input`. Equal to each
+    /// other when there is no selection.
+    anchor: usize,
+    sel_caret: usize,
+    /// Submitted line that the app has not read yet.
+    pending: Option<Vec<u8>>,
+    /// Non-empty submitted lines, oldest first, at most `TERMINAL_HISTORY_MAX`.
+    history: Vec<Vec<u8>>,
+    /// Position in `history` while recalling, or `None` for the draft.
+    history_pos: Option<usize>,
+    /// Input draft saved when recall starts.
+    draft: Vec<u8>,
+    /// First visible display row.
+    top_line: usize,
+    /// True when the view follows the bottom of the output.
+    follow: bool,
+}
+
+impl TerminalState {
+    fn new(window: u32, control: u32) -> Self {
+        Self {
+            window,
+            control,
+            output: Vec::new(),
+            input: Vec::new(),
+            caret: 0,
+            anchor: 0,
+            sel_caret: 0,
+            pending: None,
+            history: Vec::new(),
+            history_pos: None,
+            draft: Vec::new(),
+            top_line: 0,
+            follow: true,
+        }
+    }
+
+    /// Combined text `output ++ input`.
+    fn combined(&self) -> Vec<u8> {
+        let mut text = Vec::with_capacity(self.output.len() + self.input.len());
+        text.extend_from_slice(&self.output);
+        text.extend_from_slice(&self.input);
+        text
+    }
+
+    fn has_selection(&self) -> bool {
+        self.anchor != self.sel_caret
+    }
+
+    fn selection(&self) -> (usize, usize) {
+        let len = self.output.len() + self.input.len();
+        let a = self.anchor.min(len);
+        let b = self.sel_caret.min(len);
+        (a.min(b), a.max(b))
+    }
+
+    fn clear_selection(&mut self) {
+        let pos = self.output.len() + self.caret.min(self.input.len());
+        self.anchor = pos;
+        self.sel_caret = pos;
+    }
 }
 
 /// One open modal dialog.
@@ -827,6 +901,7 @@ pub struct UiService {
     lists: Vec<ListItems>,
     scrolls: Vec<ScrollAreaState>,
     text_areas: Vec<TextAreaState>,
+    terminals: Vec<TerminalState>,
     dialogs: Vec<Dialog>,
     file_dialogs: Vec<FileDialog>,
     /// Chosen path from the last finished file dialog, per window.
@@ -1016,6 +1091,7 @@ impl UiService {
                     control_kind::SLIDER => "slider",
                     control_kind::ROW => "row",
                     control_kind::COLUMN => "column",
+                    control_kind::TERMINAL => "terminal",
                     _ => "unknown",
                 };
                 let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
@@ -1035,6 +1111,19 @@ impl UiService {
                             let rows = text_area_rows(control.h) as u32;
                             let top = (area.top_line as u32).min(lines.saturating_sub(rows));
                             value = String::from_utf8_lossy(&area.text).into_owned();
+                            text_scroll = Some((lines, top));
+                        } else {
+                            text_scroll = Some((1, 0));
+                        }
+                    }
+                    control_kind::TERMINAL => {
+                        if let Some(terminal) = find_terminal(&self.terminals, handle, control.id) {
+                            let cols = text_area_cols(control.w);
+                            let combined = terminal.combined();
+                            let lines = text_area_line_count(&combined, cols) as u32;
+                            let rows = text_area_rows(control.h) as u32;
+                            let top = (terminal.top_line as u32).min(lines.saturating_sub(rows));
+                            value = String::from_utf8_lossy(&terminal.input).into_owned();
                             text_scroll = Some((lines, top));
                         } else {
                             text_scroll = Some((1, 0));
@@ -1187,6 +1276,10 @@ impl UiService {
         let result = match action {
             UiAction::Focus { window, control } => {
                 let (index, slot) = self.find_action_control(window, control)?;
+                let current = &self.windows[index].controls[slot];
+                if !control_focusable(current.kind, current.flags) {
+                    return Err("control cannot take focus".to_string());
+                }
                 self.focus_control_slot(index, slot);
                 Ok(())
             }
@@ -1424,6 +1517,8 @@ impl UiService {
                 .retain(|state| !(state.window == handle && state.control == control_id));
             self.text_areas
                 .retain(|area| !(area.window == handle && area.control == control_id));
+            self.terminals
+                .retain(|terminal| !(terminal.window == handle && terminal.control == control_id));
             if self.scroll_drag == handle && self.scroll_drag_control == control_id {
                 self.scroll_drag = 0;
             }
@@ -1488,6 +1583,16 @@ impl UiService {
                 area.anchor = area.caret;
                 adjust_text_area_scroll(area, rows, cols);
             }
+        } else if control.kind == control_kind::TERMINAL {
+            let rows = text_area_rows(control.h);
+            let cols = text_area_cols(control.w);
+            let pos = ensure_terminal(&mut self.terminals, handle, id);
+            let terminal = &mut self.terminals[pos];
+            let len = terminal.input.len();
+            terminal.caret = len;
+            terminal.clear_selection();
+            terminal.follow = true;
+            adjust_terminal_scroll(terminal, rows, cols);
         }
         window.focus_control = id;
         self.dirty = true;
@@ -1499,6 +1604,7 @@ impl UiService {
             lists: Vec::new(),
             scrolls: Vec::new(),
             text_areas: Vec::new(),
+            terminals: Vec::new(),
             dialogs: Vec::new(),
             file_dialogs: Vec::new(),
             file_dialog_paths: Vec::new(),
@@ -1994,7 +2100,8 @@ impl UiService {
                         || kind == control_kind::RADIO
                         || kind == control_kind::SLIDER
                         || kind == control_kind::ROW
-                        || kind == control_kind::COLUMN;
+                        || kind == control_kind::COLUMN
+                        || kind == control_kind::TERMINAL;
                     let valid_flags = flags & !control_flag::MASK == 0
                         && (flags & control_flag::READ_ONLY == 0
                             || kind == control_kind::TEXT_AREA);
@@ -2047,6 +2154,9 @@ impl UiService {
                             let keep_text_area = existing.is_some()
                                 && control.kind == kind
                                 && kind == control_kind::TEXT_AREA;
+                            let keep_terminal = existing.is_some()
+                                && control.kind == kind
+                                && kind == control_kind::TERMINAL;
                             let keep_checked = existing.is_some()
                                 && control.kind == kind
                                 && (kind == control_kind::CHECKBOX || kind == control_kind::RADIO);
@@ -2100,6 +2210,11 @@ impl UiService {
                             if !keep_text_area {
                                 self.text_areas
                                     .retain(|area| !(area.window == handle && area.control == id));
+                            }
+                            if !keep_terminal {
+                                self.terminals.retain(|terminal| {
+                                    !(terminal.window == handle && terminal.control == id)
+                                });
                             }
                             let focusable = control_focusable(kind, flags);
                             if window.focus_control == id && !focusable {
@@ -2163,6 +2278,12 @@ impl UiService {
                                     None => (&[], 0),
                                 }
                             }
+                            control_kind::TERMINAL => {
+                                match find_terminal(&self.terminals, handle, id) {
+                                    Some(terminal) => (&terminal.input[..], terminal.input.len()),
+                                    None => (&[], 0),
+                                }
+                            }
                             _ => (&control.text[..control.text_len], control.text_len),
                         };
                         let count = text_len.min(cap);
@@ -2211,6 +2332,7 @@ impl UiService {
                                 && new_len <= limit
                                 && kind != control_kind::LIST
                                 && kind != control_kind::SCROLL_AREA
+                                && kind != control_kind::TERMINAL
                             {
                                 let mut text = vec![0u8; len];
                                 if len > 0 {
@@ -2532,6 +2654,101 @@ impl UiService {
                                 requested.clamp(control.slider_min, control.slider_max);
                             self.dirty = true;
                             value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::CONTROL_FOCUS => {
+                let id = words[3];
+                let mut value = 0u32;
+                if let Some(index) = self.find_window(handle) {
+                    let focusable = find_control(&self.windows[index], id)
+                        .map(|slot| {
+                            let control = &self.windows[index].controls[slot];
+                            control_focusable(control.kind, control.flags)
+                        })
+                        .unwrap_or(false);
+                    if focusable {
+                        if let Some(slot) = find_control(&self.windows[index], id) {
+                            self.focus_control_slot(index, slot);
+                            value = 1;
+                        }
+                    }
+                } else {
+                    value = ERR_BAD_WINDOW;
+                }
+                Reply { token: 0, value }
+            }
+            request::TERMINAL_WRITE => {
+                let id = words[3];
+                let len = words[4] as usize;
+                let mode = words[5];
+                let stage_pa = words[6];
+                let mut value = 0u32;
+                if len <= TERMINAL_TEXT_MAX && mode & !terminal_mode::MASK == 0 {
+                    if let Some(index) = self.find_window(handle) {
+                        let kind = find_control(&self.windows[index], id)
+                            .map(|slot| self.windows[index].controls[slot].kind);
+                        if kind == Some(control_kind::TERMINAL) {
+                            let mut text = vec![0u8; len];
+                            if len > 0 {
+                                ram_read_bytes(bus, stage_pa, &mut text[..len]);
+                            }
+                            if terminal_text_valid(&text) {
+                                let rows = text_area_rows(
+                                    self.windows[index].controls
+                                        [find_control(&self.windows[index], id).unwrap()]
+                                    .h,
+                                );
+                                let cols = text_area_cols(
+                                    self.windows[index].controls
+                                        [find_control(&self.windows[index], id).unwrap()]
+                                    .w,
+                                );
+                                let pos = ensure_terminal(&mut self.terminals, handle, id);
+                                terminal_apply_write(
+                                    &mut self.terminals[pos],
+                                    &text,
+                                    mode,
+                                    rows,
+                                    cols,
+                                );
+                                self.dirty = true;
+                                value = 1;
+                            }
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::TERMINAL_READ => {
+                let id = words[3];
+                let capacity = (words[4] as usize).min(TERMINAL_LINE_MAX);
+                let stage_pa = words[5];
+                let mut value = ERR_BAD_COMMAND;
+                if let Some(index) = self.find_window(handle) {
+                    let kind = find_control(&self.windows[index], id)
+                        .map(|slot| self.windows[index].controls[slot].kind);
+                    if kind == Some(control_kind::TERMINAL) {
+                        let pending = find_terminal(&self.terminals, handle, id)
+                            .and_then(|terminal| terminal.pending.clone());
+                        match pending {
+                            None => value = ERR_NOT_FOUND,
+                            Some(line) if line.len() > capacity => value = ERR_TOO_SMALL,
+                            Some(line) => {
+                                if !line.is_empty() {
+                                    ram_write_bytes(bus, stage_pa, &line);
+                                }
+                                if let Some(pos) = self
+                                    .terminals
+                                    .iter()
+                                    .position(|term| term.window == handle && term.control == id)
+                                {
+                                    self.terminals[pos].pending = None;
+                                }
+                                value = line.len() as u32;
+                            }
                         }
                     }
                 }
@@ -2891,6 +3108,7 @@ impl UiService {
         self.lists.retain(|list| list.window != handle);
         self.scrolls.retain(|state| state.window != handle);
         self.text_areas.retain(|area| area.window != handle);
+        self.terminals.retain(|terminal| terminal.window != handle);
         self.dialogs.retain(|dialog| dialog.window != handle);
         self.file_dialogs.retain(|dialog| dialog.window != handle);
         self.file_dialog_paths
@@ -2950,6 +3168,38 @@ impl UiService {
         let character = event_character(event);
         let code = event_code(event);
         if flags & key_flag::CTRL != 0 {
+            if code == key_code::TAB {
+                let handle = self.windows[index].handle;
+                let id = self.windows[index].controls[slot].id;
+                let control = &mut self.windows[index].controls[slot];
+                let (sel_start, sel_end) = text_selection(
+                    &control.value[..control.value_len],
+                    control.anchor,
+                    control.caret,
+                );
+                if control.value_len - (sel_end - sel_start) + 1 > CONTROL_TEXT_MAX {
+                    return true;
+                }
+                if sel_end > sel_start {
+                    control
+                        .value
+                        .copy_within(sel_end..control.value_len, sel_start);
+                    control.value_len -= sel_end - sel_start;
+                    control.caret = sel_start;
+                }
+                let caret = control.caret.min(control.value_len);
+                control
+                    .value
+                    .copy_within(caret..control.value_len, caret + 1);
+                control.value[caret] = b'\t';
+                control.value_len += 1;
+                control.caret = caret + 1;
+                control.anchor = control.caret;
+                let len = control.value_len as u32;
+                self.dirty = true;
+                push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+                return true;
+            }
             let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
                 character + 32
             } else {
@@ -3245,7 +3495,22 @@ impl UiService {
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
         let read_only = self.windows[index].controls[slot].flags & control_flag::READ_ONLY != 0;
+        let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let cols = text_area_cols(self.windows[index].controls[slot].w);
         if key_flags & key_flag::CTRL != 0 {
+            if code == key_code::TAB {
+                if read_only {
+                    return true;
+                }
+                let pos = self.ensure_text_area(handle, id);
+                let area = &mut self.text_areas[pos];
+                if text_area_replace_with(area, b"\t", rows, cols) {
+                    let len = area.text.len() as u32;
+                    self.dirty = true;
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
+                }
+                return true;
+            }
             let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
                 character + 32
             } else {
@@ -3277,8 +3542,6 @@ impl UiService {
             }
             return false;
         }
-        let rows = text_area_rows(self.windows[index].controls[slot].h);
-        let cols = text_area_cols(self.windows[index].controls[slot].w);
         let pos = self.ensure_text_area(handle, id);
         let shift = key_flags & key_flag::SHIFT != 0;
         let area = &mut self.text_areas[pos];
@@ -3469,6 +3732,212 @@ impl UiService {
         true
     }
 
+    /// Apply one keyboard event to the focused terminal. Returns true when
+    /// the terminal used the event. Keys edit only the input line; other
+    /// keys go to the app.
+    fn handle_terminal_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        let key_flags = event_flags(event);
+        if key_flags & key_flag::ALT != 0 {
+            return false;
+        }
+        let character = event_character(event);
+        let code = event_code(event);
+        let handle = self.windows[index].handle;
+        let id = self.windows[index].controls[slot].id;
+        let rows = text_area_rows(self.windows[index].controls[slot].h);
+        let cols = text_area_cols(self.windows[index].controls[slot].w);
+        let pos = ensure_terminal(&mut self.terminals, handle, id);
+        if key_flags & key_flag::CTRL != 0 {
+            let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
+                character + 32
+            } else {
+                character
+            };
+            if code == key_code::TAB {
+                let terminal = &mut self.terminals[pos];
+                terminal.clear_selection();
+                terminal_insert(terminal, b"\t");
+                terminal.follow = true;
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+                return true;
+            }
+            if key == b'a' as u32 {
+                let terminal = &mut self.terminals[pos];
+                terminal.anchor = 0;
+                terminal.sel_caret = terminal.output.len() + terminal.input.len();
+                self.dirty = true;
+                return true;
+            }
+            if key == b'c' as u32 {
+                let text = {
+                    let terminal = &self.terminals[pos];
+                    let (start, end) = terminal.selection();
+                    if end > start {
+                        let combined = terminal.combined();
+                        Some(String::from_utf8_lossy(&combined[start..end]).into_owned())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(text) = text {
+                    self.clipboard_set(&text);
+                }
+                return true;
+            }
+            if key == b'x' as u32 {
+                let out_len = self.terminals[pos].output.len();
+                let selection = {
+                    let terminal = &self.terminals[pos];
+                    let (start, end) = terminal.selection();
+                    if start >= out_len && end > start {
+                        let combined = terminal.combined();
+                        Some((
+                            start,
+                            end,
+                            String::from_utf8_lossy(&combined[start..end]).into_owned(),
+                        ))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((start, end, text)) = selection {
+                    if self.clipboard_set(&text) {
+                        let terminal = &mut self.terminals[pos];
+                        terminal.input.drain(start - out_len..end - out_len);
+                        terminal.caret = start - out_len;
+                        terminal.clear_selection();
+                        terminal.follow = true;
+                        adjust_terminal_scroll(terminal, rows, cols);
+                        self.dirty = true;
+                    }
+                }
+                return true;
+            }
+            if key == b'v' as u32 {
+                let Some(raw) = self.clipboard_get().ok() else {
+                    return true;
+                };
+                let bytes = clean_single_line_paste(&raw);
+                let terminal = &mut self.terminals[pos];
+                terminal.clear_selection();
+                if !bytes.is_empty() && terminal_insert(terminal, &bytes) {
+                    terminal.follow = true;
+                    adjust_terminal_scroll(terminal, rows, cols);
+                    self.dirty = true;
+                }
+                return true;
+            }
+            return false;
+        }
+        let terminal = &mut self.terminals[pos];
+        if character != 0 {
+            if character < 0x20 || character == 0x7f || char::from_u32(character).is_none() {
+                return false;
+            }
+            let mut bytes = [0u8; 4];
+            let count = encode_utf8(character, &mut bytes);
+            terminal.clear_selection();
+            if terminal_insert(terminal, &bytes[..count]) {
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            return true;
+        }
+        match code {
+            key_code::ENTER => {
+                if terminal_commit(terminal, rows, cols) {
+                    self.dirty = true;
+                    push_event(bus, event_addr, handle, [WINDOW_EVENT_INPUT, id, 0, 0]);
+                }
+            }
+            key_code::BACKSPACE => {
+                if !terminal_take_input_selection(terminal) {
+                    let caret = terminal.caret.min(terminal.input.len());
+                    if caret > 0 {
+                        let start = prev_char_boundary(&terminal.input, caret);
+                        terminal.input.drain(start..caret);
+                        terminal.caret = start;
+                        terminal.clear_selection();
+                    }
+                }
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::DELETE => {
+                if !terminal_take_input_selection(terminal) {
+                    let caret = terminal.caret.min(terminal.input.len());
+                    if caret < terminal.input.len() {
+                        let end = next_char_boundary(&terminal.input, caret);
+                        terminal.input.drain(caret..end);
+                        terminal.clear_selection();
+                    }
+                }
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::LEFT => {
+                let caret = terminal.caret.min(terminal.input.len());
+                terminal.caret = prev_char_boundary(&terminal.input, caret);
+                terminal.clear_selection();
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::RIGHT => {
+                let caret = terminal.caret.min(terminal.input.len());
+                terminal.caret = next_char_boundary(&terminal.input, caret);
+                terminal.clear_selection();
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::HOME => {
+                terminal.caret = 0;
+                terminal.clear_selection();
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::END => {
+                terminal.caret = terminal.input.len();
+                terminal.clear_selection();
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::UP => {
+                terminal_history_up(terminal);
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::DOWN => {
+                terminal_history_down(terminal);
+                adjust_terminal_scroll(terminal, rows, cols);
+                self.dirty = true;
+            }
+            key_code::PAGE_UP | key_code::PAGE_DOWN => {
+                let combined = terminal.combined();
+                let total = text_area_line_count(&combined, cols);
+                let max_top = total.saturating_sub(rows);
+                let page = rows.max(1);
+                let top = if code == key_code::PAGE_UP {
+                    terminal.top_line.saturating_sub(page)
+                } else {
+                    (terminal.top_line + page).min(max_top)
+                };
+                terminal.top_line = top;
+                terminal.follow = top >= max_top;
+                self.dirty = true;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn ensure_text_area(&mut self, handle: u32, id: u32) -> usize {
         match self
             .text_areas
@@ -3528,6 +3997,19 @@ impl UiService {
             if self.text_areas[pos].caret != caret {
                 self.text_areas[pos].caret = caret;
                 adjust_text_area_scroll(&mut self.text_areas[pos], rows, cols);
+                self.dirty = true;
+            }
+        } else if control.kind == control_kind::TERMINAL {
+            let Some(pos) = self
+                .terminals
+                .iter()
+                .position(|terminal| terminal.window == handle && terminal.control == control_id)
+            else {
+                return;
+            };
+            let index_byte = terminal_caret_at(&self.terminals[pos], &control, client_x, client_y);
+            if self.terminals[pos].sel_caret != index_byte {
+                self.terminals[pos].sel_caret = index_byte;
                 self.dirty = true;
             }
         }
@@ -3950,6 +4432,7 @@ impl UiService {
         }
         let (mouse_x, mouse_y, raw_buttons) = bus.ui_mouse();
         self.poll_mouse_sample(bus, event_addr, mouse_x, mouse_y, raw_buttons);
+        self.poll_wheel(bus);
 
         loop {
             let event = bus.ui_take_key_event();
@@ -3996,6 +4479,9 @@ impl UiService {
                         } else if kind == control_kind::TEXT_AREA {
                             consumed =
                                 self.handle_text_area_key(index, slot, event, bus, event_addr);
+                        } else if kind == control_kind::TERMINAL {
+                            consumed =
+                                self.handle_terminal_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::LIST {
                             consumed = self.handle_list_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::SCROLL_AREA {
@@ -4054,6 +4540,54 @@ impl UiService {
                     push_event(bus, event_addr, handle, [WINDOW_EVENT_KEY, event, 0, 0]);
                 }
             }
+        }
+    }
+
+    /// Scroll the terminal under the pointer by the queued mouse wheel steps.
+    fn poll_wheel(&mut self, bus: &mut Bus) {
+        let delta = bus.take_wheel_delta();
+        if delta == 0 {
+            return;
+        }
+        if self.notice.is_some() || self.launcher.is_some() || self.menu.is_some() {
+            return;
+        }
+        let (mouse_x, mouse_y, _) = bus.ui_mouse();
+        let (mx, my) = (mouse_x as i32, mouse_y as i32);
+        let Some(index) = self.top_window_at(mx, my) else {
+            return;
+        };
+        let theme = self.theme;
+        let window = self.windows[index];
+        if self.has_open_dialog(window.handle) {
+            return;
+        }
+        let client_x = mx - window.client_left(&theme);
+        let client_y = my - window.client_top(&theme);
+        let Some(slot) = self.control_at(index, client_x, client_y) else {
+            return;
+        };
+        let control = window.controls[slot];
+        if control.kind != control_kind::TERMINAL {
+            return;
+        }
+        let pos = ensure_terminal(&mut self.terminals, window.handle, control.id);
+        let rows = text_area_rows(control.h);
+        let cols = text_area_cols(control.w);
+        let terminal = &mut self.terminals[pos];
+        let combined = terminal.combined();
+        let total = text_area_line_count(&combined, cols);
+        let max_top = total.saturating_sub(rows);
+        let step = (delta.unsigned_abs() as usize * 3).max(1);
+        let top = if delta > 0 {
+            terminal.top_line.saturating_sub(step)
+        } else {
+            (terminal.top_line + step).min(max_top)
+        };
+        if top != terminal.top_line {
+            terminal.top_line = top;
+            terminal.follow = top >= max_top;
+            self.dirty = true;
         }
     }
 
@@ -4234,12 +4768,15 @@ impl UiService {
                     let client_y = my - window.client_top(&theme);
                     if let Some(slot) = self.control_at(index, client_x, client_y) {
                         let control = self.windows[index].controls[slot];
+                        let no_focus = control.flags & control_flag::NO_FOCUS != 0;
                         match control.kind {
                             control_kind::BUTTON | control_kind::TEXT_FIELD => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
-                                window.focus_control = control.id;
-                                if control.kind == control_kind::TEXT_FIELD {
+                                if !no_focus {
+                                    window.focus_control = control.id;
+                                }
+                                if control.kind == control_kind::TEXT_FIELD && !no_focus {
                                     let cols = text_field_cols(control.w);
                                     let caret = text_field_caret_at(&control, client_x, cols);
                                     let field = &mut window.controls[slot];
@@ -4261,13 +4798,17 @@ impl UiService {
                                 }
                             }
                             control_kind::CHECKBOX | control_kind::RADIO => {
-                                self.focus_control_slot(index, slot);
+                                if !no_focus {
+                                    self.focus_control_slot(index, slot);
+                                }
                                 self.press_check_control(index, slot, bus, event_addr);
                             }
                             control_kind::SLIDER => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
-                                window.focus_control = control.id;
+                                if !no_focus {
+                                    window.focus_control = control.id;
+                                }
                                 self.mouse_capture = handle;
                                 self.slider_drag = handle;
                                 self.slider_drag_control = control.id;
@@ -4293,7 +4834,9 @@ impl UiService {
                             control_kind::TEXT_AREA => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
-                                window.focus_control = control.id;
+                                if !no_focus {
+                                    window.focus_control = control.id;
+                                }
                                 let mut on_scrollbar = false;
                                 if let Some(area_pos) = self.text_areas.iter().position(|area| {
                                     area.window == handle && area.control == control.id
@@ -4336,7 +4879,7 @@ impl UiService {
                                         }
                                     }
                                 }
-                                if !on_scrollbar {
+                                if !on_scrollbar && !no_focus {
                                     let rows = text_area_rows(self.windows[index].controls[slot].h);
                                     let cols = text_area_cols(self.windows[index].controls[slot].w);
                                     let pos = self.ensure_text_area(handle, control.id);
@@ -4364,7 +4907,9 @@ impl UiService {
                             control_kind::LIST => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
-                                window.focus_control = control.id;
+                                if !no_focus {
+                                    window.focus_control = control.id;
+                                }
                                 if let Some(list_pos) = self.lists.iter().position(|list| {
                                     list.window == handle && list.control == control.id
                                 }) {
@@ -4454,7 +4999,9 @@ impl UiService {
                             control_kind::SCROLL_AREA => {
                                 let window = &mut self.windows[index];
                                 let handle = window.handle;
-                                window.focus_control = control.id;
+                                if !no_focus {
+                                    window.focus_control = control.id;
+                                }
                                 if let Some(state_pos) = self.scrolls.iter().position(|state| {
                                     state.window == handle && state.control == control.id
                                 }) {
@@ -4514,6 +5061,77 @@ impl UiService {
                                             }
                                         }
                                     }
+                                }
+                            }
+                            control_kind::TERMINAL => {
+                                let handle = self.windows[index].handle;
+                                if !no_focus {
+                                    self.windows[index].focus_control = control.id;
+                                }
+                                let mut on_scrollbar = false;
+                                let pos = ensure_terminal(&mut self.terminals, handle, control.id);
+                                if let Some(sb) = terminal_scrollbar(&control, &self.terminals[pos])
+                                {
+                                    let sb_x =
+                                        control.x + control.w as i32 - 1 - SCROLLBAR_W as i32;
+                                    let sb_right = control.x + control.w as i32 - 1;
+                                    if client_x >= sb_x && client_x < sb_right {
+                                        on_scrollbar = true;
+                                        let rel_y = client_y - control.y;
+                                        let max_top = sb.max_top as usize;
+                                        let terminal = &mut self.terminals[pos];
+                                        if rel_y >= sb.up_y
+                                            && rel_y < sb.up_y + SCROLLBAR_BTN_H as i32
+                                        {
+                                            terminal.top_line = terminal.top_line.saturating_sub(1);
+                                        } else if rel_y >= sb.down_y
+                                            && rel_y < sb.down_y + SCROLLBAR_BTN_H as i32
+                                        {
+                                            terminal.top_line =
+                                                (terminal.top_line + 1).min(max_top);
+                                        } else if rel_y >= sb.thumb_y
+                                            && rel_y < sb.thumb_y + sb.thumb_h as i32
+                                        {
+                                            self.scroll_drag = handle;
+                                            self.scroll_drag_control = control.id;
+                                            self.scroll_drag_offset = rel_y - sb.thumb_y;
+                                        } else {
+                                            let visible = sb.visible as usize;
+                                            let top = terminal.top_line.min(max_top);
+                                            terminal.top_line = if rel_y < sb.thumb_y {
+                                                top.saturating_sub(visible)
+                                            } else {
+                                                (top + visible).min(max_top)
+                                            };
+                                        }
+                                        let combined = terminal.combined();
+                                        let cols = text_area_cols(control.w);
+                                        let rows = text_area_rows(control.h);
+                                        let max_top = text_area_line_count(&combined, cols)
+                                            .saturating_sub(rows);
+                                        let terminal = &mut self.terminals[pos];
+                                        terminal.follow = terminal.top_line >= max_top;
+                                        self.dirty = true;
+                                    }
+                                }
+                                if !on_scrollbar && !no_focus {
+                                    let index_byte = terminal_caret_at(
+                                        &self.terminals[pos],
+                                        &control,
+                                        client_x,
+                                        client_y,
+                                    );
+                                    let terminal = &mut self.terminals[pos];
+                                    let out_len = terminal.output.len();
+                                    if index_byte >= out_len {
+                                        terminal.caret =
+                                            (index_byte - out_len).min(terminal.input.len());
+                                    }
+                                    terminal.anchor = index_byte;
+                                    terminal.sel_caret = index_byte;
+                                    self.text_drag = handle;
+                                    self.text_drag_control = control.id;
+                                    self.dirty = true;
                                 }
                             }
                             _ => {}
@@ -4644,6 +5262,30 @@ impl UiService {
                                         as usize;
                                     if self.text_areas[area_pos].top_line != top {
                                         self.text_areas[area_pos].top_line = top;
+                                        self.dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if control.kind == control_kind::TERMINAL {
+                        let pos = self.terminals.iter().position(|terminal| {
+                            terminal.window == handle && terminal.control == control_id
+                        });
+                        if let Some(pos) = pos {
+                            if let Some(sb) = terminal_scrollbar(&control, &self.terminals[pos]) {
+                                let track_range = sb.track_h.saturating_sub(sb.thumb_h);
+                                if track_range > 0 {
+                                    let rel_y = client_y - (control.y + sb.track_y) - offset;
+                                    let clamped = rel_y.clamp(0, track_range as i32) as u64;
+                                    let top = ((clamped * sb.max_top as u64
+                                        + track_range as u64 / 2)
+                                        / track_range as u64)
+                                        .min(sb.max_top as u64)
+                                        as usize;
+                                    let terminal = &mut self.terminals[pos];
+                                    if terminal.top_line != top {
+                                        terminal.top_line = top;
+                                        terminal.follow = top >= sb.max_top as usize;
                                         self.dirty = true;
                                     }
                                 }
@@ -5399,7 +6041,7 @@ impl UiService {
                 let dialog = &mut self.file_dialogs[index];
                 let (_, start_cell) = field_view(&dialog.name, dialog.caret, cols);
                 let clicked = ((mx - (layout.field_x + 4)) / 8).max(0) as usize;
-                dialog.caret = caret_at_cells(&dialog.name, start_cell.saturating_add(clicked));
+                dialog.caret = caret_at_cells_tab(&dialog.name, start_cell.saturating_add(clicked));
                 dialog.anchor = dialog.caret;
                 self.dirty = true;
             }
@@ -6786,6 +7428,7 @@ impl UiService {
                 &self.lists,
                 &self.scrolls,
                 &self.text_areas,
+                &self.terminals,
                 &self.theme,
             );
         }
@@ -7223,6 +7866,97 @@ fn text_cells(bytes: &[u8]) -> usize {
     sver_vm::text_cells(bytes)
 }
 
+/// Next 8-column tab stop after `col`.
+fn tab_stop(col: usize) -> usize {
+    (col / 8 + 1) * 8
+}
+
+/// Width in cells of text with tabs expanded to the next 8-column stop.
+fn text_cells_tab(bytes: &[u8]) -> usize {
+    text_cells_tab_from(bytes, 0)
+}
+
+/// End column of text starting at `start_col`, with tabs expanded.
+fn text_cells_tab_from(bytes: &[u8], start_col: usize) -> usize {
+    let mut col = start_col;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\t' {
+            col = tab_stop(col);
+            index += 1;
+        } else {
+            let next = next_char_boundary(bytes, index);
+            col += text_cells(&bytes[index..next]);
+            index = next;
+        }
+    }
+    col
+}
+
+/// Expand tabs to spaces for drawing. `start_col` is the column of the first
+/// byte and `max_cells` the number of cells to fill.
+fn expand_tabs(bytes: &[u8], start_col: usize, max_cells: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut col = start_col;
+    let mut produced = 0usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\t' {
+            let width = tab_stop(col) - col;
+            let take = width.min(max_cells.saturating_sub(produced));
+            out.extend(std::iter::repeat_n(b' ', take));
+            col += width;
+            produced += width;
+            index += 1;
+            if produced >= max_cells {
+                break;
+            }
+            continue;
+        }
+        let next = next_char_boundary(bytes, index);
+        let width = text_cells(&bytes[index..next]);
+        if produced + width > max_cells {
+            break;
+        }
+        out.extend_from_slice(&bytes[index..next]);
+        col += width;
+        produced += width;
+        index = next;
+    }
+    out
+}
+
+/// Byte index for a click at `target_cells` in text with tabs, from column 0.
+fn caret_at_cells_tab(bytes: &[u8], target_cells: usize) -> usize {
+    let mut index = 0;
+    let mut cells = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\t' {
+            if target_cells <= cells {
+                return index;
+            }
+            let next = tab_stop(cells);
+            if target_cells < next {
+                return index + 1;
+            }
+            cells = next;
+            index += 1;
+            continue;
+        }
+        let next = next_char_boundary(bytes, index);
+        let width = text_cells(&bytes[index..next]);
+        if target_cells <= cells {
+            return index;
+        }
+        if target_cells < cells + width {
+            return next;
+        }
+        cells += width;
+        index = next;
+    }
+    bytes.len()
+}
+
 /// The longest prefix of `bytes` that fits in `max_cells` cells.
 fn truncate_utf8_cells(bytes: &[u8], max_cells: usize) -> &[u8] {
     let mut index = 0;
@@ -7262,7 +7996,7 @@ fn caret_at_cells(bytes: &[u8], target_cells: usize) -> usize {
 /// keep `caret` inside `cols` cells. The caret stays at most at cell `cols-1`.
 fn field_view(value: &[u8], caret: usize, cols: usize) -> (usize, usize) {
     let caret = caret.min(value.len());
-    let caret_cell = text_cells(&value[..caret]);
+    let caret_cell = text_cells_tab(&value[..caret]);
     let target = if cols == 0 || caret_cell < cols {
         0
     } else {
@@ -7271,6 +8005,11 @@ fn field_view(value: &[u8], caret: usize, cols: usize) -> (usize, usize) {
     let mut index = 0;
     let mut cells = 0;
     while index < value.len() && cells < target {
+        if value[index] == b'\t' {
+            cells = tab_stop(cells);
+            index += 1;
+            continue;
+        }
         let next = next_char_boundary(value, index);
         cells += text_cells(&value[index..next]);
         index = next;
@@ -7381,6 +8120,265 @@ fn find_text_area(
         .find(|area| area.window == window && area.control == control)
 }
 
+fn find_terminal(terminals: &[TerminalState], window: u32, control: u32) -> Option<&TerminalState> {
+    terminals
+        .iter()
+        .find(|terminal| terminal.window == window && terminal.control == control)
+}
+
+fn ensure_terminal(terminals: &mut Vec<TerminalState>, window: u32, control: u32) -> usize {
+    match terminals
+        .iter()
+        .position(|terminal| terminal.window == window && terminal.control == control)
+    {
+        Some(pos) => pos,
+        None => {
+            terminals.push(TerminalState::new(window, control));
+            terminals.len() - 1
+        }
+    }
+}
+
+/// True when terminal output text is valid UTF-8 with no NUL and no control
+/// characters other than newline and tab.
+fn terminal_text_valid(text: &[u8]) -> bool {
+    match std::str::from_utf8(text) {
+        Ok(value) => value
+            .chars()
+            .all(|c| !c.is_control() || c == '\n' || c == '\t'),
+        Err(_) => false,
+    }
+}
+
+/// Drop the oldest whole lines of terminal output until it fits
+/// `TERMINAL_TEXT_MAX`. A single longer line keeps its newest bytes at a
+/// UTF-8 boundary. A selection that reaches dropped text is cleared.
+fn terminal_trim_output(terminal: &mut TerminalState) {
+    if terminal.output.len() <= TERMINAL_TEXT_MAX {
+        return;
+    }
+    let mut drop = 0usize;
+    while terminal.output.len() - drop > TERMINAL_TEXT_MAX {
+        match terminal.output[drop..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+        {
+            Some(pos) => drop += pos + 1,
+            None => {
+                let excess = terminal.output.len() - drop - TERMINAL_TEXT_MAX;
+                let mut cut = drop + excess;
+                while cut < terminal.output.len() && (terminal.output[cut] & 0xc0) == 0x80 {
+                    cut += 1;
+                }
+                drop = cut;
+                break;
+            }
+        }
+    }
+    if drop == 0 {
+        return;
+    }
+    let selection = if terminal.has_selection() {
+        Some(terminal.selection())
+    } else {
+        None
+    };
+    terminal.output.drain(..drop);
+    match selection {
+        Some((start, _)) if start < drop => terminal.clear_selection(),
+        Some(_) => {
+            terminal.anchor -= drop;
+            terminal.sel_caret -= drop;
+        }
+        None => terminal.clear_selection(),
+    }
+}
+
+/// Keep the terminal scroll position valid. The view follows the bottom when
+/// `follow` is set.
+fn adjust_terminal_scroll(terminal: &mut TerminalState, rows: usize, cols: usize) {
+    let combined = terminal.combined();
+    let lines = text_area_line_count(&combined, cols);
+    let max_top = lines.saturating_sub(rows);
+    if terminal.follow {
+        terminal.top_line = max_top;
+    } else if terminal.top_line > max_top {
+        terminal.top_line = max_top;
+    }
+}
+
+fn terminal_scrollbar(control: &Control, terminal: &TerminalState) -> Option<ScrollGeom> {
+    let cols = text_area_cols(control.w);
+    let combined = terminal.combined();
+    scroll_geom(
+        control.h,
+        text_area_line_count(&combined, cols) as u32,
+        text_area_rows(control.h) as u32,
+        terminal.top_line as u32,
+    )
+}
+
+/// Apply one `TERMINAL_WRITE` request to a terminal.
+fn terminal_apply_write(
+    terminal: &mut TerminalState,
+    text: &[u8],
+    mode: u32,
+    rows: usize,
+    cols: usize,
+) {
+    let clear = mode & terminal_mode::CLEAR != 0;
+    if clear {
+        terminal.output.clear();
+        terminal.input.clear();
+        terminal.caret = 0;
+        terminal.pending = None;
+        terminal.history_pos = None;
+        terminal.draft.clear();
+        terminal.anchor = 0;
+        terminal.sel_caret = 0;
+        terminal.top_line = 0;
+        terminal.follow = true;
+    }
+    if text.is_empty() {
+        if clear {
+            adjust_terminal_scroll(terminal, rows, cols);
+        }
+        return;
+    }
+    let selection = if terminal.has_selection() {
+        Some(terminal.selection())
+    } else {
+        None
+    };
+    let old_output_len = terminal.output.len();
+    terminal.output.extend_from_slice(text);
+    if let Some((start, _)) = selection {
+        if start >= old_output_len {
+            terminal.anchor += text.len();
+            terminal.sel_caret += text.len();
+        }
+    }
+    terminal_trim_output(terminal);
+    adjust_terminal_scroll(terminal, rows, cols);
+}
+
+/// Combined byte index for a click at `client_x`, `client_y` in a terminal.
+fn terminal_caret_at(
+    terminal: &TerminalState,
+    control: &Control,
+    client_x: i32,
+    client_y: i32,
+) -> usize {
+    let cols = text_area_cols(control.w);
+    let combined = terminal.combined();
+    let rows = text_area_display_rows(&combined, cols);
+    let rel_y = client_y - (control.y + 1);
+    let row = if rel_y < 0 {
+        0
+    } else {
+        (rel_y / TEXT_AREA_ROW_H as i32) as usize
+    };
+    let target = terminal.top_line + row;
+    let (start, end) = rows
+        .get(target)
+        .copied()
+        .unwrap_or((combined.len(), combined.len()));
+    let clicked = ((client_x - (control.x + 1 + TEXT_AREA_PAD as i32)) / 8).max(0) as usize;
+    start + caret_at_cells_tab(&combined[start..end], clicked)
+}
+
+/// Insert bytes at the terminal input caret. Returns false when the line has
+/// no room.
+fn terminal_insert(terminal: &mut TerminalState, bytes: &[u8]) -> bool {
+    if terminal.input.len() + bytes.len() > TERMINAL_LINE_MAX {
+        return false;
+    }
+    let caret = terminal.caret.min(terminal.input.len());
+    terminal.input.splice(caret..caret, bytes.iter().copied());
+    terminal.caret = caret + bytes.len();
+    true
+}
+
+/// Delete a selection that is entirely inside the input line. Clears any
+/// other selection. Returns true when input bytes were deleted.
+fn terminal_take_input_selection(terminal: &mut TerminalState) -> bool {
+    if !terminal.has_selection() {
+        return false;
+    }
+    let out_len = terminal.output.len();
+    let (start, end) = terminal.selection();
+    if start >= out_len && end > start {
+        terminal.input.drain(start - out_len..end - out_len);
+        terminal.caret = start - out_len;
+        terminal.clear_selection();
+        true
+    } else {
+        terminal.clear_selection();
+        false
+    }
+}
+
+fn terminal_history_up(terminal: &mut TerminalState) {
+    if terminal.history.is_empty() {
+        return;
+    }
+    let pos = match terminal.history_pos {
+        None => {
+            terminal.draft = terminal.input.clone();
+            terminal.history.len() - 1
+        }
+        Some(pos) => pos.saturating_sub(1),
+    };
+    terminal.history_pos = Some(pos);
+    terminal.input = terminal.history[pos].clone();
+    terminal.caret = terminal.input.len();
+    terminal.clear_selection();
+}
+
+fn terminal_history_down(terminal: &mut TerminalState) {
+    let Some(pos) = terminal.history_pos else {
+        return;
+    };
+    if pos + 1 < terminal.history.len() {
+        terminal.history_pos = Some(pos + 1);
+        terminal.input = terminal.history[pos + 1].clone();
+    } else {
+        terminal.history_pos = None;
+        terminal.input = terminal.draft.clone();
+    }
+    terminal.caret = terminal.input.len();
+    terminal.clear_selection();
+}
+
+/// Commit the input line to the output and history. Returns false while a
+/// pending line waits for the app.
+fn terminal_commit(terminal: &mut TerminalState, rows: usize, cols: usize) -> bool {
+    if terminal.pending.is_some() {
+        return false;
+    }
+    let line = terminal.input.clone();
+    terminal.output.extend_from_slice(&terminal.input);
+    terminal.output.push(b'\n');
+    if !line.is_empty() {
+        terminal.history.push(line.clone());
+        if terminal.history.len() > TERMINAL_HISTORY_MAX {
+            let extra = terminal.history.len() - TERMINAL_HISTORY_MAX;
+            terminal.history.drain(..extra);
+        }
+    }
+    terminal.pending = Some(line);
+    terminal.input.clear();
+    terminal.caret = 0;
+    terminal.anchor = terminal.output.len();
+    terminal.sel_caret = terminal.anchor;
+    terminal.history_pos = None;
+    terminal.draft.clear();
+    terminal.follow = true;
+    terminal_trim_output(terminal);
+    adjust_terminal_scroll(terminal, rows, cols);
+    true
+}
+
 /// Visible text columns of a text area control. The right edge always
 /// reserves room for the scrollbar so text does not reflow.
 fn text_area_cols(w: u32) -> usize {
@@ -7403,11 +8401,16 @@ fn text_area_display_rows(text: &[u8], cols: usize) -> Vec<(usize, usize)> {
         let mut index = line_start;
         while index < line_end {
             let next = next_char_boundary(&text[..line_end], index);
-            let width = text_cells(&text[index..next]);
+            let width = if text[index] == b'\t' {
+                tab_stop(cells) - cells
+            } else {
+                text_cells(&text[index..next])
+            };
             if index > row_start && cells + width > cols {
                 rows.push((row_start, index));
                 row_start = index;
                 cells = 0;
+                continue;
             }
             cells += width;
             index = next;
@@ -7469,12 +8472,12 @@ fn text_area_caret_row_col(text: &[u8], caret: usize, cols: usize) -> (usize, us
             next_start == end && end < text.len() && text[end] != b'\n'
         });
         if caret < end || (caret == end && !continues) {
-            return (index, text_cells(&text[start..caret]));
+            return (index, text_cells_tab(&text[start..caret]));
         }
     }
     let last = rows.len().saturating_sub(1);
     let start = rows.get(last).map(|row| row.0).unwrap_or(0);
-    (last, text_cells(&text[start..caret]))
+    (last, text_cells_tab(&text[start..caret]))
 }
 
 /// Keep the caret row inside the visible rows of the text area and keep
@@ -7551,14 +8554,15 @@ fn text_area_delete_selection(area: &mut TextAreaState, rows: usize, cols: usize
     true
 }
 
-/// Clipboard text for a single-line text field: line breaks and tabs become
-/// spaces, and other control characters are dropped.
+/// Clipboard text for a single-line text field: line breaks become spaces,
+/// tabs stay tabs, and other control characters are dropped.
 fn clean_single_line_paste(text: &str) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = Vec::new();
     for ch in normalized.chars() {
         match ch {
-            '\n' | '\t' => out.push(b' '),
+            '\n' => out.push(b' '),
+            '\t' => out.push(b'\t'),
             c if c.is_control() => {}
             c => {
                 let mut buf = [0u8; 4];
@@ -7570,14 +8574,14 @@ fn clean_single_line_paste(text: &str) -> Vec<u8> {
 }
 
 /// Clipboard text for a multi-line text area: line breaks become `\n`, tabs
-/// become four spaces, and other control characters are dropped.
+/// stay tabs, and other control characters are dropped.
 fn clean_multi_line_paste(text: &str) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = Vec::new();
     for ch in normalized.chars() {
         match ch {
             '\n' => out.push(b'\n'),
-            '\t' => out.extend_from_slice(b"    "),
+            '\t' => out.push(b'\t'),
             c if c.is_control() => {}
             c => {
                 let mut buf = [0u8; 4];
@@ -7595,7 +8599,7 @@ fn text_field_caret_at(control: &Control, client_x: i32, cols: usize) -> usize {
     let caret = control.caret.min(value.len());
     let (_, start_cell) = field_view(value, caret, cols);
     let clicked = ((client_x - (control.x + padding)) / 8).max(0) as usize;
-    caret_at_cells(value, start_cell.saturating_add(clicked))
+    caret_at_cells_tab(value, start_cell.saturating_add(clicked))
 }
 
 /// Caret byte index for a click at `client_x`, `client_y` in a text area.
@@ -7620,7 +8624,7 @@ fn text_area_caret_at(
         .copied()
         .unwrap_or((text.len(), text.len()));
     let clicked = ((client_x - (control.x + 1 + TEXT_AREA_PAD as i32)) / 8).max(0) as usize;
-    start + caret_at_cells(&text[start..end], clicked)
+    start + caret_at_cells_tab(&text[start..end], clicked)
 }
 
 /// Move the caret one display row up or down and keep its column if the
@@ -7639,7 +8643,7 @@ fn text_area_move_vertical(area: &mut TextAreaState, down: bool, cols: usize) {
     let Some(&(start, end)) = rows.get(target) else {
         return;
     };
-    let offset = caret_at_cells(&area.text[start..end], column);
+    let offset = caret_at_cells_tab(&area.text[start..end], column);
     area.caret = start + offset;
 }
 
@@ -7685,6 +8689,7 @@ fn control_focusable(kind: u32, flags: u32) -> bool {
         || kind == control_kind::CHECKBOX
         || kind == control_kind::RADIO
         || kind == control_kind::SLIDER
+        || kind == control_kind::TERMINAL
 }
 
 /// Check the parent rules for control `id`. The parent must be an existing
@@ -8059,6 +9064,7 @@ fn draw_window(
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
     text_areas: &[TextAreaState],
+    terminals: &[TerminalState],
     theme: &Theme,
 ) {
     if !window.open {
@@ -8132,7 +9138,7 @@ fn draw_window(
     for control in &window.controls {
         if control.used {
             draw_control(
-                list, window, control, focused, lists, scrolls, text_areas, theme,
+                list, window, control, focused, lists, scrolls, text_areas, terminals, theme,
             );
         }
     }
@@ -8146,6 +9152,7 @@ fn draw_control(
     lists: &[ListItems],
     scrolls: &[ScrollAreaState],
     text_areas: &[TextAreaState],
+    terminals: &[TerminalState],
     theme: &Theme,
 ) {
     let x = window.client_left(theme) + control.x;
@@ -8224,15 +9231,15 @@ fn draw_control(
             };
             let caret = control.caret.min(control.value_len);
             let (start, start_cell) = field_view(value, caret, cols);
-            let visible = truncate_utf8_cells(&display[start..], cols);
+            let visible = expand_tabs(&display[start..], start_cell, cols);
             if focused {
                 let anchor = control.anchor.min(control.value_len);
                 let (sel_start, sel_end) = text_selection(value, anchor, caret);
                 if sel_end > sel_start {
-                    let start_col = text_cells(&value[..sel_start])
+                    let start_col = text_cells_tab(&value[..sel_start])
                         .saturating_sub(start_cell)
                         .min(cols);
-                    let end_col = text_cells(&value[..sel_end])
+                    let end_col = text_cells_tab(&value[..sel_end])
                         .saturating_sub(start_cell)
                         .min(cols);
                     if end_col > start_col {
@@ -8247,10 +9254,10 @@ fn draw_control(
                 }
             }
             if !visible.is_empty() {
-                list.text(x + padding as i32, text_y, color, visible);
+                list.text(x + padding as i32, text_y, color, &visible);
             }
             if focused {
-                let caret_cell = text_cells(&value[..caret]);
+                let caret_cell = text_cells_tab(&value[..caret]);
                 let col = caret_cell.saturating_sub(start_cell).min(cols);
                 let caret_x = x + padding as i32 + (col as i32) * 8;
                 list.fill(caret_x, text_y, 2, 16, theme.control_fg);
@@ -8289,7 +9296,7 @@ fn draw_control(
                     display_rows.iter().enumerate().skip(top_row).take(rows)
                 {
                     let line = &text[line_start..line_end];
-                    let visible = truncate_utf8_cells(line, cols);
+                    let visible = expand_tabs(line, 0, cols);
                     let line_y = inner_y + ((row - top_row) as i32) * TEXT_AREA_ROW_H as i32;
                     if focused {
                         if let Some(area) = area {
@@ -8298,8 +9305,9 @@ fn draw_control(
                             let seg_start = sel_start.max(line_start);
                             let seg_end = sel_end.min(line_end);
                             if seg_end > seg_start {
-                                let start_col = text_cells(&text[line_start..seg_start]).min(cols);
-                                let end_col = text_cells(&text[line_start..seg_end]).min(cols);
+                                let start_col =
+                                    text_cells_tab(&text[line_start..seg_start]).min(cols);
+                                let end_col = text_cells_tab(&text[line_start..seg_end]).min(cols);
                                 if end_col > start_col {
                                     list.fill(
                                         inner_x + (start_col as i32) * 8,
@@ -8313,7 +9321,7 @@ fn draw_control(
                         }
                     }
                     if !visible.is_empty() {
-                        list.text(inner_x, line_y, theme.control_fg, visible);
+                        list.text(inner_x, line_y, theme.control_fg, &visible);
                     }
                 }
                 if focused {
@@ -8333,6 +9341,87 @@ fn draw_control(
             }
             if let Some(area) = area {
                 if let Some(sb) = text_area_scrollbar(control, area) {
+                    let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
+                    draw_scrollbar(list, sb_x, y, &sb, focused);
+                }
+            }
+        }
+        control_kind::TERMINAL => {
+            let focused = window_focused && window.focus_control == control.id;
+            let border = if focused {
+                theme.control_fg
+            } else {
+                theme.border_off
+            };
+            list.fill(x, y, control.w, control.h, border);
+            if control.w > 2 && control.h > 2 {
+                list.fill(x + 1, y + 1, control.w - 2, control.h - 2, theme.control_bg);
+            }
+            let cols = text_area_cols(control.w);
+            let rows = text_area_rows(control.h);
+            let inner_x = x + 1 + TEXT_AREA_PAD as i32;
+            let inner_y = y + 1;
+            let terminal = find_terminal(terminals, window.handle, control.id);
+            let combined = terminal.map(|t| t.combined()).unwrap_or_default();
+            if combined.is_empty() {
+                let placeholder = &control.text[..control.text_len];
+                let visible = truncate_utf8_cells(placeholder, cols);
+                if !visible.is_empty() {
+                    list.text(inner_x, inner_y, draw::gray(9), visible);
+                }
+            } else {
+                let display_rows = text_area_display_rows(&combined, cols);
+                let top_row = terminal
+                    .map(|t| t.top_line)
+                    .unwrap_or(0)
+                    .min(display_rows.len().saturating_sub(1));
+                let (sel_start, sel_end) = terminal.map(|t| t.selection()).unwrap_or((0, 0));
+                for (row, &(line_start, line_end)) in
+                    display_rows.iter().enumerate().skip(top_row).take(rows)
+                {
+                    let line = &combined[line_start..line_end];
+                    let visible = expand_tabs(line, 0, cols);
+                    let line_y = inner_y + ((row - top_row) as i32) * TEXT_AREA_ROW_H as i32;
+                    if sel_end > sel_start {
+                        let seg_start = sel_start.max(line_start);
+                        let seg_end = sel_end.min(line_end);
+                        if seg_end > seg_start {
+                            let start_col =
+                                text_cells_tab(&combined[line_start..seg_start]).min(cols);
+                            let end_col = text_cells_tab(&combined[line_start..seg_end]).min(cols);
+                            if end_col > start_col {
+                                list.fill(
+                                    inner_x + (start_col as i32) * 8,
+                                    line_y,
+                                    ((end_col - start_col) as u32) * 8,
+                                    16,
+                                    draw::gray(11),
+                                );
+                            }
+                        }
+                    }
+                    if !visible.is_empty() {
+                        list.text(inner_x, line_y, theme.control_fg, &visible);
+                    }
+                }
+                if focused {
+                    if let Some(terminal) = terminal {
+                        let caret =
+                            terminal.output.len() + terminal.caret.min(terminal.input.len());
+                        let (caret_row, caret_col) =
+                            text_area_caret_row_col(&combined, caret, cols);
+                        if caret_row >= top_row && caret_row - top_row < rows {
+                            let col = caret_col.min(cols);
+                            let caret_x = inner_x + (col as i32) * 8;
+                            let caret_y =
+                                inner_y + ((caret_row - top_row) as i32) * TEXT_AREA_ROW_H as i32;
+                            list.fill(caret_x, caret_y, 2, 16, theme.control_fg);
+                        }
+                    }
+                }
+            }
+            if let Some(terminal) = terminal {
+                if let Some(sb) = terminal_scrollbar(control, terminal) {
                     let sb_x = x + control.w as i32 - 1 - SCROLLBAR_W as i32;
                     draw_scrollbar(list, sb_x, y, &sb, focused);
                 }
@@ -8895,10 +9984,10 @@ fn draw_file_dialog(
             let anchor = dialog.anchor.min(field.len());
             let (sel_start, sel_end) = text_selection(field, anchor, caret);
             if sel_end > sel_start {
-                let start_col = text_cells(&field[..sel_start])
+                let start_col = text_cells_tab(&field[..sel_start])
                     .saturating_sub(start_cell)
                     .min(cols);
-                let end_col = text_cells(&field[..sel_end])
+                let end_col = text_cells_tab(&field[..sel_end])
                     .saturating_sub(start_cell)
                     .min(cols);
                 if end_col > start_col {
@@ -8912,11 +10001,11 @@ fn draw_file_dialog(
                 }
             }
         }
-        let visible = truncate_utf8_cells(&display[start..], cols);
+        let visible = expand_tabs(&display[start..], start_cell, cols);
         if !visible.is_empty() {
-            list.text(layout.field_x + padding as i32, text_y, color, visible);
+            list.text(layout.field_x + padding as i32, text_y, color, &visible);
         }
-        let col = text_cells(&field[..caret])
+        let col = text_cells_tab(&field[..caret])
             .saturating_sub(start_cell)
             .min(cols);
         list.fill(
@@ -9293,7 +10382,8 @@ mod tests {
     }
 
     fn write_stage_text(machine: &mut sver_vm::Machine, stage_addr: u32, text: &[u8]) {
-        let mut words = [0u32; 64];
+        let word_count = text.len().div_ceil(4).max(1);
+        let mut words = vec![0u32; word_count];
         for (index, &byte) in text.iter().enumerate() {
             words[index / 4] |= (byte as u32) << ((index % 4) * 8);
         }
@@ -13917,6 +15007,62 @@ mod tests {
             .unwrap()
     }
 
+    fn send_request(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        request_addr: u32,
+        index: &mut u32,
+        words: [u32; REQUEST_WORDS],
+    ) -> u32 {
+        write_request(machine, request_addr, *index, &words);
+        *index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        reply_value(machine, request_addr)
+    }
+
+    fn terminal_write_request(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        request_addr: u32,
+        index: &mut u32,
+        stage_addr: u32,
+        handle: u32,
+        id: u32,
+        text: &[u8],
+        mode: u32,
+    ) -> u32 {
+        write_stage_text(machine, stage_addr, text);
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::TERMINAL_WRITE;
+        words[1] = 1;
+        words[2] = handle;
+        words[3] = id;
+        words[4] = text.len() as u32;
+        words[5] = mode;
+        words[6] = stage_addr;
+        send_request(machine, ui, request_addr, index, words)
+    }
+
+    fn terminal_read_request(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        request_addr: u32,
+        index: &mut u32,
+        stage_addr: u32,
+        handle: u32,
+        id: u32,
+        capacity: u32,
+    ) -> u32 {
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::TERMINAL_READ;
+        words[1] = 1;
+        words[2] = handle;
+        words[3] = id;
+        words[4] = capacity;
+        words[5] = stage_addr;
+        send_request(machine, ui, request_addr, index, words)
+    }
+
     #[test]
     fn frame_pace_holds_an_early_present_to_the_deadline() {
         let start = Instant::now();
@@ -14605,9 +15751,29 @@ mod tests {
             ),
             0
         );
+        // A read-only text area without NO_FOCUS for edit checks.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_AREA | control_flag::READ_ONLY,
+                10,
+                8,
+                104,
+                120,
+                48,
+                b""
+            ),
+            1
+        );
         // App text updates work on a read-only area.
         assert_eq!(
             set_text(&mut machine, &mut ui, &mut req_index, 5, b"ab\ncd"),
+            1
+        );
+        assert_eq!(
+            set_text(&mut machine, &mut ui, &mut req_index, 10, b"ab\ncd"),
             1
         );
         let value = |ui: &UiService, id: u32| -> String {
@@ -14628,12 +15794,14 @@ mod tests {
             machine.bus.push_mouse_sample(x, y, 0);
             let _ = ui.service(&mut machine.bus, 0);
         };
-        // A mouse click can still focus the NO_FOCUS area. Tab then moves to
-        // the normal button and wraps there, skipping the NO_FOCUS controls.
+        // A mouse click on a NO_FOCUS control does not focus it. Tab skips
+        // the NO_FOCUS controls and visits normal controls in order.
         click(&mut machine, &mut ui, 70, 80);
-        assert_eq!(ui.windows[0].focus_control, 5);
+        assert_eq!(ui.windows[0].focus_control, 0);
         push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
         assert_eq!(ui.windows[0].focus_control, 6);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.windows[0].focus_control, 10);
         push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
         assert_eq!(ui.windows[0].focus_control, 6);
         push_key(
@@ -14641,11 +15809,37 @@ mod tests {
             &mut ui,
             key_event(0, key_code::TAB, key_flag::SHIFT),
         );
+        assert_eq!(ui.windows[0].focus_control, 10);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::SHIFT),
+        );
         assert_eq!(ui.windows[0].focus_control, 6);
 
-        // User edits and cut or paste do nothing and send no change event.
-        click(&mut machine, &mut ui, 70, 80);
-        assert_eq!(ui.windows[0].focus_control, 5);
+        // control_focus rejects NO_FOCUS controls and sets focusable ones.
+        let focus_req = |machine: &mut sver_vm::Machine,
+                         ui: &mut UiService,
+                         req_index: &mut u32,
+                         id: u32|
+         -> u32 {
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_FOCUS;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = id;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        assert_eq!(focus_req(&mut machine, &mut ui, &mut req_index, 5), 0);
+        assert_eq!(ui.windows[0].focus_control, 6);
+        assert_eq!(focus_req(&mut machine, &mut ui, &mut req_index, 10), 1);
+        assert_eq!(ui.windows[0].focus_control, 10);
+
+        // User edits and cut or paste do nothing on a read-only area and send
+        // no change event.
         let before = machine
             .bus
             .read_ram32(event_addr + (RING_WRITE as u32) * 4)
@@ -14664,7 +15858,7 @@ mod tests {
             &mut ui,
             key_event(b'x' as u32, 0, key_flag::CTRL),
         );
-        assert_eq!(value(&ui, 5), "ab\ncd");
+        assert_eq!(value(&ui, 10), "ab\ncd");
         assert_eq!(
             machine
                 .bus
@@ -14688,6 +15882,469 @@ mod tests {
                 .read_ram32(event_addr + (RING_WRITE as u32) * 4)
                 .unwrap(),
             before_set
+        );
+    }
+
+    #[test]
+    fn terminal_control_writes_reads_history_and_input_events() {
+        use sver_vm::input::{key_code, key_event};
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let stage_addr = 0x8001_4000u32;
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 340, 160, 0);
+        assert_ne!(handle, 0);
+        let mut req_index = 1u32;
+        write_stage_text(&mut machine, stage_addr, b"");
+        control_request(
+            &mut machine,
+            request_addr,
+            req_index,
+            handle,
+            control_kind::TERMINAL,
+            1,
+            8,
+            8,
+            320,
+            140,
+            0,
+            0,
+            0,
+            0,
+        );
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        let mut focus = [0u32; REQUEST_WORDS];
+        focus[0] = request::CONTROL_FOCUS;
+        focus[1] = 1;
+        focus[2] = handle;
+        focus[3] = 1;
+        assert_eq!(
+            send_request(&mut machine, &mut ui, request_addr, &mut req_index, focus),
+            1
+        );
+        assert_eq!(ui.windows[0].focus_control, 1);
+
+        // Output appends before the input line; the placeholder is hidden.
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                b"> ",
+                0
+            ),
+            1
+        );
+        let snap = ui.snapshot();
+        let control = snap[0].controls.iter().find(|c| c.id == 1).unwrap();
+        assert_eq!(control.role, "terminal");
+        assert_eq!(control.value, "");
+        assert_eq!(control.text_scroll, Some((1, 0)));
+
+        // Invalid control characters and bad modes are rejected.
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                b"bad\x07",
+                0
+            ),
+            0
+        );
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                b"x",
+                2
+            ),
+            0
+        );
+
+        // Typing edits the input line; Enter commits it and sends INPUT.
+        push_key(&mut machine, &mut ui, key_event(b'l' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(b's' as u32, 0, 0));
+        let value = |ui: &UiService| -> String {
+            ui.snapshot()[0]
+                .controls
+                .iter()
+                .find(|c| c.id == 1)
+                .map(|c| c.value.clone())
+                .unwrap_or_default()
+        };
+        let input = |ui: &UiService| -> String {
+            find_terminal(&ui.terminals, handle, 1)
+                .map(|t| String::from_utf8_lossy(&t.input).into_owned())
+                .unwrap_or_default()
+        };
+        assert_eq!(value(&ui), "ls");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        let write_events = |machine: &sver_vm::Machine| -> u32 {
+            machine
+                .bus
+                .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+                .unwrap()
+        };
+        let after_first = write_events(&machine);
+        let event = last_event_of(&machine, event_addr, WINDOW_EVENT_INPUT);
+        assert_eq!(&event[..5], &[handle, WINDOW_EVENT_INPUT, 1, 0, 0]);
+        assert_eq!(value(&ui), "");
+        assert_eq!(
+            find_terminal(&ui.terminals, handle, 1).unwrap().pending,
+            Some(b"ls".to_vec())
+        );
+
+        // While a line is pending, Enter does nothing and keeps the text.
+        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(value(&ui), "x");
+        assert_eq!(write_events(&machine), after_first);
+
+        // terminal_read returns the line without a newline and clears it.
+        write_stage_text(&mut machine, stage_addr, b"");
+        assert_eq!(
+            terminal_read_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                8
+            ),
+            2
+        );
+        assert_eq!(&stage_bytes(&machine, stage_addr, 2)[..], b"ls");
+        assert_eq!(
+            terminal_read_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                8
+            ),
+            ERR_NOT_FOUND
+        );
+        // A short buffer keeps the pending line.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        assert_eq!(
+            terminal_read_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                0
+            ),
+            ERR_TOO_SMALL
+        );
+        assert_eq!(
+            terminal_read_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                4
+            ),
+            1
+        );
+        assert_eq!(&stage_bytes(&machine, stage_addr, 1)[..], b"x");
+
+        // Up and Down recall history and restore the draft past the newest.
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        assert_eq!(value(&ui), "x");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        assert_eq!(value(&ui), "ls");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(value(&ui), "x");
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DOWN, 0));
+        assert_eq!(value(&ui), "a");
+
+        // CLEAR empties output and input and keeps history.
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                b"fresh\n",
+                terminal_mode::CLEAR
+            ),
+            1
+        );
+        let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+        assert_eq!(terminal.output, b"fresh\n".to_vec());
+        assert_eq!(input(&ui), "");
+        assert_eq!(terminal.pending, None);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
+        assert_eq!(value(&ui), "x");
+        // Output trimming keeps at most 16384 bytes and drops whole lines.
+        let mut lines = Vec::new();
+        for _ in 0..100 {
+            lines.extend_from_slice(&[b'a'; 99]);
+            lines.push(b'\n');
+        }
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                &lines,
+                terminal_mode::CLEAR
+            ),
+            1
+        );
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                &lines,
+                0
+            ),
+            1
+        );
+        let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+        assert!(terminal.output.len() <= TERMINAL_TEXT_MAX);
+        assert_eq!(terminal.output.len() % 100, 0);
+        assert_eq!(terminal.output[0], b'a');
+        assert_eq!(terminal.output[99], b'\n');
+    }
+
+    #[test]
+    fn terminal_selection_clipboard_and_ctrl_tab_tabs() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::input::{key_code, key_event, key_flag};
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let stage_addr = 0x8001_4000u32;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 340, 160, 0);
+        assert_ne!(handle, 0);
+        let mut req_index = 1u32;
+        let _ = event_addr;
+        write_stage_text(&mut machine, stage_addr, b"");
+        control_request(
+            &mut machine,
+            request_addr,
+            req_index,
+            handle,
+            control_kind::TERMINAL,
+            1,
+            8,
+            8,
+            320,
+            140,
+            0,
+            0,
+            0,
+            0,
+        );
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let mut focus = [0u32; REQUEST_WORDS];
+        focus[0] = request::CONTROL_FOCUS;
+        focus[1] = 1;
+        focus[2] = handle;
+        focus[3] = 1;
+        assert_eq!(
+            send_request(&mut machine, &mut ui, request_addr, &mut req_index, focus),
+            1
+        );
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                b"> ",
+                0
+            ),
+            1
+        );
+        // Ctrl+Tab inserts a literal tab in the terminal input line.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::CTRL),
+        );
+        let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+        assert_eq!(terminal.input, b"\t".to_vec());
+        // Ctrl+A selects all combined text and Ctrl+C copies it.
+        for ch in b"hi" {
+            push_key(&mut machine, &mut ui, key_event(*ch as u32, 0, 0));
+        }
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(*clip.borrow(), "> \thi");
+        // Ctrl+X does nothing when the selection reaches the output.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'x' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(
+            find_terminal(&ui.terminals, handle, 1).unwrap().input,
+            b"\thi".to_vec()
+        );
+        // Ctrl+V pastes at the input caret: tabs stay, newlines become spaces.
+        *clip.borrow_mut() = "P\tQ\nR".to_string();
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(
+            find_terminal(&ui.terminals, handle, 1).unwrap().input,
+            b"\thiP\tQ R".to_vec()
+        );
+    }
+
+    #[test]
+    fn ctrl_tab_inserts_tabs_in_text_field_and_text_area() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::input::{key_code, key_event, key_flag};
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let stage_addr = 0x8001_4000u32;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 220, 160, 0);
+        assert_ne!(handle, 0);
+        let mut req_index = 1u32;
+        write_stage_text(&mut machine, stage_addr, b"");
+        control_request(
+            &mut machine,
+            request_addr,
+            req_index,
+            handle,
+            control_kind::TEXT_FIELD,
+            1,
+            8,
+            8,
+            200,
+            18,
+            0,
+            0,
+            0,
+            0,
+        );
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        control_request(
+            &mut machine,
+            request_addr,
+            req_index,
+            handle,
+            control_kind::TEXT_AREA,
+            2,
+            8,
+            32,
+            200,
+            60,
+            0,
+            0,
+            0,
+            0,
+        );
+        let _ = ui.service(&mut machine.bus, 0);
+        // Tab focuses the field; Ctrl+Tab inserts a tab there.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.windows[0].focus_control, 1);
+        push_key(&mut machine, &mut ui, key_event(b'a' as u32, 0, 0));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::CTRL),
+        );
+        push_key(&mut machine, &mut ui, key_event(b'b' as u32, 0, 0));
+        assert_eq!(ui.windows[0].focus_control, 1);
+        let field_value = |ui: &UiService| -> String {
+            ui.snapshot()[0]
+                .controls
+                .iter()
+                .find(|c| c.id == 1)
+                .map(|c| c.value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(field_value(&ui), "a\tb");
+        // Pasting into the field keeps tabs and turns line breaks to spaces.
+        *clip.borrow_mut() = "x\ty\nz".to_string();
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(field_value(&ui), "a\tbx\ty z");
+        // Tab moves to the text area; Ctrl+Tab inserts a tab and keeps focus.
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.windows[0].focus_control, 2);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::CTRL),
+        );
+        assert_eq!(ui.windows[0].focus_control, 2);
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 2).unwrap().text,
+            b"\t".to_vec()
+        );
+        // Pasting into the text area keeps tabs and newlines.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(
+            find_text_area(&ui.text_areas, handle, 2).unwrap().text,
+            b"\tx\ty\nz".to_vec()
         );
     }
 

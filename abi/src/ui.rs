@@ -74,6 +74,12 @@ pub const CONTROL_MAX: usize = 32;
 pub const CONTROL_TEXT_MAX: usize = 255;
 /// Largest text area text length in bytes.
 pub const TEXT_AREA_TEXT_MAX: usize = 8192;
+/// Largest terminal output text length in bytes.
+pub const TERMINAL_TEXT_MAX: usize = 16384;
+/// Largest terminal input line length in bytes.
+pub const TERMINAL_LINE_MAX: usize = 1024;
+/// Number of submitted lines a terminal keeps for recall.
+pub const TERMINAL_HISTORY_MAX: usize = 32;
 /// Largest dialog title length in bytes.
 pub const DIALOG_TITLE_MAX: usize = 31;
 /// Largest file dialog title length in bytes.
@@ -120,7 +126,12 @@ pub mod control_flag {
     /// The user cannot edit the text area. App reads, app text updates, caret
     /// movement, selection, copy and scrolling still work.
     pub const READ_ONLY: u32 = 1 << 24;
-    /// Tab and Shift+Tab skip the control. A mouse click can still focus it.
+    /// The control never gets keyboard focus: Tab and Shift+Tab skip it,
+    /// mouse clicks do not focus it, and `control_focus` rejects it. A click
+    /// still runs actions that do not need keyboard focus: button press,
+    /// check box or radio toggle, slider drag, list selection, scrollbar drag
+    /// and wheel scroll. Clicking a `NO_FOCUS` text field, text area or
+    /// terminal does not move its caret or select text.
     pub const NO_FOCUS: u32 = 1 << 25;
     /// All valid flag bits.
     pub const MASK: u32 = READ_ONLY | NO_FOCUS;
@@ -175,6 +186,21 @@ pub mod control_kind {
     /// Column container. Its children with this control as parent stack top
     /// to bottom in creation order. The container draws nothing.
     pub const COLUMN: u32 = 11;
+    /// Terminal. One combined area with committed output and an editable
+    /// input line at the end. App output goes before the input line with
+    /// `terminal_write`. Enter commits the line, adds it to history and sends
+    /// `WINDOW_EVENT_INPUT`; the app reads the line with `terminal_read`. The
+    /// label is placeholder text shown while output and input are empty.
+    pub const TERMINAL: u32 = 12;
+}
+
+/// Mode flags for `TERMINAL_WRITE` and `terminal_write`.
+pub mod terminal_mode {
+    /// Empty the output, input line, pending line, selection and scroll
+    /// position before the new text is appended. History stays.
+    pub const CLEAR: u32 = 1 << 0;
+    /// All valid mode bits.
+    pub const MASK: u32 = CLEAR;
 }
 
 /// Anchor bits for the anchors word of a `control_set` descriptor. They
@@ -405,6 +431,24 @@ pub mod request {
     /// into its range. Sends no event. The host replies 1 when it stored the
     /// value and 0 when the control is not a slider.
     pub const CONTROL_SET_SLIDER_VALUE: u32 = 28;
+    /// Set the keyboard focus control of `handle` to `arg0`. The host rejects
+    /// labels, containers, unknown ids and controls with `NO_FOCUS` and
+    /// replies 1 when it set the focus. The reply is 0 when it rejected the
+    /// control and `ERR_BAD_WINDOW` when the window does not exist.
+    pub const CONTROL_FOCUS: u32 = 29;
+    /// Write terminal output before the input line. `arg0` is the control id,
+    /// `arg1` is the byte length (0 to `TERMINAL_TEXT_MAX`), `arg2` is the
+    /// mode from `terminal_mode`, and `arg3` is the guest physical address of
+    /// the text in kernel RAM. The host replies 1 when it stored the text and
+    /// 0 when the control is not a terminal or the arguments are bad.
+    pub const TERMINAL_WRITE: u32 = 30;
+    /// Read the pending terminal line. `arg0` is the control id, `arg1` is
+    /// the capacity, and `arg2` is the guest physical address of the staging
+    /// buffer in kernel RAM. The host writes the pending line without a
+    /// newline and replies with its byte count, `ERR_TOO_SMALL` when the
+    /// capacity is too small (the pending line stays), or `ERR_NOT_FOUND`
+    /// when there is no pending line.
+    pub const TERMINAL_READ: u32 = 31;
 }
 
 /// Request data word index of the parent control id in `CONTROL_SET`.
@@ -453,6 +497,12 @@ mod tests {
         assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(control_kind::ROW, 10);
         assert_eq!(control_kind::COLUMN, 11);
+        assert_eq!(control_kind::TERMINAL, 12);
+        assert_eq!(TERMINAL_TEXT_MAX, 16384);
+        assert_eq!(TERMINAL_LINE_MAX, 1024);
+        assert_eq!(TERMINAL_HISTORY_MAX, 32);
+        assert_eq!(terminal_mode::CLEAR, 1);
+        assert_eq!(terminal_mode::MASK, 1);
         assert_eq!(control_flag::READ_ONLY, 1 << 24);
         assert_eq!(control_flag::NO_FOCUS, 1 << 25);
         assert_eq!(control_flag::MASK, 0x0300_0000);
@@ -491,6 +541,9 @@ mod tests {
         assert_eq!(request::CONTROL_SET_SLIDER, 26);
         assert_eq!(request::CONTROL_GET_SLIDER, 27);
         assert_eq!(request::CONTROL_SET_SLIDER_VALUE, 28);
+        assert_eq!(request::CONTROL_FOCUS, 29);
+        assert_eq!(request::TERMINAL_WRITE, 30);
+        assert_eq!(request::TERMINAL_READ, 31);
         assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(FRAME_MARGIN_MS, 6);
     }

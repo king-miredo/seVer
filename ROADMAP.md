@@ -10,13 +10,13 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Current status (2026-12-28)
 
-- Runner, VM, kernel and apps work. Tests: 109 runner, 31 ABI, VM and SDK
+- Runner, VM, kernel and apps work. Tests: 113 runner, 31 ABI, VM and SDK
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
-  key), 2 (docs trim), 3 (process and window slots) and 4 (controls) are done.
-  Next is the terminal control and focus fixes (step 5), then bitmap themes and
-  the rest of the agreed plan below.
+  key), 2 (docs trim), 3 (process and window slots), 4 (controls) and 5
+  (terminal control and focus fixes) are done. Next is bitmap themes (step 6)
+  and the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
@@ -103,7 +103,7 @@ details stay in `DESIGN.md`.
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
 - [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
 - [x] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack. Verified by runner tests, C build, image build and an Xvfb run.
-- [ ] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Needs an ABI change, C headers and one C example.
+- [x] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Verified by runner and ABI tests, the kernel build, C example build, image build and an Xvfb run.
 - [ ] 6. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
 - [ ] 8. Milestone 11 item 9: Settings pages.
@@ -127,4 +127,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 5 (terminal control and focus fixes), then step 6 (bitmap themes and their art), item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 6 (bitmap themes and their art), then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.

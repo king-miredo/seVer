@@ -19,7 +19,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
   - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
-  - `apps/shell/` - shell app: a read-only text area for output and a command field for built-in file and app commands.
+  - `apps/shell/` - shell app: one terminal control for output and command input, with built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.

@@ -100,8 +100,18 @@ as the change that makes a note stale.
 - A click on a text field only focuses it; it sends no press event. Enter in
   the field sends `WINDOW_EVENT_PRESS`. Button and text area clicks still send
   press events. Control kind words use bits 24-31 for flags: `READ_ONLY` only
-  for text areas and `NO_FOCUS` skips Tab. The Shell output text area is
-  `READ_ONLY | NO_FOCUS`; typing is ignored and Tab skips it.
+  for text areas. `NO_FOCUS` never gets keyboard focus: Tab and clicks skip
+  it and `control_focus` rejects it, but clicks still press buttons, toggle
+  checks, drag sliders, select list items and scroll scrollbars. The Shell
+  uses one terminal control (kind 12), focuses it at startup and exchanges
+  lines with `terminal_read` and `Window::terminal_write` on `WINDOW_EVENT_INPUT`.
+- Terminal state (`TerminalState` in `terminals`) is separate from the
+  control: output and input line, selection in combined text coordinates,
+  one pending line, 32-entry history with draft recall, scroll and follow
+  flag. Output is at most `TERMINAL_TEXT_MAX` (16384); the input line is at
+  most `TERMINAL_LINE_MAX` (1024). Output text rejects control characters
+  other than newline and tab. Ctrl+Tab inserts a literal tab in text fields,
+  text areas and terminals; paste keeps tab bytes in those controls.
 - UI tests use `MockFiles` (open/read/close with `handles: Vec<(usize, usize)>`).
   Two tests still build it with `handles: Vec::new()`.
 - Host file dialog button ids: 0 primary, 1 Cancel, 2 New folder; overwrite

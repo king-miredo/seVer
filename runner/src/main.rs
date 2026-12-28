@@ -316,6 +316,7 @@ impl HostWindow {
                     self.framebuffer_height,
                     self.picture_origin,
                 ),
+                Event::MouseWheel { y, .. } => self.input.push_wheel(y as i32),
                 _ => {}
             }
         }

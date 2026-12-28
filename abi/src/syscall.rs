@@ -200,6 +200,22 @@ pub const THEME_PREVIEW: u32 = 51;
 /// Read the client size of window `a0`. Returns `(height << 16) | width` in
 /// client pixels, or an error.
 pub const WINDOW_GET_SIZE: u32 = 52;
+/// Set the keyboard focus control of window `a0` to control `a1`. Returns 0,
+/// `ERR_BAD_WINDOW` or `ERR_BAD_COMMAND`. Labels, containers, unknown ids and
+/// controls with `control_flag::NO_FOCUS` are rejected.
+pub const CONTROL_FOCUS: u32 = 53;
+/// Write output to terminal control `a1` in window `a0`. `a2` is the text
+/// address and `a3` packs `(mode << 16) | length`, with length 0 to
+/// `ui::TERMINAL_TEXT_MAX` and mode from `ui::terminal_mode`. The text is
+/// valid UTF-8 with no NUL and no control characters other than newline and
+/// tab. Returns 0 or an error.
+pub const TERMINAL_WRITE: u32 = 54;
+/// Read the pending input line of terminal control `a1` in window `a0` into
+/// the user buffer at `a2`, length `a3`. The line has no trailing newline.
+/// Returns the byte count, `ERR_TOO_SMALL` when the buffer is too small (the
+/// pending line stays), `ERR_NOT_FOUND` when there is no pending line, or
+/// another error.
+pub const TERMINAL_READ: u32 = 55;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -291,6 +307,9 @@ pub const WINDOW_EVENT_FILE_DIALOG: u32 = 10;
 /// out row and column containers. The surface content is cleared; the app
 /// must redraw it.
 pub const WINDOW_EVENT_RESIZE: u32 = 11;
+/// A terminal input line was submitted. Word 1 is the control id; words 2
+/// and 3 are 0. Read the line with `terminal_read`.
+pub const WINDOW_EVENT_INPUT: u32 = 12;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -841,6 +860,39 @@ pub fn control_get_slider(window: u32, id: u32) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_set_slider_value(window: u32, id: u32, value: u32) -> u32 {
     call(CONTROL_SET_SLIDER_VALUE, window, id, value, 0)
+}
+
+/// Set the keyboard focus control of `window` to control `id`. Returns 0,
+/// `ERR_BAD_WINDOW` or `ERR_BAD_COMMAND`.
+#[cfg(target_arch = "riscv32")]
+pub fn control_focus(window: u32, id: u32) -> u32 {
+    call(CONTROL_FOCUS, window, id, 0, 0)
+}
+
+/// Write text to terminal control `id` in `window` with mode flags from
+/// `ui::terminal_mode`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn terminal_write(window: u32, id: u32, text: &[u8], mode: u32) -> u32 {
+    call(
+        TERMINAL_WRITE,
+        window,
+        id,
+        text.as_ptr() as u32,
+        (mode << 16) | ((text.len() as u32) & 0xffff),
+    )
+}
+
+/// Read the pending input line of terminal control `id` in `window` into
+/// `buf`. Returns the byte count or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn terminal_read(window: u32, id: u32, buf: &mut [u8]) -> u32 {
+    call(
+        TERMINAL_READ,
+        window,
+        id,
+        buf.as_mut_ptr() as u32,
+        buf.len() as u32,
+    )
 }
 
 /// Apply a 16-word theme descriptor. Returns 0 or an error.

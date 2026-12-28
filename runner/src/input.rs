@@ -14,6 +14,8 @@ pub struct Input {
     /// Button transitions since the last feed: position and button bits
     /// after the change.
     mouse_samples: Vec<(u32, u32, u32)>,
+    /// Wheel steps (positive is up) since the last feed.
+    wheel_delta: i32,
 }
 
 impl Input {
@@ -24,6 +26,7 @@ impl Input {
             y: 0,
             buttons: 0,
             mouse_samples: Vec::new(),
+            wheel_delta: 0,
         }
     }
 
@@ -55,6 +58,13 @@ impl Input {
         }
         let (mx, my) = framebuffer_position(x, y, density, pixel_scale, width, height, origin);
         self.mouse_samples.push((mx, my, self.buttons));
+    }
+
+    /// Record a mouse wheel step (positive is up) for the host UI service.
+    pub fn push_wheel(&mut self, delta: i32) {
+        if delta != 0 {
+            self.wheel_delta = self.wheel_delta.saturating_add(delta);
+        }
     }
 
     pub fn push_key(&mut self, key: Option<Keycode>, mods: Mod, released: bool) {
@@ -96,6 +106,10 @@ impl Input {
         }
         for (x, y, buttons) in self.mouse_samples.drain(..) {
             machine.bus.push_mouse_sample(x, y, buttons);
+        }
+        if self.wheel_delta != 0 {
+            machine.bus.push_wheel(self.wheel_delta);
+            self.wheel_delta = 0;
         }
         machine.bus.set_mouse(self.x, self.y, self.buttons);
     }

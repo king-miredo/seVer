@@ -1,9 +1,9 @@
 //! Shell app.
 //!
-//! Uses system controls: a read-only text area for output and a single-line
-//! text field for the command line. Enter runs the line. Built-in commands
-//! work on the volume relative to a current folder; `run`, `edit` and `files`
-//! start an app and wait for it to exit.
+//! Uses one terminal control that fills the window. Enter submits the input
+//! line; the host sends `Event::Input` and the line is read with
+//! `terminal_read`. Built-in commands work on the volume relative to a current
+//! folder; `run`, `edit` and `files` start an app and wait for it to exit.
 
 #![no_std]
 #![no_main]
@@ -11,28 +11,17 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::file::{FILE_LIST_HEADER_BYTES, list_entry_bytes};
 use sver_sdk::abi::syscall::{self, ERR_BAD_PATH, ERR_NOT_FOUND, ERR_TOO_SMALL, is_error};
-use sver_sdk::abi::ui::control_flag::{NO_FOCUS, READ_ONLY};
-use sver_sdk::abi::ui::control_kind::{COLUMN, TEXT_AREA, TEXT_FIELD};
-use sver_sdk::abi::ui::CONTROL_TEXT_MAX;
-use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::abi::ui::control_kind::TERMINAL;
+use sver_sdk::abi::ui::{TERMINAL_LINE_MAX, terminal_mode};
+use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 440;
 const WIN_H: u16 = 272;
-const ROOT_ID: u32 = 10;
-const OUT_ID: u32 = 1;
-const INPUT_ID: u32 = 2;
-const OUT_W: u16 = 432;
-const OUT_H: u16 = 242;
-const INPUT_H: u16 = 20;
-/// Visible columns in the output text area, with room for the scrollbar.
-const OUT_COLS: usize = 48;
-/// Visible rows in the output text area.
-const OUT_ROWS: usize = 15;
-/// Output buffer size in bytes: holds the last `OUT_ROWS` lines even when
-/// every cell is a multi-byte UTF-8 character.
-const OUT_MAX: usize = OUT_ROWS * (OUT_COLS * 4 + 1);
+const TERM_ID: u32 = 1;
+const TERM_W: u16 = 432;
+const TERM_H: u16 = 264;
 /// Largest file that `cat` prints, in bytes.
 const CAT_MAX: usize = 2048;
 /// Largest folder listing buffer, in bytes.
@@ -55,8 +44,8 @@ const HELP: &[&[u8]] = &[
 struct Shell {
     cwd: [u8; 255],
     cwd_len: usize,
-    out: [u8; OUT_MAX],
-    out_len: usize,
+    /// Window handle for terminal writes. 0 before the window exists.
+    window: u32,
 }
 
 fn trim_start(mut bytes: &[u8]) -> &[u8] {
@@ -85,58 +74,6 @@ fn trim(bytes: &[u8]) -> &[u8] {
     trim_end(trim_start(bytes))
 }
 
-/// Decode one UTF-8 scalar at `index`, or `None` for a bad byte.
-fn decode_utf8(bytes: &[u8], index: usize) -> Option<(u32, usize)> {
-    let first = bytes[index];
-    if first < 0x80 {
-        return Some((first as u32, 1));
-    }
-    let (len, minimum, mut code) = match first {
-        0xc2..=0xdf => (2, 0x80, (first & 0x1f) as u32),
-        0xe0..=0xef => (3, 0x800, (first & 0x0f) as u32),
-        0xf0..=0xf4 => (4, 0x10000, (first & 0x07) as u32),
-        _ => return None,
-    };
-    if index + len > bytes.len() {
-        return None;
-    }
-    for &byte in &bytes[index + 1..index + len] {
-        if byte & 0xc0 != 0x80 {
-            return None;
-        }
-        code = (code << 6) | (byte & 0x3f) as u32;
-    }
-    if code < minimum || code > 0x10ffff || (0xd800..=0xdfff).contains(&code) {
-        return None;
-    }
-    Some((code, len))
-}
-
-/// Width in 8-pixel cells of a code point, matching the wide CJK ranges.
-fn char_cells(code: u32) -> usize {
-    if matches!(
-        code,
-        0x1100..=0x115f
-            | 0x2329..=0x232a
-            | 0x2e80..=0x303e
-            | 0x3041..=0x33ff
-            | 0x3400..=0x4dbf
-            | 0x4e00..=0x9fff
-            | 0xa000..=0xa4cf
-            | 0xa960..=0xa97f
-            | 0xac00..=0xd7a3
-            | 0xf900..=0xfaff
-            | 0xfe10..=0xfe19
-            | 0xfe30..=0xfe6f
-            | 0xff01..=0xff60
-            | 0xffe0..=0xffe6
-    ) {
-        2
-    } else {
-        1
-    }
-}
-
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         bytes[offset],
@@ -163,90 +100,22 @@ impl Shell {
         Self {
             cwd: [0; 255],
             cwd_len: 0,
-            out: [0; OUT_MAX],
-            out_len: 0,
+            window: 0,
         }
     }
 
-    /// Width in cells of the unfinished last line in the output buffer.
-    fn col_cells(&self) -> usize {
-        let mut start = self.out_len;
-        while start > 0 && self.out[start - 1] != b'\n' {
-            start -= 1;
-        }
-        let mut index = start;
-        let mut cells = 0;
-        while index < self.out_len {
-            let (used, width) = match decode_utf8(&self.out[..self.out_len], index) {
-                Some((code, used)) => (used, char_cells(code)),
-                None => (1, 1),
-            };
-            cells += width;
-            index += used;
-        }
-        cells
-    }
-
-    /// Drop the oldest line from the output buffer.
-    fn drop_first_line(&mut self) {
-        let mut end = 0usize;
-        while end < self.out_len && self.out[end] != b'\n' {
-            end += 1;
-        }
-        if end == self.out_len {
-            self.out_len = 0;
-            return;
-        }
-        let rest = self.out_len - (end + 1);
-        for i in 0..rest {
-            self.out[i] = self.out[end + 1 + i];
-        }
-        self.out_len = rest;
-    }
-
-    fn append_byte(&mut self, byte: u8) {
-        if self.out_len >= OUT_MAX {
-            self.drop_first_line();
-        }
-        if self.out_len < OUT_MAX {
-            self.out[self.out_len] = byte;
-            self.out_len += 1;
+    fn write(&mut self, bytes: &[u8], mode: u32) {
+        if self.window != 0 {
+            let _ = syscall::terminal_write(self.window, TERM_ID, bytes, mode);
         }
     }
 
     fn newline(&mut self) {
-        self.append_byte(b'\n');
+        self.write(b"\n", 0);
     }
 
-    /// Append bytes, wrapping long lines at `OUT_COLS` cells. A UTF-8
-    /// character is never split across two lines.
     fn push(&mut self, bytes: &[u8]) {
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index] == b'\n' {
-                self.newline();
-                index += 1;
-                continue;
-            }
-            let (used, width, replacement) = match decode_utf8(bytes, index) {
-                Some((code, used)) => (used, char_cells(code), false),
-                None => (1, 1, true),
-            };
-            let col = self.col_cells();
-            if col > 0 && col + width > OUT_COLS {
-                self.newline();
-            }
-            if replacement {
-                for &byte in b"\xef\xbf\xbd" {
-                    self.append_byte(byte);
-                }
-            } else {
-                for &byte in &bytes[index..index + used] {
-                    self.append_byte(byte);
-                }
-            }
-            index += used;
-        }
+        self.write(bytes, 0);
     }
 
     fn line(&mut self, bytes: &[u8]) {
@@ -267,7 +136,7 @@ impl Shell {
         }
         while count > 0 {
             count -= 1;
-            self.append_byte(digits[count]);
+            self.push(&digits[count..count + 1]);
         }
     }
 
@@ -284,18 +153,6 @@ impl Shell {
         }
     }
 
-    /// Keep only the last `OUT_ROWS` lines and copy the text to the text area.
-    fn refresh(&mut self, window: &Window) {
-        let mut lines = self.out[..self.out_len]
-            .iter()
-            .filter(|&&byte| byte == b'\n')
-            .count();
-        while lines > OUT_ROWS {
-            self.drop_first_line();
-            lines -= 1;
-        }
-        let _ = window.control_set_text(OUT_ID, &self.out[..self.out_len]);
-    }
 
     /// Resolve `arg` against the current folder and normalize the path. The
     /// result never starts with `/`; the volume root is an empty path.
@@ -589,7 +446,7 @@ impl Shell {
             b"run" => self.cmd_run(rest),
             b"rm" => self.cmd_rm(rest),
             b"echo" => self.line(trim_end(trim_start(rest))),
-            b"clear" => self.out_len = 0,
+            b"clear" => self.write(b"", terminal_mode::CLEAR),
             b"exit" => syscall::exit(0),
             _ => {
                 self.push(b"unknown command: ");
@@ -598,21 +455,18 @@ impl Shell {
         }
     }
 
-    /// Read the command line, run it, and show the next prompt.
+    /// Read the submitted line, run it, and show the next prompt.
     fn command(&mut self, window: &Window) {
-        let mut buf = [0u8; CONTROL_TEXT_MAX];
-        let count = match window.control_get_text(INPUT_ID, &mut buf) {
-            Ok(count) => count.min(CONTROL_TEXT_MAX),
+        let mut buf = [0u8; TERMINAL_LINE_MAX];
+        let count = match window.terminal_read(TERM_ID, &mut buf) {
+            Ok(count) => count.min(TERMINAL_LINE_MAX),
             Err(_) => return,
         };
-        let _ = window.control_set_text(INPUT_ID, b"");
         let line = trim(&buf[..count]);
         if !line.is_empty() {
-            self.line(line);
             self.run_line(line);
         }
         self.prompt();
-        self.refresh(window);
     }
 }
 
@@ -628,18 +482,16 @@ pub extern "C" fn sver_main() -> ! {
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    // One column stacks the output area above the command line.
-    let root = ControlDesc::container(COLUMN, ROOT_ID, 4, 4, 432, OUT_H + 2 + INPUT_H, 0, 2);
-    let _ = window.control_set_desc(root, b"");
-    let _ = window.control_set_desc(
-        ControlDesc::child(TEXT_AREA | READ_ONLY | NO_FOCUS, OUT_ID, OUT_W, OUT_H, ROOT_ID),
-        b"",
-    );
-    let _ = window.control_set_desc(
-        ControlDesc::child(TEXT_FIELD, INPUT_ID, OUT_W, INPUT_H, ROOT_ID),
-        b"type a command",
-    );
-    // Draw the window background once; the host draws the controls.
+    shell.window = handle;
+    // One terminal control fills the window.
+    if window
+        .control_set(TERMINAL, TERM_ID, 4, 4, TERM_W, TERM_H, b"type a command")
+        .is_err()
+    {
+        syscall::exit(1);
+    }
+    let _ = window.control_focus(TERM_ID);
+    // Draw the window background once; the host draws the control.
     list.begin(handle);
     list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
     if list.submit().is_err() {
@@ -647,7 +499,6 @@ pub extern "C" fn sver_main() -> ! {
     }
     shell.line(b"seVer shell. Type help.");
     shell.prompt();
-    shell.refresh(&window);
     if window.present().is_err() {
         syscall::exit(1);
     }
@@ -657,8 +508,8 @@ pub extern "C" fn sver_main() -> ! {
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
-                Ok(Some(Event::Press { control, .. })) => {
-                    if control == INPUT_ID {
+                Ok(Some(Event::Input { control })) => {
+                    if control == TERM_ID {
                         shell.command(&window);
                         changed = true;
                     }
