@@ -30,10 +30,11 @@ use sver_vm::ui::{
     DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
     LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
     MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
-    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TERMINAL_HISTORY_MAX,
-    TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX, TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING,
-    UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind, event_slot_offset,
-    request, request_slot_offset, system_event, terminal_mode, text_mode, window_resize,
+    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, SET_THEME_ID_WORD,
+    TERMINAL_HISTORY_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
+    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind,
+    event_slot_offset, request, request_slot_offset, system_event, terminal_mode, text_mode,
+    window_resize,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
@@ -1787,18 +1788,6 @@ impl UiService {
         self.load_theme_art(bus, &theme_id);
     }
 
-    /// Read the active theme id from the settings file. A missing or bad file
-    /// means no theme.
-    fn read_theme_id(bus: &mut Bus) -> Vec<u8> {
-        let path = std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings");
-        match bus.ui_read(path, sver_vm::settings::SETTINGS_MAX) {
-            Ok(bytes) => sver_vm::settings::parse(&bytes)
-                .map(|settings| settings.theme_name().to_vec())
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
-    }
-
     /// Read one theme image file. A missing, oversized or bad file gives
     /// `None`.
     fn read_theme_image(bus: &mut Bus, id: &str, file: &str) -> Option<SviImage> {
@@ -2156,25 +2145,35 @@ impl UiService {
             }
             request::SET_THEME => {
                 let base = REQUEST_HEADER_WORDS;
+                let id_len = words[3] as usize;
                 let mut words16 = [0u32; 16];
                 words16.copy_from_slice(&words[base..base + 16]);
                 let mut value = 0u32;
-                if let Some(theme) = AbiTheme::from_words(&words16) {
-                    self.theme.apply_abi(&theme);
-                    let theme_id = Self::read_theme_id(bus);
-                    if theme_id != self.theme_art.id {
-                        self.load_theme_art(bus, &theme_id);
+                if id_len <= sver_vm::settings::THEME_NAME_MAX {
+                    let mut theme_id = vec![0u8; id_len];
+                    for (index, byte) in theme_id.iter_mut().enumerate() {
+                        let word = words[SET_THEME_ID_WORD + index / 4];
+                        *byte = (word >> ((index % 4) * 8)) as u8;
                     }
-                    let theme = self.theme;
-                    for window in self.windows.iter_mut() {
-                        if window.open {
-                            window.sync_outer(&theme);
+                    let id_valid = id_len == 0 || sver_vm::settings::valid_theme_name(&theme_id);
+                    if id_valid {
+                        if let Some(theme) = AbiTheme::from_words(&words16) {
+                            self.theme.apply_abi(&theme);
+                            if theme_id != self.theme_art.id {
+                                self.load_theme_art(bus, &theme_id);
+                            }
+                            let theme = self.theme;
+                            for window in self.windows.iter_mut() {
+                                if window.open {
+                                    window.sync_outer(&theme);
+                                }
+                            }
+                            self.clamp_windows(self.screen_width, self.screen_height);
+                            self.dirty = true;
+                            self.present_requested = true;
+                            value = 1;
                         }
                     }
-                    self.clamp_windows(self.screen_width, self.screen_height);
-                    self.dirty = true;
-                    self.present_requested = true;
-                    value = 1;
                 }
                 Reply { token: 0, value }
             }
@@ -2919,6 +2918,7 @@ impl UiService {
                             let len = format_decimal(u64::from(height), &mut answer);
                             &answer[..len]
                         }
+                        info::name::SVER_VERSION => env!("CARGO_PKG_VERSION").as_bytes(),
                         _ => info::NO_INFO,
                     }
                 } else {
@@ -15122,13 +15122,27 @@ mod tests {
         );
         assert_eq!(length, 4);
         assert_eq!(&stage_bytes(&machine, stage_addr, 4)[..], b"1000");
-        // Unknown names give NO INFO, and a short buffer is refused.
         let length = info_query(
             &mut machine,
             &mut ui,
             request_addr,
             stage_addr,
             2,
+            b"sver.version",
+            255,
+        );
+        assert_eq!(length as usize, env!("CARGO_PKG_VERSION").len());
+        assert_eq!(
+            &stage_bytes(&machine, stage_addr, length as usize)[..],
+            env!("CARGO_PKG_VERSION").as_bytes()
+        );
+        // Unknown names give NO INFO, and a short buffer is refused.
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            3,
             b"nope",
             255,
         );
@@ -15139,7 +15153,7 @@ mod tests {
             &mut ui,
             request_addr,
             stage_addr,
-            3,
+            4,
             b"host.width",
             2,
         );
@@ -17648,22 +17662,38 @@ mod tests {
         );
     }
 
+    /// Fill a `SET_THEME` request with a descriptor and theme id bytes.
+    fn set_theme_request(words: &mut [u32; REQUEST_WORDS], theme: &AbiTheme, id: &[u8]) {
+        for word in words.iter_mut() {
+            *word = 0;
+        }
+        words[0] = request::SET_THEME;
+        words[3] = id.len() as u32;
+        for (index, &word) in theme.to_words().iter().enumerate() {
+            words[REQUEST_HEADER_WORDS + index] = word;
+        }
+        for (index, &byte) in id.iter().enumerate() {
+            words[SET_THEME_ID_WORD + index / 4] |= u32::from(byte) << ((index % 4) * 8);
+        }
+    }
+
     #[test]
-    fn service_set_theme_reloads_art_when_settings_theme_id_changes() {
+    fn service_set_theme_uses_request_theme_id() {
         let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
         machine.bus.set_host_files(Box::new(test_theme_files()));
         let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 40, 30, 0);
         assert_ne!(handle, 0);
         ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(5));
-        // A new settings file selects theme test2; SET_THEME reloads its art.
+        // A SET_THEME request with the id of theme test2 loads its art, even
+        // though the settings file still says theme=test.
         let focus = gray_svi(8, 22, |_, _| 4);
         let unfocused = gray_svi(8, 22, |_, _| 3);
         let close = gray_svi(36, 12, |_, _| 2);
         let files = MockFiles {
             dirs: vec!["themes".to_string(), "themes/test2".to_string()],
             files: vec![
-                ("settings".to_string(), b"theme=test2\n".to_vec()),
+                ("settings".to_string(), b"theme=test\n".to_vec()),
                 (
                     "themes/test2/manifest".to_string(),
                     b"frame_focus=f.svi 2,16,4,4\nframe_unfocused=u.svi 2,16,4,4\nclose_focus=c.svi\nclose_unfocused=c.svi\n".to_vec(),
@@ -17676,12 +17706,10 @@ mod tests {
         };
         machine.bus.set_host_files(Box::new(files));
         let mut words = [0u32; REQUEST_WORDS];
-        words[0] = request::SET_THEME;
-        for (index, &word) in AbiTheme::default().to_words().iter().enumerate() {
-            words[REQUEST_HEADER_WORDS + index] = word;
-        }
+        set_theme_request(&mut words, &AbiTheme::default(), b"test2");
         write_request(&mut machine, request_addr, 1, &words);
         let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
         assert_eq!(ui.theme_art.id, b"test2");
         ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(4));
@@ -17692,7 +17720,7 @@ mod tests {
         let files = MockFiles {
             dirs: vec!["themes".to_string(), "themes/test2".to_string()],
             files: vec![
-                ("settings".to_string(), b"theme=test2\n".to_vec()),
+                ("settings".to_string(), b"theme=test\n".to_vec()),
                 (
                     "themes/test2/manifest".to_string(),
                     b"frame_focus=f.svi 2,16,4,4\nframe_unfocused=u.svi 2,16,4,4\nclose_focus=c.svi\nclose_unfocused=c.svi\n".to_vec(),
@@ -17708,6 +17736,18 @@ mod tests {
         let _ = ui.service(&mut machine.bus, 0);
         ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(4));
+        // An empty id drops the art and returns to the flat look.
+        set_theme_request(&mut words, &AbiTheme::default(), b"");
+        write_request(&mut machine, request_addr, 3, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        assert!(ui.theme_art.id.is_empty());
+        assert!(ui.theme_art.frames.is_none());
+        // A bad theme id is rejected and leaves the theme alone.
+        set_theme_request(&mut words, &AbiTheme::default(), b"bad id");
+        write_request(&mut machine, request_addr, 4, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 0);
     }
 
     #[test]

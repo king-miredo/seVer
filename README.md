@@ -18,7 +18,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
   - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
-  - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
+  - `apps/settings/` - settings app: pages for Display, Desktop & Theme, Apps and About, with preview, keep, revert and reset.
   - `apps/shell/` - shell app: one terminal control for output and command input, with built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
@@ -525,9 +525,10 @@ manifest lives in the app source folder and is copied on build and install.
 `sver app build` checks the icon and copies it into `dist/apps/<id>/`.
 
 A bitmap theme is a folder `<volume>/themes/<id>/` with a `manifest` and
-SVI1 art files. Set `theme=<id>` in the volume `settings` file to use it.
-The stock `classic` theme lives in `themes/classic/`; the image build copies
-it into the image volume, and the default settings has no theme, so the flat
+SVI1 art files. Set `theme=<id>` in the volume `settings` file, or pick it
+from the theme list on the Settings `Desktop & Theme` page, to use it. The
+stock `classic` theme lives in `themes/classic/`; the image build copies it
+into the image volume, and the default settings has no theme, so the flat
 look stays the default. See `DESIGN.md` for the manifest keys and image
 format.
 
@@ -635,21 +636,33 @@ text `mode=gray` or `mode=color`, `ramp=rrggbb,rrggbb[,rrggbb]`, `width=N`,
 `height=N` and `scale=N`) and sets the screen size, scale, mode and palette
 before apps start; a missing or bad file means 640x360 at scale 1, gray mode
 and a black-to-white palette. `--color` and `--gray` override the mode for one
-run without changing the file. Settings shows a screen mode label,
-`Gray` and `Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields (blank
-`Mid` means two colors), a palette strip, a `Test colors` row of fixed RGB
-swatches, `Size` width and height fields, a `Scale` field, a `now WxH xS`
-label for the size and scale in use, `Preview`, `Apply`, `Undo` and `Reset`
-buttons and a status label. The swatches show their colors in color mode and
-gray levels in gray mode, so the active mode is easy to see. `Preview` shows
-the palette for 10 seconds and then the kernel restores the previous palette.
-`Apply` sets the size, scale, mode and palette at once and saves them; the
-size and scale change at once with no restart. Width and height are 640 to
-8192 and the scale is 1 to 8. If the requested size does not fit the host
-screen at scale 1, `Apply` changes nothing and shows `does not fit on this
+run without changing the file. Settings has one window with four pages. The
+`Display`, `Desktop & Theme`, `Apps` and `About` buttons at the top switch
+pages. The bottom row has `Preview`, `Keep`, `Revert`, `Reset` and a status
+label. The `Display` page has `Gray` and `Color` radio buttons in one group,
+`Dark`, `Mid` and `Light` hex color fields (blank `Mid` means two colors), a
+palette strip, a `Test colors` row of fixed RGB swatches, `Size` width and
+height fields, a `Scale` field and a `now WxH xS` label for the size and scale
+in use. The swatches show their colors in color mode and gray levels in gray
+mode, so the active mode is easy to see. The `Desktop & Theme` page has a
+theme list filled from the folders in `themes/` with `(none)` first, and
+fields for the desktop color, border width, title bar height, task bar height
+and the other theme color keys. Color fields take a gray level 0 to 15 or six
+hex digits. The `Apps` page lists installed apps with their id and requested
+`perm` names; it is read-only until capabilities exist. The `About` page shows
+the seVer version, screen facts, RAM size, process slots and host screen size.
+`Preview` shows the palette, desktop, theme colors, sizes and theme folder art
+for 10 seconds and then the kernel restores the saved values. Edits during a
+preview stay un-previewed until you click `Preview` again. `Keep` applies
+mode, size, scale, palette, desktop and theme and saves them to `settings`;
+the size and scale change at once with no restart. Width and height are 640
+to 8192 and the scale is 1 to 8. If the requested size does not fit the host
+screen at scale 1, `Keep` changes nothing and shows `does not fit on this
 screen`; when the host lowers the scale to fit, the `now` label shows the
-scale in use. `Undo` drops unapplied edits; `Reset` puts the defaults into
-the fields without applying them. The task bar at the bottom has a `seVer`
+scale in use. `Revert` restores the saved look and loads the saved values into
+the fields. When a preview runs out, the look returns to the saved values and
+the fields stay as typed. `Reset` puts the defaults into the fields without
+applying them. The task bar at the bottom has a `seVer`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and
 click the `x` close box to close it. Editor has a `File` menu bar with `Open`, `Save`, `Save as` and `Close`. Click `File` to open

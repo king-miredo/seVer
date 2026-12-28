@@ -895,16 +895,30 @@ pub fn terminal_read(window: u32, id: u32, buf: &mut [u8]) -> u32 {
     )
 }
 
-/// Apply a 16-word theme descriptor. Returns 0 or an error.
+/// Apply a 16-word theme descriptor and a theme folder id. Returns 0 or an
+/// error. An empty id means no theme art.
 #[cfg(target_arch = "riscv32")]
-pub fn theme_set(theme: &[u32; crate::settings::THEME_WORDS]) -> u32 {
-    call(THEME_SET, theme.as_ptr() as u32, 0, 0, 0)
+pub fn theme_set(theme: &[u32; crate::settings::THEME_WORDS], id: &[u8]) -> u32 {
+    call(
+        THEME_SET,
+        theme.as_ptr() as u32,
+        id.as_ptr() as u32,
+        id.len() as u32,
+        0,
+    )
 }
 
-/// Show a 16-word theme descriptor as a preview. Returns 0 or an error.
+/// Show a 16-word theme descriptor and a theme folder id as a preview.
+/// Returns 0 or an error. An empty id means no theme art.
 #[cfg(target_arch = "riscv32")]
-pub fn theme_preview(theme: &[u32; crate::settings::THEME_WORDS]) -> u32 {
-    call(THEME_PREVIEW, theme.as_ptr() as u32, 0, 0, 0)
+pub fn theme_preview(theme: &[u32; crate::settings::THEME_WORDS], id: &[u8]) -> u32 {
+    call(
+        THEME_PREVIEW,
+        theme.as_ptr() as u32,
+        id.as_ptr() as u32,
+        id.len() as u32,
+        0,
+    )
 }
 
 #[cfg(target_arch = "riscv32")]

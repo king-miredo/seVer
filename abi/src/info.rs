@@ -40,6 +40,9 @@ pub mod name {
     /// Usable host screen height in physical pixels, 0 when unknown. Answered
     /// by the runner. Format: decimal.
     pub const HOST_HEIGHT: &[u8] = b"host.height";
+    /// seVer version string (the runner package version, for example
+    /// `0.1.0`). Answered by the runner.
+    pub const SVER_VERSION: &[u8] = b"sver.version";
 }
 
 #[cfg(test)]
@@ -48,7 +51,7 @@ mod tests {
 
     #[test]
     fn names_fit_the_limit_and_are_distinct() {
-        let names: [&[u8]; 12] = [
+        let names: [&[u8]; 13] = [
             name::SCREEN_WIDTH,
             name::SCREEN_HEIGHT,
             name::SCREEN_SCALE,
@@ -61,6 +64,7 @@ mod tests {
             name::CPU_BUSY_MS,
             name::HOST_WIDTH,
             name::HOST_HEIGHT,
+            name::SVER_VERSION,
         ];
         for (index, &entry) in names.iter().enumerate() {
             assert!(!entry.is_empty());

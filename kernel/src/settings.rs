@@ -7,7 +7,9 @@
 
 use core::cell::UnsafeCell;
 
-use sver_abi::settings::{self as abi_settings, SETTINGS_MAX, THEME_WORDS};
+use sver_abi::settings::{
+    self as abi_settings, SETTINGS_MAX, THEME_NAME_MAX, THEME_WORDS, valid_theme_name,
+};
 use sver_abi::syscall::{ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_NO_FIT, is_error};
 use sver_abi::{
     DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY, DISPLAY_PRESENT,
@@ -53,15 +55,20 @@ pub(crate) struct Preview {
     pub(crate) until: u64,
 }
 
-/// The current theme descriptor and an optional preview waiting to revert.
+/// The current theme descriptor and theme folder id, and an optional preview
+/// waiting to revert.
 struct ThemeState {
     current: [u32; THEME_WORDS],
+    current_id: [u8; THEME_NAME_MAX],
+    current_id_len: usize,
     preview: Option<ThemePreview>,
 }
 
 #[derive(Clone, Copy)]
 struct ThemePreview {
     saved: [u32; THEME_WORDS],
+    saved_id: [u8; THEME_NAME_MAX],
+    saved_id_len: usize,
     until: u64,
 }
 
@@ -72,6 +79,8 @@ unsafe impl Sync for ThemeCell {}
 
 static THEME: ThemeCell = ThemeCell(UnsafeCell::new(ThemeState {
     current: abi_settings::Theme::default().to_words(),
+    current_id: [0; THEME_NAME_MAX],
+    current_id_len: 0,
     preview: None,
 }));
 
@@ -239,15 +248,25 @@ pub(crate) fn load_at_boot() {
     }
     let state = theme_state();
     state.current = settings.theme.to_words();
+    state.current_id = settings.theme_name;
+    state.current_id_len = settings.theme_name_len;
     state.preview = None;
     apply_boot_geometry(&settings);
 }
 
-/// Copy and validate a 16-word theme descriptor from user memory.
-fn copy_theme(root_pa: u32, ptr: u32) -> Option<[u32; THEME_WORDS]> {
+/// A validated theme call: the 16-word descriptor and the theme folder id.
+struct ThemeRequest {
+    words: [u32; THEME_WORDS],
+    id: [u8; THEME_NAME_MAX],
+    id_len: usize,
+}
+
+/// Copy and validate a 16-word theme descriptor and theme id from user memory.
+/// A length of 0 means no theme art.
+fn copy_theme_request(root_pa: u32, ptr: u32, id_ptr: u32, id_len: u32) -> Result<ThemeRequest, u32> {
     let mut bytes = [0u8; THEME_WORDS * 4];
     if !copy_user_bytes(root_pa, ptr, bytes.len() as u32, bytes.as_mut_ptr()) {
-        return None;
+        return Err(ERR_BAD_BUFFER);
     }
     let mut words = [0u32; THEME_WORDS];
     for (index, word) in words.iter_mut().enumerate() {
@@ -259,60 +278,73 @@ fn copy_theme(root_pa: u32, ptr: u32) -> Option<[u32; THEME_WORDS]> {
             bytes[offset + 3],
         ]);
     }
-    abi_settings::Theme::from_words(&words)?;
-    Some(words)
-}
-
-/// Apply a theme descriptor on the host. Returns 0 or an error.
-fn apply_host_theme(words: &[u32; THEME_WORDS]) -> u32 {
-    crate::window::set_theme(words)
-}
-
-/// `theme_set` syscall. Applies the theme and cancels any preview.
-pub(crate) fn set_theme(root_pa: u32, ptr: u32) -> u32 {
-    let words = match copy_theme(root_pa, ptr) {
-        Some(words) => words,
-        None => {
-            // Tell a bad buffer apart from a bad value.
-            let mut probe = [0u8; 4];
-            if !copy_user_bytes(root_pa, ptr, 4, probe.as_mut_ptr()) {
-                return ERR_BAD_BUFFER;
-            }
-            return ERR_BAD_COMMAND;
+    if abi_settings::Theme::from_words(&words).is_none() {
+        return Err(ERR_BAD_COMMAND);
+    }
+    if id_len as usize > THEME_NAME_MAX {
+        return Err(ERR_BAD_COMMAND);
+    }
+    let mut id = [0u8; THEME_NAME_MAX];
+    if id_len > 0 {
+        if !copy_user_bytes(root_pa, id_ptr, id_len, id.as_mut_ptr()) {
+            return Err(ERR_BAD_BUFFER);
         }
+        if !valid_theme_name(&id[..id_len as usize]) {
+            return Err(ERR_BAD_COMMAND);
+        }
+    }
+    Ok(ThemeRequest {
+        words,
+        id,
+        id_len: id_len as usize,
+    })
+}
+
+/// Apply a theme descriptor and id on the host. Returns 0 or an error.
+fn apply_host_theme(words: &[u32; THEME_WORDS], id: &[u8]) -> u32 {
+    crate::window::set_theme(words, id)
+}
+
+/// `theme_set` syscall. Applies the theme descriptor and id and cancels any
+/// preview.
+pub(crate) fn set_theme(root_pa: u32, ptr: u32, id_ptr: u32, id_len: u32) -> u32 {
+    let request = match copy_theme_request(root_pa, ptr, id_ptr, id_len) {
+        Ok(request) => request,
+        Err(error) => return error,
     };
-    let result = apply_host_theme(&words);
+    let result = apply_host_theme(&request.words, &request.id[..request.id_len]);
     if result == 0 {
         let state = theme_state();
-        state.current = words;
+        state.current = request.words;
+        state.current_id = request.id;
+        state.current_id_len = request.id_len;
         state.preview = None;
     }
     result
 }
 
-/// `theme_preview` syscall. The first preview saves the current theme; later
-/// previews keep that saved theme and move the deadline.
-pub(crate) fn preview_theme(root_pa: u32, ptr: u32) -> u32 {
-    let words = match copy_theme(root_pa, ptr) {
-        Some(words) => words,
-        None => {
-            let mut probe = [0u8; 4];
-            if !copy_user_bytes(root_pa, ptr, 4, probe.as_mut_ptr()) {
-                return ERR_BAD_BUFFER;
-            }
-            return ERR_BAD_COMMAND;
-        }
+/// `theme_preview` syscall. The first preview saves the current theme
+/// descriptor and id; later previews keep that saved theme and move the
+/// deadline.
+pub(crate) fn preview_theme(root_pa: u32, ptr: u32, id_ptr: u32, id_len: u32) -> u32 {
+    let request = match copy_theme_request(root_pa, ptr, id_ptr, id_len) {
+        Ok(request) => request,
+        Err(error) => return error,
     };
-    let result = apply_host_theme(&words);
+    let result = apply_host_theme(&request.words, &request.id[..request.id_len]);
     if result == 0 {
         let state = theme_state();
-        let saved = match state.preview {
-            Some(preview) => preview.saved,
-            None => state.current,
+        let (saved, saved_id, saved_id_len) = match state.preview {
+            Some(preview) => (preview.saved, preview.saved_id, preview.saved_id_len),
+            None => (state.current, state.current_id, state.current_id_len),
         };
-        state.current = words;
+        state.current = request.words;
+        state.current_id = request.id;
+        state.current_id_len = request.id_len;
         state.preview = Some(ThemePreview {
             saved,
+            saved_id,
+            saved_id_len,
             until: now_millis() + abi_settings::PREVIEW_SECONDS * 1000,
         });
     }
@@ -342,8 +374,13 @@ fn check_theme_preview() {
         return;
     };
     if now_millis() >= preview.until {
-        crate::window::set_theme_nowait(&preview.saved);
+        crate::window::set_theme_nowait(
+            &preview.saved,
+            &preview.saved_id[..preview.saved_id_len],
+        );
         state.current = preview.saved;
+        state.current_id = preview.saved_id;
+        state.current_id_len = preview.saved_id_len;
         state.preview = None;
     }
 }
@@ -351,8 +388,10 @@ fn check_theme_preview() {
 fn cancel_theme_preview() {
     let state = theme_state();
     if let Some(preview) = state.preview.take() {
-        let _ = apply_host_theme(&preview.saved);
+        let _ = apply_host_theme(&preview.saved, &preview.saved_id[..preview.saved_id_len]);
         state.current = preview.saved;
+        state.current_id = preview.saved_id;
+        state.current_id_len = preview.saved_id_len;
     }
 }
 

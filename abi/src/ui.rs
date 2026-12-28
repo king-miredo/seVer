@@ -68,7 +68,7 @@ pub const EVENT_WORDS: usize = 8;
 pub const TITLE_MAX: usize = 31;
 
 /// Largest number of controls in one window.
-pub const CONTROL_MAX: usize = 32;
+pub const CONTROL_MAX: usize = 64;
 /// Largest control label or text length in bytes. Text areas use
 /// `TEXT_AREA_TEXT_MAX` instead.
 pub const CONTROL_TEXT_MAX: usize = 255;
@@ -392,9 +392,15 @@ pub mod request {
     /// writes the text there and replies with its byte count, `ERR_TOO_SMALL`
     /// when the text does not fit, or `ERR_IO` on failure.
     pub const CLIP_GET: u32 = 20;
-    /// Apply a theme descriptor from word `REQUEST_HEADER_WORDS` (16 words).
-    /// The kernel validates the descriptor and handles the preview timer. The
-    /// host applies the theme and replies 1 when it accepted it.
+    /// Apply a theme descriptor and a theme folder id. Data words
+    /// `REQUEST_HEADER_WORDS` to `REQUEST_HEADER_WORDS + 15` hold the 16-word
+    /// descriptor, `arg0` is the theme id byte length (0 to 63), and data
+    /// words from `SET_THEME_ID_WORD` hold the id bytes, little-endian inside
+    /// each word. The kernel validates the descriptor and id and handles the
+    /// preview timer. The host applies the theme, loads the art for the id
+    /// when it differs from the loaded id, and replies 1 when it accepted it
+    /// or 0 when it rejected the descriptor or id. An empty id means no art
+    /// and the flat look.
     pub const SET_THEME: u32 = 21;
     /// Ask the host for the time to the next frame draw window. A window is
     /// the `FRAME_MARGIN_MS` milliseconds before a frame deadline. The host
@@ -459,6 +465,11 @@ pub const CONTROL_SET_PADDING_WORD: usize = REQUEST_HEADER_WORDS + 2;
 pub const CONTROL_SET_SPACING_WORD: usize = REQUEST_HEADER_WORDS + 3;
 /// Request data word index of the anchors in `CONTROL_SET`.
 pub const CONTROL_SET_ANCHORS_WORD: usize = REQUEST_HEADER_WORDS + 4;
+
+/// Number of data words of the theme descriptor in `SET_THEME`.
+pub const SET_THEME_WORDS: usize = 16;
+/// Request data word index of the theme folder id bytes in `SET_THEME`.
+pub const SET_THEME_ID_WORD: usize = REQUEST_HEADER_WORDS + SET_THEME_WORDS;
 
 /// Time before a frame deadline at which the draw window opens, in
 /// milliseconds.

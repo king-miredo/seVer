@@ -713,19 +713,26 @@ mod imp {
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
-        /// Apply a 16-word theme descriptor live and cancel any preview.
-        pub fn theme_set(&self, theme: &[u32; sver_abi::settings::THEME_WORDS]) -> Result<(), u32> {
-            let result = syscall::theme_set(theme);
+        /// Apply a 16-word theme descriptor and a theme folder id live and
+        /// cancel any preview. An empty id means no theme art.
+        pub fn theme_set(
+            &self,
+            theme: &[u32; sver_abi::settings::THEME_WORDS],
+            id: &[u8],
+        ) -> Result<(), u32> {
+            let result = syscall::theme_set(theme, id);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
-        /// Show a 16-word theme descriptor as a preview. The kernel restores
-        /// the saved theme after 10 seconds or when the app exits.
+        /// Show a 16-word theme descriptor and a theme folder id as a
+        /// preview. The kernel restores the saved theme and id after 10
+        /// seconds or when the app exits. An empty id means no theme art.
         pub fn theme_preview(
             &self,
             theme: &[u32; sver_abi::settings::THEME_WORDS],
+            id: &[u8],
         ) -> Result<(), u32> {
-            let result = syscall::theme_preview(theme);
+            let result = syscall::theme_preview(theme, id);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 

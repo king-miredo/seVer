@@ -13,10 +13,11 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - Runner, VM, kernel and apps work. Tests: 120 runner, 31 ABI, VM and SDK
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
-- Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
-  key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
-  (terminal control and focus fixes) and 6 (bitmap themes) are done. Next is
-  plan step 7 and the rest of the agreed plan below.
+- Milestone 11 (usability plan) items 1-7 and 9 are done. Plan steps 1 (F1
+  launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
+  (terminal control and focus fixes), 6 (bitmap themes) and 8 (Settings pages)
+  are done. Plan step 7 (window menu and zoom) is deferred. Next are plan
+  step 9 (capabilities) and the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
@@ -90,7 +91,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [x] 6. Shell, Files and Editor redo on the layout kit and file dialog; Editor save prompt and line wrap; file dialog caret, selection and `New folder`. Verified by tests and Xvfb runs.
 - [x] 7. Launcher on F1, manifest `category` and `icon`, stock icons, `seVer` menu with Settings, About and Quit, graceful Quit. Verified by tests, `build-all-image.sh` and an Xvfb run.
 - [ ] 8. Window menu and per-window integer zoom (1x to 4x, only zooms that fit above the task bar); mouse input maps back to client coordinates.
-- [ ] 9. One Settings app with pages Display, Desktop & Theme, Apps and About; Keep/Revert preview after 10 seconds; Monitor stays its own app.
+- [x] 9. One Settings app with pages Display, Desktop & Theme, Apps and About; Preview/Keep/Revert preview after 10 seconds; Monitor stays its own app. Verified by runner and ABI tests, app and C builds, image build and Xvfb runs (pages, theme preview, edit during preview, timeout revert, Keep and About).
 - [ ] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page.
 - There is no Alt+Tab (by choice).
 
@@ -106,7 +107,7 @@ details stay in `DESIGN.md`.
 - [x] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Verified by runner and ABI tests, the kernel build, C example build, image build and an Xvfb run.
 - [x] 6. Bitmap themes and their art: SVI1 theme images, theme manifest, 9-cell window frames and close box art with flat fallback, dialogs on the same frames, one stock `classic` theme; task bar and menu bar bitmaps later. No new ABI. Verified by runner and ABI tests, the image build and an Xvfb run.
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
-- [ ] 8. Milestone 11 item 9: Settings pages. One `settings` app with page buttons for Display, Desktop & Theme, Apps and About; shared Preview/Keep/Revert/Reset with 10-second revert; `theme_set` (50) and `theme_preview` (51) carry the theme folder id; Apps page read-only; `sver.version` info name; About facts. Needs a small ABI addition (theme id in the two theme calls and in `request::SET_THEME`, new info name), C headers and one C example in the same commit.
+- [x] 8. Milestone 11 item 9: Settings pages. One `settings` app with page buttons for Display, Desktop & Theme, Apps and About; shared Preview/Keep/Revert/Reset with 10-second revert; theme list from `themes/`; `theme_set` (50) and `theme_preview` (51) carry the theme folder id; Apps page read-only; `sver.version` info name; About facts; `CONTROL_MAX` raised to 64 controls per window. Small ABI addition (theme id in the two theme calls and in `request::SET_THEME`, new info name); C headers and the `theme-app` C example updated. Verified by runner and ABI tests, kernel, app and C builds, image build and Xvfb runs.
 - [ ] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
 - [ ] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
@@ -115,7 +116,7 @@ details stay in `DESIGN.md`.
 
 Open notes (not scheduled as steps):
 
-- UI consistency (one host dialog helper and one style pass) goes with the Settings pages or after them.
+- UI consistency (one host dialog helper and one style pass) goes after the Settings pages.
 - Shared controls: the file dialog list and scrollbar use the same draw path as list and scroll area controls.
 - Host launcher and packaging: `sver run` (with env or folder), `sver install <app> <volume>` and `sver pack <folder> <image>`, later a desktop entry.
 - Task bar overflow: when the task bar has too many window buttons, show a `...` button that opens a list of the remaining windows.
@@ -130,4 +131,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 7 (item 8: window menu and per-window zoom), then item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 9 (item 10: capabilities), with plan step 7 (item 8: window menu and per-window zoom) deferred. Host window placement is deferred. Pi Zero runs are lower priority now.

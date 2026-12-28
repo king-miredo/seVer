@@ -282,14 +282,18 @@ static inline uint32_t sver_file_dialog_path(uint32_t window, char *buf, uint32_
                         (uint32_t)(uintptr_t)buf, len, 0u);
 }
 
-/* Apply a 16-word theme descriptor live and cancel any preview. */
-static inline uint32_t sver_theme_set(const uint32_t theme[16]) {
-    return sver_syscall(SVER_SYSCALL_THEME_SET, (uint32_t)(uintptr_t)theme, 0u, 0u, 0u);
+/* Apply a 16-word theme descriptor and a theme folder id live and cancel any
+   preview. An empty id (len 0) means no theme art. */
+static inline uint32_t sver_theme_set(const uint32_t theme[16], sver_str id) {
+    return sver_syscall(SVER_SYSCALL_THEME_SET, (uint32_t)(uintptr_t)theme,
+                        (uint32_t)(uintptr_t)id.ptr, id.len, 0u);
 }
 
-/* Show a 16-word theme descriptor as a preview. */
-static inline uint32_t sver_theme_preview(const uint32_t theme[16]) {
-    return sver_syscall(SVER_SYSCALL_THEME_PREVIEW, (uint32_t)(uintptr_t)theme, 0u, 0u, 0u);
+/* Show a 16-word theme descriptor and a theme folder id as a preview. An
+   empty id (len 0) means no theme art. */
+static inline uint32_t sver_theme_preview(const uint32_t theme[16], sver_str id) {
+    return sver_syscall(SVER_SYSCALL_THEME_PREVIEW, (uint32_t)(uintptr_t)theme,
+                        (uint32_t)(uintptr_t)id.ptr, id.len, 0u);
 }
 
 /* Set the window menu bar from a packed definition. An empty slice clears it. */

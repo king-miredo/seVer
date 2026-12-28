@@ -728,8 +728,8 @@ fn handle_syscall(frame: *mut TrapFrame) {
         TERMINAL_READ => {
             window::terminal_read(current, root_pa(state, current), arg0, arg1, arg2, arg3)
         }
-        THEME_SET => settings::set_theme(root_pa(state, current), arg0),
-        THEME_PREVIEW => settings::preview_theme(root_pa(state, current), arg0),
+        THEME_SET => settings::set_theme(root_pa(state, current), arg0, arg1, arg2),
+        THEME_PREVIEW => settings::preview_theme(root_pa(state, current), arg0, arg1, arg2),
         DIALOG_REQUEST => window::dialog_request(
             current,
             root_pa(state, current),

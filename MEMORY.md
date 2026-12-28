@@ -90,9 +90,11 @@ as the change that makes a note stale.
   leaves it zero for other requests.
 - `runner/src/ui.rs` keeps chrome sizes and colors in `Theme`. Old runner
   tests assume border 1 and set `ui.theme.border_w = 1`. `load_theme` reads
-  `settings` at boot through `bus.ui_read`; `SET_THEME` applies a validated
-  16-word theme live, re-reads the settings `theme` key and reloads art only
-  when the id changes, then resyncs window outer sizes. Window geometry
+  `settings` at boot through `bus.ui_read`; `SET_THEME` (21) applies a
+  validated 16-word theme descriptor and theme folder id live (id length in
+  header `arg0`, id bytes from data word `SET_THEME_ID_WORD` = 24,
+  little-endian), reloads art only when the id changes, and resyncs window
+  outer sizes. The host does not read `settings` during `SET_THEME`. Window geometry
   helpers take `&Theme` and use `Theme::left/right/top/bottom` (frame art
   geometry when loaded, else `border_w`/`title_h`); the resize hit zone is
   `RESIZE_ZONE` 4 px inside the outer rectangle, not tied to the border width.
@@ -108,6 +110,16 @@ as the change that makes a note stale.
   copied by `scripts/build-all-image.sh`; default settings keeps `theme`
   empty. Close hover/press redraws are triggered in `poll_mouse_sample` with
   `pointer_on_close_box`.
+- Theme calls: `theme_set` (50) and `theme_preview` (51) take the 16-word
+  descriptor in `a0`, the theme id address in `a1` and id length in `a2`
+  (0 to 63, 0 = no art). The kernel validates the id with `valid_theme_name`,
+  keeps it with the theme state and restores both descriptor and id on
+  preview timeout or app exit. Settings writes `settings` on `Keep` and calls
+  the theme calls with the pending id. `sver.version` is answered by the
+  runner with its `CARGO_PKG_VERSION`; the About box and Settings About page
+  use it.
+- In UI tests, `info_query` and `write_request` tokens must go up in order
+  across calls in one test (0, 1, 2, ...); a repeated or lower token hangs.
 - In tests, a mouse drag must call `bus.set_mouse` as well as
   `push_mouse_sample`, or the trailing `ui_mouse()` sample clears the drag or
   resize state.
@@ -126,6 +138,9 @@ as the change that makes a note stale.
   most `TERMINAL_LINE_MAX` (1024). Output text rejects control characters
   other than newline and tab. Ctrl+Tab inserts a literal tab in text fields,
   text areas and terminals; paste keeps tab bytes in those controls.
+  `CONTROL_MAX` is 64 controls per window; a Settings page with many
+  label/field pairs needs more than the old 32. The host ignores a failed
+  `control_set` unless the app checks the result.
 - UI tests use `MockFiles` (open/read/close with `handles: Vec<(usize, usize)>`).
   Two tests still build it with `handles: Vec::new()`.
 - Host file dialog button ids: 0 primary, 1 Cancel, 2 New folder; overwrite

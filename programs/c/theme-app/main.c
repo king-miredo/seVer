@@ -107,7 +107,7 @@ int main(void) {
                 (void)sver_rgb_picker(window, sver_cstr("RGB color"),
                                       sver_cstr("Pick a color"), sver_rgb(255u, 0u, 0u));
             } else if (record[0] == SVER_EVENT_PRESS && record[1] == PREVIEW_ID) {
-                (void)sver_theme_preview(theme);
+                (void)sver_theme_preview(theme, sver_cstr(""));
                 show_value(window, LABEL_ID, "Slider: ", level);
                 changed = 1;
             } else if (record[0] == SVER_EVENT_DIALOG) {

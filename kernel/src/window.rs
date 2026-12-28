@@ -25,6 +25,7 @@ use sver_abi::ui::{
     FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
     TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
+    SET_THEME_ID_WORD,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
     UI_EVENT_RING, UI_REQUEST_RING, control_flag, control_kind, request, system_event,
     terminal_mode, text_mode, window_resize,
@@ -1250,13 +1251,24 @@ pub fn terminal_read(
     reply
 }
 
-/// Apply a validated 16-word theme descriptor on the host. Returns 0 or an
-/// error.
-pub fn set_theme(words: &[u32; THEME_WORDS]) -> u32 {
-    let mut request = request_header(request::SET_THEME, 0, 0, 0, 0, 0, 0);
+/// Build a `SET_THEME` request from a validated 16-word theme descriptor and
+/// theme folder id. The id length goes in header `arg0`; the id bytes start
+/// at data word `SET_THEME_ID_WORD`, little-endian inside each word.
+fn theme_request(words: &[u32; THEME_WORDS], id: &[u8]) -> [u32; REQUEST_WORDS] {
+    let mut request = request_header(request::SET_THEME, 0, 0, id.len() as u32, 0, 0, 0);
     for (index, &word) in words.iter().enumerate() {
         request[REQUEST_HEADER_WORDS + index] = word;
     }
+    for (index, &byte) in id.iter().enumerate() {
+        request[SET_THEME_ID_WORD + index / 4] |= u32::from(byte) << ((index % 4) * 8);
+    }
+    request
+}
+
+/// Apply a validated 16-word theme descriptor and theme folder id on the
+/// host. Returns 0 or an error.
+pub fn set_theme(words: &[u32; THEME_WORDS], id: &[u8]) -> u32 {
+    let request = theme_request(words, id);
     if post_and_wait(&request) == 1 {
         0
     } else {
@@ -1264,14 +1276,11 @@ pub fn set_theme(words: &[u32; THEME_WORDS]) -> u32 {
     }
 }
 
-/// Send a validated theme descriptor to the host without waiting for the
-/// reply. Used by the timer interrupt to restore an expired preview.
-pub fn set_theme_nowait(words: &[u32; THEME_WORDS]) {
-    let mut request = request_header(request::SET_THEME, 0, 0, 0, 0, 0, 0);
-    for (index, &word) in words.iter().enumerate() {
-        request[REQUEST_HEADER_WORDS + index] = word;
-    }
-    post_request(&request);
+/// Send a validated theme descriptor and theme folder id to the host without
+/// waiting for the reply. Used by the timer interrupt to restore an expired
+/// preview.
+pub fn set_theme_nowait(words: &[u32; THEME_WORDS], id: &[u8]) {
+    post_request(&theme_request(words, id));
 }
 
 /// Set the menu bar of the window owned by `owner` from the user bytes at
