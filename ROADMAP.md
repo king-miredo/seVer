@@ -8,14 +8,15 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-27)
+## Current status (2026-12-28)
 
 - Runner, VM, kernel and apps work. Tests: 109 runner, 31 ABI, VM and SDK
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
   key), 2 (docs trim), 3 (process and window slots) and 4 (controls) are done.
-  Next is bitmap themes and the rest of the agreed plan below.
+  Next is the terminal control and focus fixes (step 5), then bitmap themes and
+  the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
@@ -75,7 +76,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 ### 10. Later
 
 - [x] Fixed clockspeed mode.
-- [ ] Networking through the host (see agreed plan step 11), RSS/Atom feed reader.
+- [ ] Networking through the host (see agreed plan step 12), RSS/Atom feed reader.
 - [ ] Graphics editor, tracker app (after sound), sampler audio, drag and drop from the host, UDP and HTTP helpers, bare metal.
 
 ### 11. Usability plan (decided 2026-12-23) - in progress
@@ -102,14 +103,15 @@ details stay in `DESIGN.md`.
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
 - [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
 - [x] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack. Verified by runner tests, C build, image build and an Xvfb run.
-- [ ] 5. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
-- [ ] 6. Milestone 11 item 8: window menu and per-window zoom.
-- [ ] 7. Milestone 11 item 9: Settings pages.
-- [ ] 8. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
-- [ ] 9. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app.
-- [ ] 10. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
-- [ ] 11. Network bridge, then the OpenAI-compatible LLM client app.
-- [ ] 12. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
+- [ ] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Needs an ABI change, C headers and one C example.
+- [ ] 6. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
+- [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
+- [ ] 8. Milestone 11 item 9: Settings pages.
+- [ ] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
+- [ ] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app.
+- [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
+- [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
+- [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
 
 Open notes (not scheduled as steps):
 
@@ -121,7 +123,8 @@ Open notes (not scheduled as steps):
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll: decide the memory model, error handling, control flow, API namespace and compiler host. Start with one `hello window` program before choosing the syntax.
+- Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 
 ## Next step
 
-Next: plan step 5 (bitmap themes and their art), then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 5 (terminal control and focus fixes), then step 6 (bitmap themes and their art), item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
