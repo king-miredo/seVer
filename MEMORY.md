@@ -50,6 +50,23 @@ as the change that makes a note stale.
 - ABI changes: update C headers (`programs/c/app/`) and one C example in the
   same commit.
 
+## C apps and the USTM-1 port
+
+- The user area is 64 pages (256 KiB) per process (`USER_PAGES_PER_PROC` in
+  `kernel/src/main.rs`). USTM-1 needs it: about 100 KiB of weights and 64 KiB
+  of model state. A C app ELF must fit in 256 KiB file and 256 KiB mapped.
+- Host libgcc is not usable from C apps: the ilp32 archive uses compressed
+  instructions (seen as a trap with `scause=0` and an even `stval`). Do not
+  link `-lgcc`; use `programs/c/ustm-chat/softfloat.c` or add routines there.
+  Check an ELF for short (2-byte) instructions with objdump when in doubt.
+- Kernel app windows show new frames only when the guest sleeps in `wfi`.
+  A busy app (`RunResult::UiWake`/`StepLimit`) can post `window_present` and
+  `terminal_write` all it likes, but the screen does not update until the app
+  waits for an event. USTM-1 output therefore appears when the reply is done.
+- `--run` with a kernel app leaves the desktop running after the app exits;
+  closing the window or `/quit` does not stop the runner. Kill it or use
+  `--time-limit` in tests.
+
 ## Headless display on this host
 
 - `DISPLAY=:0` is set in the environment, but `:99` has a long-running

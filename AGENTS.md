@@ -87,7 +87,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `abi/` | `sver-abi` | `no_std` contract between VM, kernel and apps: memory map, registers, syscall numbers and errors, UI channel and control contract, draw constants, settings format and host fit rule. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic, window and event wrappers, control and draw helpers, clock and wait wrappers. `sdk/template/` is the `sver app new` template. |
 | `apps/` | - | Built-in apps (`editor`, `files`, `controls`, `settings`, `shell`, `balls`, `breakout`, `monitor`), built with `sver-sdk` and linked by `apps/app.ld`. Keep them top level: `programs/.cargo/config.toml` merges its rustflags into child crates. |
-| `programs/` | - | Sample programs: `hello`, `fb`, `demo`, and the C runtime, headers and examples in `programs/c/` (`hello`, `hello-app`, `theme-app`). Shared Cargo config and linker script live here. |
+| `programs/` | - | Sample programs: `hello`, `fb`, `demo`, and the C runtime, headers and examples in `programs/c/` (`hello`, `hello-app`, `theme-app`, `ustm-chat`). Shared Cargo config and linker script live here. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets the stack, clears `.bss`, calls `sver_main`. |
 | `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
@@ -104,6 +104,7 @@ cargo build --release -p sver-runner         # build ./target/release/sver (need
 ./target/release/sver programs/fb/target/riscv32i-unknown-none-elf/release/fb
 (cd programs/demo && cargo build --release) && ./target/release/sver programs/demo/target/riscv32i-unknown-none-elf/release/demo
 make -C programs/c/hello-app                 # C desktop app -> dist/apps/hello-app/
+make -C programs/c/ustm-chat                 # USTM-1 Chat C app -> dist/apps/ustm-chat/
 ```
 
 Build the kernel and apps, then run with a folder volume:
@@ -126,7 +127,7 @@ Other runner and image commands:
 ./target/release/sver image import /tmp/sver.img /tmp/sver-share
 ./target/release/sver image export /tmp/sver.img /tmp/sver-export
 ./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
-./scripts/build-all-image.sh                # build the kernel, all apps and tmp/sver-all.img
+./scripts/build-all-image.sh                # build the kernel, all apps (needs the C cross compiler) and tmp/sver-all.img
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
 ./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
 ./target/release/sver app new /tmp/myapp && ./target/release/sver app build /tmp/myapp

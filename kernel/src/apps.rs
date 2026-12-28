@@ -3,7 +3,7 @@
 //! Apps live in the volume folder `apps/<id>/`. Each app folder has a
 //! `manifest` file with `name=...` and `entry=...` lines, plus the ELF32
 //! RISC-V file named by `entry`. The kernel loads a flat user image into a
-//! process slot of 128 KiB, with read/execute text pages and read/write data
+//! process slot of 256 KiB, with read/execute text pages and read/write data
 //! pages.
 
 use core::cell::UnsafeCell;

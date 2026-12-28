@@ -18,8 +18,12 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   (terminal control and focus fixes), 6 (bitmap themes) and 8 (Settings pages)
   are done. Plan step 7 (window menu and zoom) is deferred. Next are plan
   step 9 (capabilities) and the rest of the agreed plan below.
-- Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
-  Resource Monitor.
+- Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout,
+  Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
+  `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
+  `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
+  matching the reference. It needed a 256 KiB user area (64 pages) and a small
+  C soft-float library (`softfloat.c`).
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
 
 ## Milestones
@@ -77,6 +81,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 ### 10. Later
 
 - [x] Fixed clockspeed mode.
+- [x] USTM-1 Chat: C port of the 155,472-parameter tsundere model (`programs/c/ustm-chat/`) with a terminal window, `/reset`, `/greedy` and `/quit`; raised the user area to 256 KiB and added C soft-float routines. Verified by the parity probe (greedy match for all 4 reference prompts), the C build, `build-all-image.sh` and Xvfb runs.
 - [ ] Networking through the host (see agreed plan step 12), RSS/Atom feed reader.
 - [ ] Graphics editor, tracker app (after sound), sampler audio, drag and drop from the host, UDP and HTTP helpers, bare metal.
 
@@ -121,10 +126,9 @@ Open notes (not scheduled as steps):
 - Host launcher and packaging: `sver run` (with env or folder), `sver install <app> <volume>` and `sver pack <folder> <image>`, later a desktop entry.
 - Task bar overflow: when the task bar has too many window buttons, show a `...` button that opens a list of the remaining windows.
 - Flexible limits: replace the fixed process and window slots with RAM-based limits when the system grows past 32 slots.
-- Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive.
+- Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. The USTM-1 engine and weights are Apache-2.0; their `LICENSE` is in `programs/c/ustm-chat/`.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll: decide the memory model, error handling, control flow, API namespace and compiler host. Start with one `hello window` program before choosing the syntax.
-- Toy language model port: the untracked `ustm1-pure-c.tar.gz` holds C source and weights for the small toy model. Decide memory layout and app shape later; it can run local first or wait for the network bridge.
 - Wheel scrolling pass: the host scrolls lists, scroll areas and terminals, but apps get no wheel input yet. Add wheel input for apps and other surfaces in one pass when a need appears.
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 - Theme tooling: add a drawing program or generator that writes SVI1 images and theme folders, so users can make their own themes.

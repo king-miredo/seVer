@@ -2,7 +2,7 @@
 //!
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
 //! mode. The kernel builds one Sv32 page table per process slot, maps each
-//! process to a private 128 KiB user area at `0x4000_0000`, and enters user
+//! process to a private 256 KiB user area at `0x4000_0000`, and enters user
 //! mode. At boot it scans app folders in `<volume>/apps` through the manifest
 //! and ELF loader in `apps.rs`, publishes an app table to the host UI service,
 //! and enters an idle loop in supervisor mode. The host sends app launch
@@ -60,8 +60,8 @@ pub(crate) const MAX_PROCS: usize = 32;
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
 
-/// User pages mapped for one process: 128 KiB.
-const USER_PAGES_PER_PROC: usize = 32;
+/// User pages mapped for one process: 256 KiB.
+const USER_PAGES_PER_PROC: usize = 64;
 
 /// Size of the user address area for one process.
 const USER_AREA_SIZE: usize = USER_PAGES_PER_PROC * USER_PAGE_SIZE;

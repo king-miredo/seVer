@@ -25,6 +25,9 @@ for app in editor files controls settings shell balls monitor breakout; do
     ./target/release/sver app install --folder "$vol" "apps/$app"
 done
 
+make -C programs/c/ustm-chat
+./target/release/sver app install --folder "$vol" programs/c/ustm-chat
+
 if [ -d themes ]; then
     cp -R themes "$vol/themes"
 fi

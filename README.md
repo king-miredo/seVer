@@ -26,7 +26,8 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `programs/demo/` - draw-engine and input demo. Shows text, Japanese glyphs, shapes, scaled sprites, key echo and the mouse position.
   - `programs/c/` - C runtime (startup code, headers, support functions) for
     bare-metal programs in `programs/c/hello/` and for desktop apps, with
-    `programs/c/app/` and the `programs/c/hello-app/` example.
+    `programs/c/app/`, the `programs/c/hello-app/` and `programs/c/theme-app/`
+    examples and `programs/c/ustm-chat/` (the USTM-1 language model chat app).
 
 ## The VM
 
@@ -449,8 +450,16 @@ mkdir -p /tmp/sver-c-apps
 ./target/release/sver --folder /tmp/sver-c-apps --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The Makefile uses RV32IM and does not link libgcc. The host libgcc is built
-for rv32imac and uses compressed instructions that the VM does not run yet.
+The Makefile uses RV32IM and does not link libgcc: the host libgcc archives
+use compressed instructions that the VM does not run yet. C apps that use
+`float` need their own soft-float routines, as `programs/c/ustm-chat/softfloat.c`
+does.
+
+`programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
+model in a terminal window. It needs the 256 KiB user area because its weights
+and state do not fit in 128 KiB. `scripts/build-all-image.sh` builds it with
+`make`, so the cross compiler is needed for that script. See
+`programs/c/ustm-chat/README.md` for controls and speed.
 
 ## Build and test
 
