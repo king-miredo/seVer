@@ -82,7 +82,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | --- | --- | --- |
 | `vm/` | `sver-vm` | VM core: RV32IM CPU and CSRs (`cpu.rs`), Sv32 MMU (`mmu.rs`), bus and devices (`bus.rs`), file backends (`files.rs`), draw engine (`engine.rs`), Unifont ROM (`font.rs`), run loop and traps (`machine.rs`). Tests in `vm/tests/`. |
 | `vm/font/` | - | GNU Unifont JP 16.0.04 ROM table, generator and licenses. |
-| `runner/` | `sver-runner` | Host binary `sver`: console, SDL3 window and input, fullscreen, frame pacing and run stats, CLI (`cli.rs`), folder and image backends, `sver app` and `sver image` tools, debug monitor (`debug.rs`), host UI service (`ui.rs`: windows, task bar, menus, launcher, controls, dialogs, file dialog, theme). |
+| `runner/` | `sver-runner` | Host binary `sver`: console, SDL3 window and input, fullscreen, frame pacing and run stats, CLI (`cli.rs`), folder and image backends, `sver app` and `sver image` tools, debug monitor (`debug.rs`), host UI service (`ui.rs`: windows, task bar, menus, launcher, controls, dialogs, file dialog, theme), theme image and manifest parsing (`theme.rs`). |
 | `kernel/` | `kernel` | seVer kernel in `no_std` Rust: traps, timer switch, per-process Sv32 tables, RAM page allocator (`mem.rs`), syscalls, files (`files.rs`), settings, info and CPU accounting, app loader and table (`apps.rs`), UI request forwarder (`window.rs`). Flat binary at `0x8000_0000`. |
 | `abi/` | `sver-abi` | `no_std` contract between VM, kernel and apps: memory map, registers, syscall numbers and errors, UI channel and control contract, draw constants, settings format and host fit rule. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic, window and event wrappers, control and draw helpers, clock and wait wrappers. `sdk/template/` is the `sver app new` template. |
@@ -132,7 +132,7 @@ Other runner and image commands:
 ./target/release/sver app new /tmp/myapp && ./target/release/sver app build /tmp/myapp
 ```
 
-The kernel needs a volume with an `apps` folder to show apps in the `seVer` menu and launcher. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...`, `entry=...`, optional `category=...` and optional `icon=...` (16x16 SVI1 icon file, 136 bytes). Boot starts the apps listed in the volume file `boot` (one app id per line, blank and `#` lines ignored); without that file or `--run` it shows an empty desktop with the task bar. Without a volume, the desktop has no apps. Bad app folders are skipped. See `README.md` for the full CLI list and usage.
+The kernel needs a volume with an `apps` folder to show apps in the `seVer` menu and launcher. Each app is `<volume>/apps/<id>/manifest` plus its ELF32 entry file. The manifest v1 has `name=...`, `entry=...`, optional `category=...` and optional `icon=...` (16x16 SVI1 icon file, 136 bytes). Boot starts the apps listed in the volume file `boot` (one app id per line, blank and `#` lines ignored); without that file or `--run` it shows an empty desktop with the task bar. Without a volume, the desktop has no apps. Bad app folders are skipped. Stock bitmap themes live in `themes/`; `scripts/build-all-image.sh` copies them into the image volume, and `theme=<id>` in the volume `settings` file selects one. See `README.md` for the full CLI list and usage.
 
 Window tests on a headless host: start Xvfb, then
 `env -u WAYLAND_DISPLAY DISPLAY=:99 ./target/release/sver <program.bin>`.

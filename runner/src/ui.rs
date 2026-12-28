@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::theme::{CloseArt, FrameArt, MANIFEST_MAX, MAX_IMAGE_BYTES, SviImage, parse_manifest};
 use sver_vm::clip;
 use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
 use sver_vm::file::FILE_PATH_MAX;
@@ -97,9 +98,26 @@ const CASCADE_STEP_X: i32 = 24;
 const CASCADE_STEP_Y: i32 = 24;
 const CASCADE_RESTART_X: i32 = 16;
 
+/// Geometry of the active bitmap frame, in pixels.
+#[derive(Clone, Copy)]
+struct FrameGeom {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+/// Loaded bitmap art of the active theme.
+#[derive(Clone, Default)]
+struct ThemeArt {
+    id: Vec<u8>,
+    frames: Option<FrameArt>,
+    close_focus: Option<CloseArt>,
+    close_unfocused: Option<CloseArt>,
+}
+
 /// Chrome sizes and colors of the host UI service. The defaults match the
-/// classic seVer look. Theme syscalls and settings keys come in milestone 11
-/// item 5; until then the service uses these defaults.
+/// classic seVer look.
 #[derive(Clone, Copy)]
 struct Theme {
     desktop: u32,
@@ -118,6 +136,11 @@ struct Theme {
     /// Fill and text of a task bar button that is not focused or open.
     taskbar_button_bg: u32,
     taskbar_button_fg: u32,
+    /// Active frame art geometry, or `None` for the flat frame.
+    frame: Option<FrameGeom>,
+    /// One close art cell size for each focus state, or 0 for flat fallback.
+    close_focus_cell: u32,
+    close_unfocused_cell: u32,
 }
 
 impl Theme {
@@ -139,6 +162,9 @@ impl Theme {
             control_fg: base.control_fg,
             taskbar_button_bg: 7,
             taskbar_button_fg: 14,
+            frame: None,
+            close_focus_cell: 0,
+            close_unfocused_cell: 0,
         }
     }
 
@@ -157,6 +183,35 @@ impl Theme {
         self.taskbar_fg = source.taskbar_fg;
         self.control_bg = source.control_bg;
         self.control_fg = source.control_fg;
+    }
+
+    /// Left border or corner width, in pixels.
+    fn left(&self) -> u32 {
+        self.frame.map_or(self.border_w, |frame| frame.left)
+    }
+
+    /// Right border or corner width, in pixels.
+    fn right(&self) -> u32 {
+        self.frame.map_or(self.border_w, |frame| frame.right)
+    }
+
+    /// Title bar height, in pixels.
+    fn top(&self) -> u32 {
+        self.frame.map_or(self.title_h, |frame| frame.top)
+    }
+
+    /// Bottom border or corner height, in pixels.
+    fn bottom(&self) -> u32 {
+        self.frame.map_or(self.border_w, |frame| frame.bottom)
+    }
+
+    /// One close art cell size for a focus state, or 0 for the flat close box.
+    fn close_cell(&self, focused: bool) -> u32 {
+        if focused {
+            self.close_focus_cell
+        } else {
+            self.close_unfocused_cell
+        }
     }
 }
 
@@ -503,7 +558,7 @@ impl Window {
     }
 
     fn menubar_top(&self, theme: &Theme) -> i32 {
-        self.y + theme.title_h as i32
+        self.y + theme.top() as i32
     }
 
     fn client_top(&self, theme: &Theme) -> i32 {
@@ -516,17 +571,17 @@ impl Window {
     }
 
     fn client_left(&self, theme: &Theme) -> i32 {
-        self.x + theme.border_w as i32
+        self.x + theme.left() as i32
     }
 
     fn outer_width(&self, theme: &Theme) -> u32 {
-        self.client_w + 2 * theme.border_w
+        self.client_w + theme.left() + theme.right()
     }
 
     fn outer_height(&self, theme: &Theme) -> u32 {
         self.client_h
-            + theme.title_h
-            + theme.border_w
+            + theme.top()
+            + theme.bottom()
             + if self.has_menubar() { MENUBAR_H } else { 0 }
     }
 
@@ -536,16 +591,29 @@ impl Window {
         self.h = self.outer_height(theme);
     }
 
-    /// Close box rectangle in screen pixels: a `title_h` square at the right
-    /// end of the title bar.
+    /// Flat close box rectangle: a square of the title bar height at the
+    /// right end of the title bar.
     fn close_box(&self, theme: &Theme) -> (i32, i32, u32) {
-        let size = theme.title_h;
+        let size = theme.top();
         (self.x + self.w as i32 - size as i32, self.y, size)
     }
 
+    /// Close box rectangle in screen pixels. Art close cells sit just before
+    /// the top right corner and are centered in the title bar; without art, or
+    /// when the cell is missing for this state, use the flat close box.
+    fn close_rect(&self, theme: &Theme, focused: bool) -> (i32, i32, u32) {
+        let size = theme.close_cell(focused);
+        if size == 0 {
+            return self.close_box(theme);
+        }
+        let x = self.x + self.w as i32 - theme.right() as i32 - size as i32;
+        let y = self.y + (theme.top() as i32 - size as i32) / 2;
+        (x, y, size)
+    }
+
     /// True when the pointer is inside the close box.
-    fn in_close_box(&self, theme: &Theme, mx: i32, my: i32) -> bool {
-        let (x, y, size) = self.close_box(theme);
+    fn in_close_box(&self, theme: &Theme, focused: bool, mx: i32, my: i32) -> bool {
+        let (x, y, size) = self.close_rect(theme, focused);
         mx >= x && mx < x + size as i32 && my >= y && my < y + size as i32
     }
 
@@ -933,6 +1001,8 @@ pub struct UiService {
     drag_dy: i32,
     /// Chrome sizes and colors.
     theme: Theme,
+    /// Loaded bitmap art of the active theme.
+    theme_art: ThemeArt,
     /// Window, edges and start geometry of an active resize drag.
     resize_handle: u32,
     resize_edges: u32,
@@ -1628,6 +1698,7 @@ impl UiService {
             drag_dx: 0,
             drag_dy: 0,
             theme: Theme::new(),
+            theme_art: ThemeArt::default(),
             resize_handle: 0,
             resize_edges: 0,
             resize_start_mx: 0,
@@ -1700,16 +1771,87 @@ impl UiService {
         }
     }
 
-    /// Read the desktop and theme keys of the settings file from the volume.
+    /// Read the desktop and theme keys of the settings file from the volume,
+    /// then load the active theme art.
     fn load_theme(&mut self, bus: &mut Bus) {
+        let mut theme_id = Vec::new();
         if let Ok(bytes) = bus.ui_read(
             std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings"),
             sver_vm::settings::SETTINGS_MAX,
         ) {
             if let Some(settings) = sver_vm::settings::parse(&bytes) {
                 self.theme.apply_abi(&settings.theme);
+                theme_id = settings.theme_name().to_vec();
             }
         }
+        self.load_theme_art(bus, &theme_id);
+    }
+
+    /// Read the active theme id from the settings file. A missing or bad file
+    /// means no theme.
+    fn read_theme_id(bus: &mut Bus) -> Vec<u8> {
+        let path = std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings");
+        match bus.ui_read(path, sver_vm::settings::SETTINGS_MAX) {
+            Ok(bytes) => sver_vm::settings::parse(&bytes)
+                .map(|settings| settings.theme_name().to_vec())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Read one theme image file. A missing, oversized or bad file gives
+    /// `None`.
+    fn read_theme_image(bus: &mut Bus, id: &str, file: &str) -> Option<SviImage> {
+        let path = format!("themes/{id}/{file}");
+        let bytes = bus.ui_read(&path, MAX_IMAGE_BYTES).ok()?;
+        SviImage::parse(&bytes)
+    }
+
+    /// Load the art of theme `id` into host memory and update the frame
+    /// geometry and close cell sizes in the theme table. An empty, missing or
+    /// bad theme gives the flat fallback.
+    fn load_theme_art(&mut self, bus: &mut Bus, id: &[u8]) {
+        let mut art = ThemeArt {
+            id: id.to_vec(),
+            ..ThemeArt::default()
+        };
+        if !id.is_empty() && sver_vm::settings::valid_theme_name(id) {
+            if let Ok(id_text) = std::str::from_utf8(id) {
+                let manifest_path = format!("themes/{id_text}/manifest");
+                let manifest = bus
+                    .ui_read(&manifest_path, MANIFEST_MAX)
+                    .ok()
+                    .and_then(|bytes| parse_manifest(&bytes));
+                if let Some(manifest) = manifest {
+                    let focus = Self::read_theme_image(bus, id_text, &manifest.frame_focus.file);
+                    let unfocused =
+                        Self::read_theme_image(bus, id_text, &manifest.frame_unfocused.file);
+                    if let (Some(focus), Some(unfocused)) = (focus, unfocused) {
+                        art.frames = FrameArt::new(
+                            focus,
+                            unfocused,
+                            manifest.frame_focus.inner,
+                            manifest.frame_unfocused.inner,
+                        );
+                    }
+                    art.close_focus = Self::read_theme_image(bus, id_text, &manifest.close_focus)
+                        .and_then(CloseArt::new);
+                    art.close_unfocused =
+                        Self::read_theme_image(bus, id_text, &manifest.close_unfocused)
+                            .and_then(CloseArt::new);
+                }
+            }
+        }
+        self.theme.frame = art.frames.as_ref().map(|frames| FrameGeom {
+            left: frames.inner_x,
+            top: frames.inner_y,
+            right: frames.right(),
+            bottom: frames.bottom(),
+        });
+        self.theme.close_focus_cell = art.close_focus.as_ref().map_or(0, |close| close.cell);
+        self.theme.close_unfocused_cell =
+            art.close_unfocused.as_ref().map_or(0, |close| close.cell);
+        self.theme_art = art;
     }
 
     /// Give the UI service the host clipboard for text controls and the
@@ -2019,6 +2161,10 @@ impl UiService {
                 let mut value = 0u32;
                 if let Some(theme) = AbiTheme::from_words(&words16) {
                     self.theme.apply_abi(&theme);
+                    let theme_id = Self::read_theme_id(bus);
+                    if theme_id != self.theme_art.id {
+                        self.load_theme_art(bus, &theme_id);
+                    }
                     let theme = self.theme;
                     for window in self.windows.iter_mut() {
                         if window.open {
@@ -2047,10 +2193,8 @@ impl UiService {
                             let usable_h =
                                 bus.display().height().saturating_sub(theme.taskbar_h) as i32;
                             let bar_h = if bar.is_empty() { 0 } else { MENUBAR_H };
-                            let new_h = self.windows[index].client_h
-                                + theme.title_h
-                                + theme.border_w
-                                + bar_h;
+                            let new_h =
+                                self.windows[index].client_h + theme.top() + theme.bottom() + bar_h;
                             if new_h as i32 <= usable_h {
                                 let window = &mut self.windows[index];
                                 window.y = window.y.min((usable_h - new_h as i32).max(0));
@@ -3058,8 +3202,8 @@ impl UiService {
         let theme = self.theme;
         let screen_w = bus.display().width() as i32;
         let usable_h = bus.display().height().saturating_sub(theme.taskbar_h) as i32;
-        let outer_w = width + 2 * theme.border_w;
-        let outer_h = height + theme.title_h + theme.border_w;
+        let outer_w = width + theme.left() + theme.right();
+        let outer_h = height + theme.top() + theme.bottom();
         if outer_w as i32 > screen_w || outer_h as i32 > usable_h {
             return 0;
         }
@@ -4292,9 +4436,8 @@ impl UiService {
         let min_h = window.min_h.max(1) as i32;
         let start_cw = self.resize_start_cw as i32;
         let start_ch = self.resize_start_ch as i32;
-        let chrome_w = 2 * theme.border_w as i32;
-        let chrome_h = theme.title_h as i32
-            + theme.border_w as i32
+        let chrome_w = (theme.left() + theme.right()) as i32;
+        let chrome_h = (theme.top() + theme.bottom()) as i32
             + if window.has_menubar() {
                 MENUBAR_H as i32
             } else {
@@ -4395,6 +4538,22 @@ impl UiService {
             }
         }
         best
+    }
+
+    /// True when `(mx, my)` is over the close box of the topmost window.
+    fn pointer_on_close_box(&self, mx: i32, my: i32) -> bool {
+        if self.notice.is_some() || self.launcher.is_some() || self.menu.is_some() {
+            return false;
+        }
+        let Some(index) = self.top_window_at(mx, my) else {
+            return false;
+        };
+        let window = &self.windows[index];
+        if self.has_open_dialog(window.handle) {
+            return false;
+        }
+        let focused = self.focused == window.handle;
+        window.in_close_box(&self.theme, focused, mx, my)
     }
 
     fn mouse_target(&self, mx: i32, my: i32) -> Option<usize> {
@@ -4606,6 +4765,12 @@ impl UiService {
         let buttons = raw_buttons & 0x7;
         let left = buttons & mouse_button::LEFT != 0;
         let changed = mx != self.prev_x || my != self.prev_y || buttons != self.prev_buttons;
+        if changed
+            && (self.pointer_on_close_box(self.prev_x, self.prev_y)
+                || self.pointer_on_close_box(mx, my))
+        {
+            self.dirty = true;
+        }
         let screen_h = bus.display().height() as i32;
         if self.notice.is_some() {
             if left && !self.prev_left {
@@ -4745,7 +4910,8 @@ impl UiService {
                 } else {
                     window.resize_edges_at(&theme, mx, my)
                 };
-                let in_close = window.in_close_box(&theme, mx, my);
+                let focused = self.focused == window.handle;
+                let in_close = window.in_close_box(&theme, focused, mx, my);
                 if edges != 0 {
                     self.begin_resize(index, edges, mx, my);
                 } else if let Some((window_index, menu_index)) = title_click {
@@ -5408,11 +5574,18 @@ impl UiService {
     }
 
     fn file_dialog_layout(&self, dialog: &FileDialog) -> FileDialogLayout {
-        let width = FILE_DIALOG_W.min((self.screen_width - 8).max(64) as u32);
-        let list_w = width.saturating_sub(2 * FILE_DIALOG_PAD);
+        let theme = self.theme;
+        let left = theme.left();
+        let right = theme.right();
+        let top = theme.top();
+        let bottom = theme.bottom();
+        let width = FILE_DIALOG_W
+            .min((self.screen_width - 8).max(64) as u32)
+            .max(left + right + 1);
+        let inner_w = width.saturating_sub(left + right).max(1);
+        let list_w = inner_w.saturating_sub(2 * FILE_DIALOG_PAD);
         let list_h = FILE_DIALOG_ROWS as u32 * FILE_DIALOG_ROW_H + 2;
-        let height = self.theme.title_h
-            + FILE_DIALOG_PAD
+        let body_h = FILE_DIALOG_PAD
             + LIST_ROW_H
             + 4
             + list_h
@@ -5421,11 +5594,14 @@ impl UiService {
             + 8
             + DIALOG_BUTTON_H
             + FILE_DIALOG_PAD;
-        let usable_h = (self.screen_height - self.theme.taskbar_h as i32).max(0);
+        let height = top + body_h + bottom;
+        let usable_h = (self.screen_height - theme.taskbar_h as i32).max(0);
         let x = (self.screen_width - width as i32) / 2;
         let y = ((usable_h - height as i32) / 2).max(0);
-        let dir_y = y + self.theme.title_h as i32 + FILE_DIALOG_PAD as i32;
-        let list_x = x + FILE_DIALOG_PAD as i32;
+        let content_x = x + left as i32;
+        let content_y = y + top as i32;
+        let dir_y = content_y + FILE_DIALOG_PAD as i32;
+        let list_x = content_x + FILE_DIALOG_PAD as i32;
         let list_y = dir_y + LIST_ROW_H as i32 + 4;
         let field_x = list_x;
         let field_y = list_y + list_h as i32 + 8;
@@ -5435,7 +5611,7 @@ impl UiService {
         let second_w =
             text_cells(file_dialog_button_label(dialog, 1)) as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
         let total = first_w + second_w + DIALOG_BUTTON_GAP as u32;
-        let first_x = x + width as i32 - FILE_DIALOG_PAD as i32 - total as i32;
+        let first_x = content_x + inner_w as i32 - FILE_DIALOG_PAD as i32 - total as i32;
         let second_x = first_x + first_w as i32 + DIALOG_BUTTON_GAP;
         let (buttons, button_count) = if dialog.overwrite {
             (
@@ -5444,7 +5620,7 @@ impl UiService {
             )
         } else {
             let new_w = text_cells(b"New folder") as u32 * 8 + 2 * DIALOG_BUTTON_PAD;
-            let new_x = x + FILE_DIALOG_PAD as i32;
+            let new_x = content_x + FILE_DIALOG_PAD as i32;
             (
                 [
                     (0, first_x, first_w),
@@ -5459,6 +5635,10 @@ impl UiService {
             y,
             w: width,
             h: height,
+            content_x,
+            content_y,
+            content_w: inner_w,
+            content_h: body_h,
             dir_y,
             list_x,
             list_y,
@@ -6050,8 +6230,16 @@ impl UiService {
     }
 
     fn dialog_layout(&self, dialog: &Dialog) -> DialogLayout {
-        let width = DIALOG_W.min((self.screen_width - 8).max(64) as u32);
-        let text_cols = ((width.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
+        let theme = self.theme;
+        let left = theme.left();
+        let right = theme.right();
+        let top = theme.top();
+        let bottom = theme.bottom();
+        let width = DIALOG_W
+            .min((self.screen_width - 8).max(64) as u32)
+            .max(left + right + 1);
+        let inner_w = width.saturating_sub(left + right).max(1);
+        let text_cols = ((inner_w.saturating_sub(2 * DIALOG_PAD)) / 8).max(1) as usize;
         let lines = wrap_dialog_message(&dialog.message[..dialog.message_len], text_cols);
         let line_count = lines.len().max(1) as u32;
         let gray = dialog.kind == DIALOG_GRAY_PICKER;
@@ -6064,19 +6252,21 @@ impl UiService {
             0
         };
         let extra_gap = if picker_h > 0 { DIALOG_PAD } else { 0 };
-        let height = self.theme.title_h
-            + DIALOG_PAD
+        let body_h = DIALOG_PAD
             + line_count * LIST_ROW_H
             + DIALOG_PAD
             + picker_h
             + extra_gap
             + DIALOG_BUTTON_H
             + DIALOG_PAD;
-        let usable_h = (self.screen_height - self.theme.taskbar_h as i32).max(0);
+        let height = top + body_h + bottom;
+        let usable_h = (self.screen_height - theme.taskbar_h as i32).max(0);
         let x = (self.screen_width - width as i32) / 2;
         let y = ((usable_h - height as i32) / 2).max(0);
-        let text_x = x + DIALOG_PAD as i32;
-        let text_y = y + self.theme.title_h as i32 + DIALOG_PAD as i32;
+        let content_x = x + left as i32;
+        let content_y = y + top as i32;
+        let text_x = content_x + DIALOG_PAD as i32;
+        let text_y = content_y + DIALOG_PAD as i32;
         let picker_y = text_y + line_count as i32 * LIST_ROW_H as i32 + DIALOG_PAD as i32;
         let button_y = picker_y + picker_h as i32 + extra_gap as i32;
         let (values, count) = dialog_buttons(dialog);
@@ -6090,7 +6280,7 @@ impl UiService {
         if count > 1 {
             total += DIALOG_BUTTON_GAP as u32 * (count as u32 - 1);
         }
-        let mut button_x = x + width as i32 - DIALOG_PAD as i32 - total as i32;
+        let mut button_x = content_x + inner_w as i32 - DIALOG_PAD as i32 - total as i32;
         let mut buttons = [(0u32, 0i32, 0u32); 3];
         for index in 0..count {
             buttons[index] = (values[index], button_x, widths[index]);
@@ -6101,7 +6291,7 @@ impl UiService {
             let swatch_w = 12u32;
             let gap = 2u32;
             let total = 16 * swatch_w + 15 * gap;
-            let start_x = x + ((width.saturating_sub(total)) / 2) as i32;
+            let start_x = content_x + ((inner_w.saturating_sub(total)) / 2) as i32;
             for (index, slot) in swatches.iter_mut().enumerate() {
                 *slot = (
                     start_x + index as i32 * (swatch_w as i32 + gap as i32),
@@ -6114,12 +6304,12 @@ impl UiService {
         let mut sliders = [(0i32, 0i32, 0u32, 0u32); 3];
         let mut preview = None;
         if rgb {
-            let slider_x = x + 20;
-            let slider_w = width.saturating_sub(20 + 12 + 8 + 40);
+            let slider_x = content_x + 20;
+            let slider_w = inner_w.saturating_sub(20 + 12 + 8 + 40);
             for (index, slot) in sliders.iter_mut().enumerate() {
                 *slot = (slider_x, picker_y + index as i32 * 20, slider_w, 16);
             }
-            let px = x + width as i32 - 40;
+            let px = content_x + inner_w as i32 - 40;
             preview = Some((px, picker_y + 12, 32, 32));
         }
         DialogLayout {
@@ -6127,6 +6317,10 @@ impl UiService {
             y,
             w: width,
             h: height,
+            content_x,
+            content_y,
+            content_w: inner_w,
+            content_h: body_h,
             text_x,
             text_y,
             lines,
@@ -7418,27 +7612,46 @@ impl UiService {
             MenuSource::Window { window, menu } => Some((window, menu)),
             MenuSource::Apps => None,
         });
+        let pointer_top = self.top_window_at(self.prev_x, self.prev_y);
+        let pointer_overlay =
+            self.notice.is_some() || self.launcher.is_some() || self.menu.is_some();
         for &index in &order[..count] {
             let window = &self.windows[index];
+            let focused = self.focused == window.handle;
+            let close_state = if !pointer_overlay
+                && pointer_top == Some(index)
+                && !self.has_open_dialog(window.handle)
+                && window.in_close_box(&self.theme, focused, self.prev_x, self.prev_y)
+            {
+                if self.prev_left {
+                    CloseState::Press
+                } else {
+                    CloseState::Hover
+                }
+            } else {
+                CloseState::Normal
+            };
             draw_window(
                 &mut list,
                 window,
-                self.focused == window.handle,
+                focused,
                 open_menubar,
                 &self.lists,
                 &self.scrolls,
                 &self.text_areas,
                 &self.terminals,
                 &self.theme,
+                &self.theme_art,
+                close_state,
             );
         }
         for dialog in &self.dialogs {
             let layout = self.dialog_layout(dialog);
-            draw_dialog(&mut list, dialog, &layout, &self.theme);
+            draw_dialog(&mut list, dialog, &layout, &self.theme, &self.theme_art);
         }
         for dialog in &self.file_dialogs {
             let layout = self.file_dialog_layout(dialog);
-            draw_file_dialog(&mut list, dialog, &layout, &self.theme);
+            draw_file_dialog(&mut list, dialog, &layout, &self.theme, &self.theme_art);
         }
         self.draw_taskbar(&mut list, clock_minute);
         self.draw_menu(&mut list);
@@ -9034,6 +9247,17 @@ impl List {
         self.fixups.push((offset_word, offset));
     }
 
+    fn image(&mut self, x: i32, y: i32, w: u32, h: u32, format: u32, data: &[u8]) {
+        let offset = self.push_data(data);
+        // Fields are x, y, w, h, data offset, source format, scale.
+        let offset_word = self.ops.len() + 6;
+        self.push_op(
+            op::IMAGE_BLIT,
+            &[x as u32, y as u32, w, h, offset, format, 1],
+        );
+        self.fixups.push((offset_word, offset));
+    }
+
     /// Place the text data right after the ops and patch the data offsets.
     fn finish(mut self) -> Vec<u32> {
         self.push_op(op::END, &[]);
@@ -9056,6 +9280,254 @@ impl List {
     }
 }
 
+/// Pointer state of a close box drawn with art.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseState {
+    Normal,
+    Hover,
+    Press,
+}
+
+/// Draw one cropped tile of an art image.
+fn draw_image_crop(
+    list: &mut List,
+    image: &SviImage,
+    src_x: u32,
+    src_y: u32,
+    w: u32,
+    h: u32,
+    dst_x: i32,
+    dst_y: i32,
+) {
+    if let Some((data, format)) = image.crop(src_x, src_y, w, h) {
+        list.image(dst_x, dst_y, w, h, format, &data);
+    }
+}
+
+/// Tile one horizontal edge strip from `dx` to `dx + area_w`.
+#[allow(clippy::too_many_arguments)]
+fn draw_tiled_horizontal(
+    list: &mut List,
+    image: &SviImage,
+    src_x: u32,
+    src_y: u32,
+    tile_w: u32,
+    tile_h: u32,
+    dst_x: i32,
+    dst_y: i32,
+    area_w: u32,
+) {
+    if tile_w == 0 || tile_h == 0 {
+        return;
+    }
+    let mut done = 0u32;
+    while done < area_w {
+        let take = (area_w - done).min(tile_w);
+        draw_image_crop(
+            list,
+            image,
+            src_x,
+            src_y,
+            take,
+            tile_h,
+            dst_x + done as i32,
+            dst_y,
+        );
+        done += take;
+    }
+}
+
+/// Tile one vertical edge strip from `dy` to `dy + area_h`.
+#[allow(clippy::too_many_arguments)]
+fn draw_tiled_vertical(
+    list: &mut List,
+    image: &SviImage,
+    src_x: u32,
+    src_y: u32,
+    tile_w: u32,
+    tile_h: u32,
+    dst_x: i32,
+    dst_y: i32,
+    area_h: u32,
+) {
+    if tile_w == 0 || tile_h == 0 {
+        return;
+    }
+    let mut done = 0u32;
+    while done < area_h {
+        let take = (area_h - done).min(tile_h);
+        draw_image_crop(
+            list,
+            image,
+            src_x,
+            src_y,
+            tile_w,
+            take,
+            dst_x,
+            dst_y + done as i32,
+        );
+        done += take;
+    }
+}
+
+/// Draw the 9-cell frame from one frame image. Corners stay fixed, edge strips
+/// tile and clip at the far corner, and the center stays open for the body.
+fn draw_frame_art(
+    list: &mut List,
+    art: &FrameArt,
+    image: &SviImage,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) {
+    let left = art.inner_x;
+    let top = art.inner_y;
+    let inner_w = art.inner_w;
+    let inner_h = art.inner_h;
+    let right = art.right();
+    let bottom = art.bottom();
+    let fw = image.width;
+    let fh = image.height;
+    let right_x = x + w.saturating_sub(right) as i32;
+    let bottom_y = y + h.saturating_sub(bottom) as i32;
+    let inner_dest_w = w.saturating_sub(left + right);
+    let inner_dest_h = h.saturating_sub(top + bottom);
+    if left > 0 && top > 0 {
+        draw_image_crop(list, image, 0, 0, left, top, x, y);
+    }
+    if right > 0 && top > 0 {
+        draw_image_crop(list, image, fw - right, 0, right, top, right_x, y);
+    }
+    if left > 0 && bottom > 0 {
+        draw_image_crop(list, image, 0, fh - bottom, left, bottom, x, bottom_y);
+    }
+    if right > 0 && bottom > 0 {
+        draw_image_crop(
+            list,
+            image,
+            fw - right,
+            fh - bottom,
+            right,
+            bottom,
+            right_x,
+            bottom_y,
+        );
+    }
+    draw_tiled_horizontal(
+        list,
+        image,
+        left,
+        0,
+        inner_w,
+        top,
+        x + left as i32,
+        y,
+        inner_dest_w,
+    );
+    draw_tiled_horizontal(
+        list,
+        image,
+        left,
+        fh - bottom,
+        inner_w,
+        bottom,
+        x + left as i32,
+        bottom_y,
+        inner_dest_w,
+    );
+    draw_tiled_vertical(
+        list,
+        image,
+        0,
+        top,
+        left,
+        inner_h,
+        x,
+        y + top as i32,
+        inner_dest_h,
+    );
+    draw_tiled_vertical(
+        list,
+        image,
+        fw - right,
+        top,
+        right,
+        inner_h,
+        right_x,
+        y + top as i32,
+        inner_dest_h,
+    );
+}
+
+/// Draw the outer frame and title bar of a window or dialog: bitmap frame art
+/// when loaded, else the flat border and title fills.
+fn draw_chrome_frame(
+    list: &mut List,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    theme: &Theme,
+    art: &ThemeArt,
+    focused: bool,
+) {
+    if let Some(frames) = art.frames.as_ref() {
+        let image = if focused {
+            &frames.focus
+        } else {
+            &frames.unfocused
+        };
+        draw_frame_art(list, frames, image, x, y, w, h);
+    } else {
+        let border = if focused {
+            theme.border_on
+        } else {
+            theme.border_off
+        };
+        let title_bg = if focused {
+            theme.title_on
+        } else {
+            theme.title_off
+        };
+        list.fill(x, y, w, h, border);
+        list.fill(x, y, w, theme.top(), title_bg);
+    }
+}
+
+/// Draw the close box: the close art cell for its state, or the flat box.
+fn draw_close_box(
+    list: &mut List,
+    window: &Window,
+    theme: &Theme,
+    art: &ThemeArt,
+    focused: bool,
+    state: CloseState,
+) {
+    let (x, y, size) = window.close_rect(theme, focused);
+    let cell = theme.close_cell(focused);
+    let close_art = if focused {
+        art.close_focus.as_ref()
+    } else {
+        art.close_unfocused.as_ref()
+    };
+    if cell > 0 {
+        if let Some(close) = close_art {
+            let index = match state {
+                CloseState::Normal => 0,
+                CloseState::Hover => 1,
+                CloseState::Press => 2,
+            };
+            draw_image_crop(list, &close.image, index * cell, 0, cell, cell, x, y);
+            return;
+        }
+    }
+    list.fill(x, y, size, theme.top(), draw::gray(12));
+    let close_text_x = x + ((size as i32 - 8) / 2).max(0);
+    let title_y = window.y + ((theme.top() as i32 - 16).max(0) / 2);
+    list.text(close_text_x, title_y, theme.title_fg, b"x");
+}
+
 fn draw_window(
     list: &mut List,
     window: &Window,
@@ -9066,37 +9538,40 @@ fn draw_window(
     text_areas: &[TextAreaState],
     terminals: &[TerminalState],
     theme: &Theme,
+    art: &ThemeArt,
+    close_state: CloseState,
 ) {
     if !window.open {
         return;
     }
-    let border = if focused {
-        theme.border_on
-    } else {
-        theme.border_off
-    };
     let title_bg = if focused {
         theme.title_on
     } else {
         theme.title_off
     };
-    list.fill(window.x, window.y, window.w, window.h, border);
-    list.fill(window.x, window.y, window.w, theme.title_h, title_bg);
+    draw_chrome_frame(
+        list, window.x, window.y, window.w, window.h, theme, art, focused,
+    );
 
-    let title_h = theme.title_h as i32;
+    let title_h = theme.top() as i32;
     let title_y = window.y + ((title_h - 16).max(0) / 2);
-    let max_cells = if window.w > theme.title_h + 8 {
-        ((window.w - theme.title_h - 8) / 8) as usize
+    let (close_x, _close_y, _close_size) = window.close_rect(theme, focused);
+    let title_x = window.x
+        + if theme.frame.is_some() {
+            theme.left() as i32
+        } else {
+            0
+        }
+        + 4;
+    let max_cells = if close_x > title_x + 4 {
+        ((close_x - title_x - 4) / 8) as usize
     } else {
         0
     };
     let title = truncate_utf8_cells(&window.title[..window.title_len], max_cells);
-    list.text(window.x + 4, title_y, theme.title_fg, title);
+    list.text(title_x, title_y, theme.title_fg, title);
 
-    let (close_x, close_y, close_size) = window.close_box(theme);
-    list.fill(close_x, close_y, close_size, theme.title_h, draw::gray(12));
-    let close_text_x = close_x + ((close_size as i32 - 8) / 2).max(0);
-    list.text(close_text_x, title_y, theme.title_fg, b"x");
+    draw_close_box(list, window, theme, art, focused, close_state);
 
     if window.has_menubar() {
         let bar_y = window.menubar_top(theme);
@@ -9669,6 +10144,10 @@ struct DialogLayout {
     y: i32,
     w: u32,
     h: u32,
+    content_x: i32,
+    content_y: i32,
+    content_w: u32,
+    content_h: u32,
     text_x: i32,
     text_y: i32,
     lines: Vec<(usize, usize)>,
@@ -9756,6 +10235,10 @@ struct FileDialogLayout {
     y: i32,
     w: u32,
     h: u32,
+    content_x: i32,
+    content_y: i32,
+    content_w: u32,
+    content_h: u32,
     dir_y: i32,
     list_x: i32,
     list_y: i32,
@@ -9848,16 +10331,29 @@ fn draw_file_dialog(
     dialog: &FileDialog,
     layout: &FileDialogLayout,
     theme: &Theme,
+    art: &ThemeArt,
 ) {
     let x = layout.x;
     let y = layout.y;
-    let title_y = y + ((theme.title_h as i32 - 16).max(0) / 2);
-    list.fill(x, y, layout.w, layout.h, theme.control_bg);
-    list.fill(x, y, layout.w, theme.title_h, theme.title_on);
-    let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
+    let title_y = y + ((theme.top() as i32 - 16).max(0) / 2);
+    draw_chrome_frame(list, x, y, layout.w, layout.h, theme, art, true);
+    list.fill(
+        layout.content_x,
+        layout.content_y,
+        layout.content_w,
+        layout.content_h,
+        theme.control_bg,
+    );
+    let title_x =
+        x + if theme.frame.is_some() {
+            theme.left() as i32
+        } else {
+            0
+        } + 4;
+    let max_cells = ((layout.content_w.saturating_sub(8)) / 8) as usize;
     let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
     if !title.is_empty() {
-        list.text(x + 4, title_y, theme.title_fg, title);
+        list.text(title_x, title_y, theme.title_fg, title);
     }
     let dir_x = x + FILE_DIALOG_PAD as i32;
     let focus = if dialog.overwrite {
@@ -10046,17 +10542,34 @@ fn draw_file_dialog(
     }
 }
 
-fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout, theme: &Theme) {
+fn draw_dialog(
+    list: &mut List,
+    dialog: &Dialog,
+    layout: &DialogLayout,
+    theme: &Theme,
+    art: &ThemeArt,
+) {
     let x = layout.x;
     let y = layout.y;
-    let title_y = y + ((theme.title_h as i32 - 16).max(0) / 2);
-    list.fill(x, y, layout.w, layout.h, theme.control_bg);
-    list.fill(x + 1, y + 1, layout.w - 2, layout.h - 2, theme.control_bg);
-    list.fill(x, y, layout.w, theme.title_h, theme.title_on);
-    let max_cells = ((layout.w.saturating_sub(8)) / 8) as usize;
+    let title_y = y + ((theme.top() as i32 - 16).max(0) / 2);
+    draw_chrome_frame(list, x, y, layout.w, layout.h, theme, art, true);
+    list.fill(
+        layout.content_x,
+        layout.content_y,
+        layout.content_w,
+        layout.content_h,
+        theme.control_bg,
+    );
+    let title_x =
+        x + if theme.frame.is_some() {
+            theme.left() as i32
+        } else {
+            0
+        } + 4;
+    let max_cells = ((layout.content_w.saturating_sub(8)) / 8) as usize;
     let title = truncate_utf8_cells(&dialog.title[..dialog.title_len], max_cells);
     if !title.is_empty() {
-        list.text(x + 4, title_y, theme.title_fg, title);
+        list.text(title_x, title_y, theme.title_fg, title);
     }
     for (line_index, &(start, len)) in layout.lines.iter().enumerate() {
         if len > 0 {
@@ -10082,7 +10595,7 @@ fn draw_dialog(list: &mut List, dialog: &Dialog, layout: &DialogLayout, theme: &
     } else if dialog.kind == DIALOG_RGB_PICKER {
         let labels = [b"R", b"G", b"B"];
         for (channel, &(sx, sy, sw, sh)) in layout.sliders.iter().enumerate() {
-            list.text(layout.x + 8, sy, theme.control_fg, labels[channel]);
+            list.text(layout.content_x + 8, sy, theme.control_fg, labels[channel]);
             if sw > 8 {
                 list.fill(sx + 4, sy + (sh / 2) as i32 - 1, sw - 8, 2, draw::gray(8));
             }
@@ -16972,6 +17485,229 @@ mod tests {
             &event[..4],
             &[handle, WINDOW_EVENT_DIALOG, DIALOG_BUTTON_OK, 0xff2233]
         );
+    }
+
+    fn gray_svi(width: u32, height: u32, pixel: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+        let stride = (width as usize).div_ceil(2);
+        let mut bytes = vec![0u8; 8 + stride * height as usize];
+        bytes[..4].copy_from_slice(b"SVI1");
+        bytes[4] = 1;
+        bytes[5] = 0;
+        bytes[6] = width as u8;
+        bytes[7] = height as u8;
+        for y in 0..height {
+            for x in 0..width {
+                let level = pixel(x, y) & 0x0f;
+                let index = 8 + y as usize * stride + (x as usize) / 2;
+                if x % 2 == 0 {
+                    bytes[index] |= level << 4;
+                } else {
+                    bytes[index] |= level;
+                }
+            }
+        }
+        bytes
+    }
+
+    fn test_theme_files() -> MockFiles {
+        let focus = gray_svi(8, 22, |x, y| {
+            if y < 16 && (2..6).contains(&x) {
+                (9 + (x - 2)) as u8
+            } else {
+                5
+            }
+        });
+        let unfocused = gray_svi(8, 22, |_, _| 6);
+        let close_focus = gray_svi(36, 12, |x, _| match x / 12 {
+            0 => 3,
+            1 => 4,
+            _ => 5,
+        });
+        let close_unfocused = gray_svi(36, 12, |x, _| match x / 12 {
+            0 => 7,
+            1 => 8,
+            _ => 9,
+        });
+        MockFiles {
+            dirs: vec![
+                "themes".to_string(),
+                "themes/test".to_string(),
+                "themes/test2".to_string(),
+            ],
+            files: vec![
+                ("settings".to_string(), b"theme=test\n".to_vec()),
+                (
+                    "themes/test/manifest".to_string(),
+                    b"frame_focus=focus.svi 2,16,4,4\nframe_unfocused=unfocused.svi 2,16,4,4\nclose_focus=cf.svi\nclose_unfocused=cu.svi\n".to_vec(),
+                ),
+                ("themes/test/focus.svi".to_string(), focus),
+                ("themes/test/unfocused.svi".to_string(), unfocused),
+                ("themes/test/cf.svi".to_string(), close_focus),
+                ("themes/test/cu.svi".to_string(), close_unfocused),
+            ],
+            handles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn service_theme_art_draws_frame_tiles_and_close_cells() {
+        use sver_vm::Machine;
+        use sver_vm::input::mouse_button;
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        machine.bus.set_host_files(Box::new(test_theme_files()));
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 39, 20, 0);
+        assert_ne!(handle, 0);
+        assert_eq!((ui.windows[0].w, ui.windows[0].h), (43, 38));
+        assert_eq!(ui.theme_art.id, b"test");
+        ui.render_if_dirty(&mut machine.bus, 0);
+        let gray = |machine: &Machine, x: u32, y: u32| {
+            machine.bus.display().gray_pixel(x as usize, y as usize)
+        };
+        // Top left corner, tiled top edge, clipped last tile and right corner.
+        assert_eq!(gray(&machine, 40, 41), Some(5));
+        assert_eq!(gray(&machine, 42, 41), Some(9));
+        assert_eq!(gray(&machine, 43, 41), Some(10));
+        assert_eq!(gray(&machine, 44, 41), Some(11));
+        assert_eq!(gray(&machine, 45, 41), Some(12));
+        assert_eq!(gray(&machine, 80, 41), Some(11));
+        assert_eq!(gray(&machine, 81, 41), Some(5));
+        assert_eq!(gray(&machine, 40, 76), Some(5));
+        // Close art sits before the right corner, centered in the title bar.
+        let (close_x, close_y, close_size) = ui.windows[0].close_rect(&ui.theme, true);
+        assert_eq!((close_x, close_y, close_size), (69, 42, 12));
+        assert_eq!(gray(&machine, 70, 43), Some(3));
+        // Hover and press cells follow the pointer.
+        let move_mouse =
+            |machine: &mut Machine, ui: &mut UiService, x: u32, y: u32, buttons: u32| {
+                machine.bus.push_mouse_sample(x, y, buttons);
+                machine.bus.set_mouse(x, y, buttons);
+                let _ = ui.service(&mut machine.bus, 0);
+                ui.render_if_dirty(&mut machine.bus, 0);
+            };
+        move_mouse(&mut machine, &mut ui, 70, 43, 0);
+        assert_eq!(gray(&machine, 70, 43), Some(4));
+        move_mouse(&mut machine, &mut ui, 70, 43, mouse_button::LEFT);
+        assert_eq!(gray(&machine, 70, 43), Some(5));
+        move_mouse(&mut machine, &mut ui, 70, 43, 0);
+        assert_eq!(gray(&machine, 70, 43), Some(4));
+        move_mouse(&mut machine, &mut ui, 10, 10, 0);
+        assert_eq!(gray(&machine, 70, 43), Some(3));
+        // A new focused window makes the first one use the unfocused art.
+        let second = create_window_request(&mut machine, &mut ui, request_addr, 1, 20, 20, 0);
+        assert_ne!(second, 0);
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(gray(&machine, 40, 41), Some(6));
+        assert_eq!(gray(&machine, 70, 43), Some(7));
+        assert_eq!(gray(&machine, 64, 65), Some(5));
+    }
+
+    #[test]
+    fn service_dialogs_use_focused_frame_and_content_area() {
+        use sver_vm::Machine;
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        machine.bus.set_host_files(Box::new(test_theme_files()));
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 80, 60, 0);
+        assert_ne!(handle, 0);
+        let stage = 0x8001_4000u32;
+        write_stage_text(&mut machine, stage, b"AlertHello");
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::DIALOG_REQUEST;
+        words[1] = 1;
+        words[2] = handle;
+        words[3] = DIALOG_ALERT;
+        words[4] = 0;
+        words[5] = 5;
+        words[6] = 5;
+        words[REQUEST_HEADER_WORDS] = stage;
+        write_request(&mut machine, request_addr, 1, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.dialogs.len(), 1);
+        let layout = ui.dialog_layout(&ui.dialogs[0]);
+        assert_eq!(layout.content_x, layout.x + 2);
+        assert_eq!(layout.content_y, layout.y + 16);
+        assert_eq!(layout.content_w, layout.w - 4);
+        assert_eq!(layout.h, 16 + layout.content_h + 2);
+        assert_eq!(layout.text_x, layout.content_x + DIALOG_PAD as i32);
+        assert_eq!(layout.text_y, layout.content_y + DIALOG_PAD as i32);
+        ui.render_if_dirty(&mut machine.bus, 0);
+        let gray = |machine: &Machine, x: u32, y: u32| {
+            machine.bus.display().gray_pixel(x as usize, y as usize)
+        };
+        // Frame corner art and frame body fill.
+        assert_eq!(
+            gray(&machine, layout.x as u32, (layout.y + 1) as u32),
+            Some(5)
+        );
+        assert_eq!(
+            gray(
+                &machine,
+                (layout.content_x + 1) as u32,
+                (layout.content_y + 1) as u32
+            ),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn service_set_theme_reloads_art_when_settings_theme_id_changes() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        machine.bus.set_host_files(Box::new(test_theme_files()));
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 40, 30, 0);
+        assert_ne!(handle, 0);
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(5));
+        // A new settings file selects theme test2; SET_THEME reloads its art.
+        let focus = gray_svi(8, 22, |_, _| 4);
+        let unfocused = gray_svi(8, 22, |_, _| 3);
+        let close = gray_svi(36, 12, |_, _| 2);
+        let files = MockFiles {
+            dirs: vec!["themes".to_string(), "themes/test2".to_string()],
+            files: vec![
+                ("settings".to_string(), b"theme=test2\n".to_vec()),
+                (
+                    "themes/test2/manifest".to_string(),
+                    b"frame_focus=f.svi 2,16,4,4\nframe_unfocused=u.svi 2,16,4,4\nclose_focus=c.svi\nclose_unfocused=c.svi\n".to_vec(),
+                ),
+                ("themes/test2/f.svi".to_string(), focus),
+                ("themes/test2/u.svi".to_string(), unfocused),
+                ("themes/test2/c.svi".to_string(), close),
+            ],
+            handles: Vec::new(),
+        };
+        machine.bus.set_host_files(Box::new(files));
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::SET_THEME;
+        for (index, &word) in AbiTheme::default().to_words().iter().enumerate() {
+            words[REQUEST_HEADER_WORDS + index] = word;
+        }
+        write_request(&mut machine, request_addr, 1, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.theme_art.id, b"test2");
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(4));
+        // The same theme id does not reload the art.
+        let focus = gray_svi(8, 22, |_, _| 13);
+        let unfocused = gray_svi(8, 22, |_, _| 12);
+        let close = gray_svi(36, 12, |_, _| 11);
+        let files = MockFiles {
+            dirs: vec!["themes".to_string(), "themes/test2".to_string()],
+            files: vec![
+                ("settings".to_string(), b"theme=test2\n".to_vec()),
+                (
+                    "themes/test2/manifest".to_string(),
+                    b"frame_focus=f.svi 2,16,4,4\nframe_unfocused=u.svi 2,16,4,4\nclose_focus=c.svi\nclose_unfocused=c.svi\n".to_vec(),
+                ),
+                ("themes/test2/f.svi".to_string(), focus),
+                ("themes/test2/u.svi".to_string(), unfocused),
+                ("themes/test2/c.svi".to_string(), close),
+            ],
+            handles: Vec::new(),
+        };
+        machine.bus.set_host_files(Box::new(files));
+        write_request(&mut machine, request_addr, 2, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(4));
     }
 
     #[test]

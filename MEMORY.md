@@ -91,9 +91,23 @@ as the change that makes a note stale.
 - `runner/src/ui.rs` keeps chrome sizes and colors in `Theme`. Old runner
   tests assume border 1 and set `ui.theme.border_w = 1`. `load_theme` reads
   `settings` at boot through `bus.ui_read`; `SET_THEME` applies a validated
-  16-word theme live and resyncs window outer sizes. Window geometry helpers
-  take `&Theme`; the resize hit zone is `RESIZE_ZONE` 4 px inside the outer
-  rectangle, not tied to the border width.
+  16-word theme live, re-reads the settings `theme` key and reloads art only
+  when the id changes, then resyncs window outer sizes. Window geometry
+  helpers take `&Theme` and use `Theme::left/right/top/bottom` (frame art
+  geometry when loaded, else `border_w`/`title_h`); the resize hit zone is
+  `RESIZE_ZONE` 4 px inside the outer rectangle, not tied to the border width.
+- Theme art parsing lives in `runner/src/theme.rs`: SVI1 files use the high
+  nibble first, and `SviImage::crop` repacks format 0 tiles to the draw
+  engine's low-nibble-first order. `UiService::theme_art` loads
+  `themes/<id>/manifest` plus frame and close files into host memory; frame
+  pairs must match in size and inner rect (top 16..48) or both fall back flat;
+  close art is three equal square cells, right-aligned before the right
+  corner and centered in the title bar, with per-state flat fallback. Dialogs
+  and file dialogs use the focused frame and content inset; flat fallback
+  draws border/title and insets by the border. Stock `themes/classic/` is
+  copied by `scripts/build-all-image.sh`; default settings keeps `theme`
+  empty. Close hover/press redraws are triggered in `poll_mouse_sample` with
+  `pointer_on_close_box`.
 - In tests, a mouse drag must call `bus.set_mouse` as well as
   `push_mouse_sample`, or the trailing `ui_mouse()` sample clears the drag or
   resize state.

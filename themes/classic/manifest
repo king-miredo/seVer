@@ -1,0 +1,5 @@
+# seVer classic bitmap theme
+frame_focus=focus.svi 2,16,4,4
+frame_unfocused=unfocused.svi 2,16,4,4
+close_focus=close_focus.svi
+close_unfocused=close_unfocused.svi

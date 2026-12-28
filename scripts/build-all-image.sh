@@ -25,6 +25,10 @@ for app in editor files controls settings shell balls monitor breakout; do
     ./target/release/sver app install --folder "$vol" "apps/$app"
 done
 
+if [ -d themes ]; then
+    cp -R themes "$vol/themes"
+fi
+
 printf 'shell\n' > "$vol/boot"
 ./target/release/sver image mkimage "$image"
 ./target/release/sver image import "$image" "$vol"

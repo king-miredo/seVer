@@ -7,6 +7,7 @@ mod image;
 mod input;
 mod share;
 mod stats;
+mod theme;
 mod ui;
 
 use std::env;

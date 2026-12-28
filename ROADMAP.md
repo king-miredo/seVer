@@ -10,13 +10,13 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Current status (2026-12-28)
 
-- Runner, VM, kernel and apps work. Tests: 113 runner, 31 ABI, VM and SDK
+- Runner, VM, kernel and apps work. Tests: 120 runner, 31 ABI, VM and SDK
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
-  key), 2 (docs trim), 3 (process and window slots), 4 (controls) and 5
-  (terminal control and focus fixes) are done. Next is bitmap themes (step 6)
-  and the rest of the agreed plan below.
+  key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
+  (terminal control and focus fixes) and 6 (bitmap themes) are done. Next is
+  plan step 7 and the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
@@ -104,7 +104,7 @@ details stay in `DESIGN.md`.
 - [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
 - [x] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack. Verified by runner tests, C build, image build and an Xvfb run.
 - [x] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Verified by runner and ABI tests, the kernel build, C example build, image build and an Xvfb run.
-- [ ] 6. Bitmap themes and their art: SVI1 theme images, theme manifest, 9-cell window frames and close box art with flat fallback, dialogs on the same frames, one stock `classic` theme; task bar and menu bar bitmaps later. No new ABI.
+- [x] 6. Bitmap themes and their art: SVI1 theme images, theme manifest, 9-cell window frames and close box art with flat fallback, dialogs on the same frames, one stock `classic` theme; task bar and menu bar bitmaps later. No new ABI. Verified by runner and ABI tests, the image build and an Xvfb run.
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
 - [ ] 8. Milestone 11 item 9: Settings pages.
 - [ ] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
@@ -126,7 +126,8 @@ Open notes (not scheduled as steps):
 - Toy language model port: the untracked `ustm1-pure-c.tar.gz` holds C source and weights for the small toy model. Decide memory layout and app shape later; it can run local first or wait for the network bridge.
 - Wheel scrolling pass: the host scrolls lists, scroll areas and terminals, but apps get no wheel input yet. Add wheel input for apps and other surfaces in one pass when a need appears.
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
+- Theme tooling: add a drawing program or generator that writes SVI1 images and theme folders, so users can make their own themes.
 
 ## Next step
 
-Next: plan step 6 (bitmap themes and their art), then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 7 (item 8: window menu and per-window zoom), then item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
