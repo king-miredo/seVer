@@ -309,6 +309,8 @@ mod imp {
     /// with a non-zero `parent` is a child of that row or column; the stack
     /// layout ignores its `x` and `y`. `padding` and `spacing` apply to a row
     /// or column container. `anchors` uses the bits in `abi::ui::anchor`.
+    /// `kind` is a `abi::ui::control_kind` value, optionally with
+    /// `abi::ui::control_flag` bits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ControlDesc {
         pub kind: u32,
@@ -474,7 +476,8 @@ mod imp {
         }
 
         /// Create or update a fixed control. `kind` is a
-        /// `abi::ui::control_kind` value; `id` is 1 to 65535. The rectangle is
+        /// `abi::ui::control_kind` value, optionally with
+        /// `abi::ui::control_flag` bits; `id` is 1 to 65535. The rectangle is
         /// in client coordinates.
         #[allow(clippy::too_many_arguments)]
         pub fn control_set(

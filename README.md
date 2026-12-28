@@ -19,7 +19,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
   - `apps/settings/` - settings app: screen mode, palette (two or three color stops), screen size and pixel scale, with preview, apply, undo and reset.
-  - `apps/shell/` - shell app: a text area for output and a command field for built-in file and app commands.
+  - `apps/shell/` - shell app: a read-only text area for output and a command field for built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.
@@ -438,8 +438,9 @@ has a `manifest` and a `Makefile`; the target is a C app. Do not include
 `programs/c/include/sver.h` in a desktop app: that header is for bare-metal
 programs.
 
-The example `programs/c/hello-app/` shows a window with a label and two
-built-in buttons, `Count` and `Reset`. Build, install and run it:
+The example `programs/c/hello-app/` shows a window with a label, two built-in
+buttons, `Count` and `Reset`, and a read-only log text area that Tab skips.
+Build, install and run it:
 
 ```sh
 make -C programs/c/hello-app

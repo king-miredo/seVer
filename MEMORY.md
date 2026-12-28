@@ -99,8 +99,9 @@ as the change that makes a note stale.
   resize state.
 - A click on a text field only focuses it; it sends no press event. Enter in
   the field sends `WINDOW_EVENT_PRESS`. Button and text area clicks still send
-  press events. The Shell uses Change on its output text area to restore the
-  output (read-only hack until the read-only text area control lands).
+  press events. Control kind words use bits 24-31 for flags: `READ_ONLY` only
+  for text areas and `NO_FOCUS` skips Tab. The Shell output text area is
+  `READ_ONLY | NO_FOCUS`; typing is ignored and Tab skips it.
 - UI tests use `MockFiles` (open/read/close with `handles: Vec<(usize, usize)>`).
   Two tests still build it with `handles: Vec::new()`.
 - Host file dialog button ids: 0 primary, 1 Cancel, 2 New folder; overwrite
@@ -160,7 +161,8 @@ as the change that makes a note stale.
 
 - Lua was dropped on 2026-12-24 (Goals and milestone 9 removed).
 - Tab focus is built (milestone 11 item 4): creation order over focusable
-  controls, wraps; Shift+Tab goes back; labels and containers are skipped.
+  controls, wraps; Shift+Tab goes back; labels, containers and `NO_FOCUS`
+  controls are skipped.
 - The safe zone 632x320 is still valid for app design (user, 2026-12-24).
 - Permissions stay as decided in `DESIGN.md`; the user does not want another
   rethink before item 10.

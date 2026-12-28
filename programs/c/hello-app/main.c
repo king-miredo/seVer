@@ -1,14 +1,16 @@
 /* C desktop app example: a window with built-in controls.
-   Shows a label, a Count button and a Reset button. Closing the window exits. */
+   Shows a label, a Count button, a Reset button and a read-only log text area
+   that Tab skips. Closing the window exits. */
 
 #include "sver.h"
 
 #define WIN_W 300
-#define WIN_H 136
+#define WIN_H 176
 #define TITLE_ID 1
 #define LABEL_ID 2
 #define COUNT_ID 3
 #define RESET_ID 4
+#define LOG_ID 5
 
 static sver_draw_list draw_list;
 
@@ -69,6 +71,11 @@ int main(void) {
                                       28, sver_cstr("Reset")))) {
         sver_exit(1u);
     }
+    if (sver_is_error(sver_control_set(
+            window, SVER_CONTROL_TEXT_AREA | SVER_CONTROL_READ_ONLY | SVER_CONTROL_NO_FOCUS,
+            LOG_ID, 12, 108, 276, 56, sver_cstr("Log")))) {
+        sver_exit(1u);
+    }
 
     /* The host draws the controls; fill the window background once. */
     sver_draw_begin(&draw_list, window);
@@ -99,10 +106,12 @@ int main(void) {
             if (record[0] == SVER_EVENT_PRESS && record[1] == COUNT_ID) {
                 count++;
                 show_count(window, count);
+                (void)sver_control_set_text(window, LOG_ID, sver_cstr("Count pressed"));
                 changed = 1;
             } else if (record[0] == SVER_EVENT_PRESS && record[1] == RESET_ID) {
                 count = 0u;
                 show_count(window, count);
+                (void)sver_control_set_text(window, LOG_ID, sver_cstr("Reset pressed"));
                 changed = 1;
             }
         }

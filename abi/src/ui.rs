@@ -113,6 +113,19 @@ pub mod text_mode {
     pub const MASK: u32 = 0x7;
 }
 
+/// Flag bits in the control kind word of a `control_set` descriptor. The kind
+/// word holds the kind in bits 0-15, zero in bits 16-23 and these flags in
+/// bits 24-31. In the UI channel request the label length uses bits 16-23.
+pub mod control_flag {
+    /// The user cannot edit the text area. App reads, app text updates, caret
+    /// movement, selection, copy and scrolling still work.
+    pub const READ_ONLY: u32 = 1 << 24;
+    /// Tab and Shift+Tab skip the control. A mouse click can still focus it.
+    pub const NO_FOCUS: u32 = 1 << 25;
+    /// All valid flag bits.
+    pub const MASK: u32 = READ_ONLY | NO_FOCUS;
+}
+
 /// Control kinds for control requests.
 pub mod control_kind {
     /// Static text. The control text is drawn at the control rectangle.
@@ -137,7 +150,8 @@ pub mod control_kind {
     /// and sends change events. The label is placeholder text shown while the
     /// value is empty. Up to `TEXT_AREA_TEXT_MAX` bytes. Setting the text
     /// replaces it and moves the caret to the start unless the mode flags in
-    /// `text_mode` say otherwise.
+    /// `text_mode` say otherwise. With `control_flag::READ_ONLY` user edits
+    /// are ignored.
     pub const TEXT_AREA: u32 = 6;
     /// Check box. The control is on or off and shows the label to its right.
     /// A click or the Enter/Space key toggles it and sends a change event with
@@ -254,7 +268,10 @@ pub mod request {
     pub const WINDOW_CLOSE: u32 = 3;
     /// Composite the screen and present `handle`.
     pub const WINDOW_PRESENT: u32 = 4;
-    /// Create or update a control. `arg0` packs `(label_len << 16) | kind`,
+    /// Create or update a control. `arg0` packs
+    /// `(flags << 24) | (label_len << 16) | kind`: `kind` is a
+    /// `control_kind` value, `label_len` is 0 to 255, and `flags` holds the
+    /// `control_flag` bits in bits 24-31 (`READ_ONLY` only with `TEXT_AREA`).
     /// `arg1` is the control id, `arg2` packs `(y << 16) | x`, `arg3` packs
     /// `(h << 16) | w`, and data word `REQUEST_HEADER_WORDS` is the guest
     /// physical address of the label bytes in kernel RAM. Data words
@@ -436,6 +453,10 @@ mod tests {
         assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(control_kind::ROW, 10);
         assert_eq!(control_kind::COLUMN, 11);
+        assert_eq!(control_flag::READ_ONLY, 1 << 24);
+        assert_eq!(control_flag::NO_FOCUS, 1 << 25);
+        assert_eq!(control_flag::MASK, 0x0300_0000);
+        assert_eq!(control_flag::MASK & 0xffff, 0);
         assert_eq!(anchor::LEFT, 1);
         assert_eq!(anchor::RIGHT, 2);
         assert_eq!(anchor::TOP, 4);

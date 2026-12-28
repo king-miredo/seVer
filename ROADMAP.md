@@ -14,8 +14,8 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
-  key), 2 (docs trim) and 3 (process and window slots) are done. Next is controls, bitmap
-  themes and the rest of the agreed plan below.
+  key), 2 (docs trim), 3 (process and window slots) and 4 (controls) are done.
+  Next is bitmap themes and the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
 - Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
@@ -101,7 +101,7 @@ details stay in `DESIGN.md`.
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
 - [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
-- [ ] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack.
+- [x] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack. Verified by runner tests, C build, image build and an Xvfb run.
 - [ ] 5. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
 - [ ] 6. Milestone 11 item 8: window menu and per-window zoom.
 - [ ] 7. Milestone 11 item 9: Settings pages.
@@ -124,4 +124,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 4 (controls), then bitmap themes and their art, then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 5 (bitmap themes and their art), then item 8 (window menu and per-window zoom), item 9 (Settings pages) and item 10 (capabilities). Host window placement is deferred. Pi Zero runs are lower priority now.

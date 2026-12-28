@@ -30,7 +30,7 @@ use sver_vm::ui::{
     LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
     MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
-    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_kind,
+    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind,
     event_slot_offset, request, request_slot_offset, system_event, text_mode, window_resize,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
@@ -163,6 +163,8 @@ impl Theme {
 struct Control {
     used: bool,
     kind: u32,
+    /// Flag bits from `control_flag`.
+    flags: u32,
     id: u32,
     x: i32,
     y: i32,
@@ -283,6 +285,7 @@ impl Control {
         Self {
             used: false,
             kind: 0,
+            flags: 0,
             id: 0,
             x: 0,
             y: 0,
@@ -1439,7 +1442,7 @@ impl UiService {
         let mut controls: Vec<(u32, u32)> = (0..CONTROL_MAX)
             .filter_map(|slot| {
                 let control = &window.controls[slot];
-                if control.used && control_focusable(control.kind) {
+                if control.used && control_focusable(control.kind, control.flags) {
                     Some((control.order, control.id))
                 } else {
                     None
@@ -1964,7 +1967,8 @@ impl UiService {
             request::CONTROL_SET => {
                 let arg0 = words[3];
                 let kind = arg0 & 0xffff;
-                let text_len = ((arg0 >> 16) as usize).min(CONTROL_TEXT_MAX);
+                let text_len = ((arg0 >> 16) & 0xff) as usize;
+                let flags = arg0 & !0x00ff_ffff;
                 let id = words[4];
                 let xy = words[5];
                 let wh = words[6];
@@ -1991,6 +1995,9 @@ impl UiService {
                         || kind == control_kind::SLIDER
                         || kind == control_kind::ROW
                         || kind == control_kind::COLUMN;
+                    let valid_flags = flags & !control_flag::MASK == 0
+                        && (flags & control_flag::READ_ONLY == 0
+                            || kind == control_kind::TEXT_AREA);
                     let fits = if parent == 0 {
                         w > 0
                             && h > 0
@@ -2003,7 +2010,13 @@ impl UiService {
                         && spacing <= 0xffff
                         && anchors & !anchor::MASK == 0
                         && parent_allowed(window, id, kind, parent);
-                    if valid_kind && id != 0 && id <= CONTROL_ID_MAX && fits && layout_valid {
+                    if valid_kind
+                        && valid_flags
+                        && id != 0
+                        && id <= CONTROL_ID_MAX
+                        && fits
+                        && layout_valid
+                    {
                         let existing = find_control(window, id);
                         let order = match existing {
                             Some(existing_slot) => window.controls[existing_slot].order,
@@ -2045,6 +2058,7 @@ impl UiService {
                                 && kind == control_kind::SLIDER;
                             control.used = true;
                             control.kind = kind;
+                            control.flags = flags;
                             control.id = id;
                             control.x = x;
                             control.y = y;
@@ -2087,7 +2101,7 @@ impl UiService {
                                 self.text_areas
                                     .retain(|area| !(area.window == handle && area.control == id));
                             }
-                            let focusable = control_focusable(kind);
+                            let focusable = control_focusable(kind, flags);
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -3212,7 +3226,8 @@ impl UiService {
     /// Apply one keyboard event to the focused text area. Returns true when
     /// the area used the event. Edits send a change event with the new text
     /// length; other Ctrl and Alt keys go to the app. Ctrl+A, Ctrl+C, Ctrl+X
-    /// and Ctrl+V use the selection and the host clipboard.
+    /// and Ctrl+V use the selection and the host clipboard. A read-only area
+    /// ignores edits and cut or paste, with no change event.
     fn handle_text_area_key(
         &mut self,
         index: usize,
@@ -3221,15 +3236,16 @@ impl UiService {
         bus: &mut Bus,
         event_addr: u32,
     ) -> bool {
-        let flags = event_flags(event);
-        if flags & key_flag::ALT != 0 {
+        let key_flags = event_flags(event);
+        if key_flags & key_flag::ALT != 0 {
             return false;
         }
         let character = event_character(event);
         let code = event_code(event);
         let handle = self.windows[index].handle;
         let id = self.windows[index].controls[slot].id;
-        if flags & key_flag::CTRL != 0 {
+        let read_only = self.windows[index].controls[slot].flags & control_flag::READ_ONLY != 0;
+        if key_flags & key_flag::CTRL != 0 {
             let key = if (b'A' as u32..=b'Z' as u32).contains(&character) {
                 character + 32
             } else {
@@ -3248,11 +3264,15 @@ impl UiService {
                 return true;
             }
             if key == b'x' as u32 {
-                self.text_area_cut(index, slot, bus, event_addr);
+                if !read_only {
+                    self.text_area_cut(index, slot, bus, event_addr);
+                }
                 return true;
             }
             if key == b'v' as u32 {
-                self.text_area_paste(index, slot, bus, event_addr);
+                if !read_only {
+                    self.text_area_paste(index, slot, bus, event_addr);
+                }
                 return true;
             }
             return false;
@@ -3260,11 +3280,14 @@ impl UiService {
         let rows = text_area_rows(self.windows[index].controls[slot].h);
         let cols = text_area_cols(self.windows[index].controls[slot].w);
         let pos = self.ensure_text_area(handle, id);
-        let shift = flags & key_flag::SHIFT != 0;
+        let shift = key_flags & key_flag::SHIFT != 0;
         let area = &mut self.text_areas[pos];
         if character != 0 {
             if character < 0x20 || character == 0x7f || char::from_u32(character).is_none() {
                 return false;
+            }
+            if read_only {
+                return true;
             }
             let mut bytes = [0u8; 4];
             let count = encode_utf8(character, &mut bytes);
@@ -3278,6 +3301,9 @@ impl UiService {
         }
         match code {
             key_code::ENTER => {
+                if read_only {
+                    return true;
+                }
                 if !text_area_replace_with(area, b"\n", rows, cols) {
                     return true;
                 }
@@ -3286,6 +3312,9 @@ impl UiService {
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::BACKSPACE => {
+                if read_only {
+                    return true;
+                }
                 if text_area_delete_selection(area, rows, cols) {
                     let len = area.text.len() as u32;
                     self.dirty = true;
@@ -3306,6 +3335,9 @@ impl UiService {
                 push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
             }
             key_code::DELETE => {
+                if read_only {
+                    return true;
+                }
                 if text_area_delete_selection(area, rows, cols) {
                     let len = area.text.len() as u32;
                     self.dirty = true;
@@ -7640,8 +7672,11 @@ fn is_container(kind: u32) -> bool {
     kind == control_kind::ROW || kind == control_kind::COLUMN
 }
 
-/// True when a control of `kind` can take keyboard focus.
-fn control_focusable(kind: u32) -> bool {
+/// True when a control of `kind` with `flags` can take keyboard focus.
+fn control_focusable(kind: u32, flags: u32) -> bool {
+    if flags & control_flag::NO_FOCUS != 0 {
+        return false;
+    }
     kind == control_kind::BUTTON
         || kind == control_kind::TEXT_FIELD
         || kind == control_kind::LIST
@@ -14437,6 +14472,223 @@ mod tests {
         // Arrow keys stay in the focused control.
         push_key(&mut machine, &mut ui, key_event(0, key_code::RIGHT, 0));
         assert_eq!(focused(&ui), 24);
+    }
+
+    #[test]
+    fn read_only_and_no_focus_control_flags() {
+        use sver_vm::input::{key_code, key_event, mouse_button};
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let stage_addr = 0x8001_4000u32;
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 220, 160, 0);
+        assert_ne!(handle, 0);
+        let mut req_index = 1u32;
+        let set_control = |machine: &mut sver_vm::Machine,
+                           ui: &mut UiService,
+                           req_index: &mut u32,
+                           kind: u32,
+                           id: u32,
+                           x: u16,
+                           y: u16,
+                           w: u16,
+                           h: u16,
+                           label: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, label);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = ((label.len() as u32) << 16) | kind;
+            words[4] = id;
+            words[5] = ((y as u32) << 16) | x as u32;
+            words[6] = ((h as u32) << 16) | w as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        let set_text = |machine: &mut sver_vm::Machine,
+                        ui: &mut UiService,
+                        req_index: &mut u32,
+                        id: u32,
+                        text: &[u8]|
+         -> u32 {
+            write_stage_text(machine, stage_addr, text);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::CONTROL_SET_TEXT;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = id;
+            words[4] = text.len() as u32;
+            words[5] = stage_addr;
+            write_request(machine, request_addr, *req_index, &words);
+            *req_index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        // A read-only text area that Tab skips, one normal button and one
+        // button that Tab skips.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_AREA | control_flag::READ_ONLY | control_flag::NO_FOCUS,
+                5,
+                8,
+                8,
+                120,
+                50,
+                b"Read"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON,
+                6,
+                8,
+                70,
+                80,
+                20,
+                b"Btn"
+            ),
+            1
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON | control_flag::NO_FOCUS,
+                7,
+                100,
+                70,
+                80,
+                20,
+                b"Skip"
+            ),
+            1
+        );
+        // READ_ONLY is rejected on other kinds and unknown flag bits fail.
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::TEXT_FIELD | control_flag::READ_ONLY,
+                8,
+                8,
+                94,
+                120,
+                18,
+                b"No"
+            ),
+            0
+        );
+        assert_eq!(
+            set_control(
+                &mut machine,
+                &mut ui,
+                &mut req_index,
+                control_kind::BUTTON | (1 << 26),
+                9,
+                8,
+                116,
+                80,
+                18,
+                b"Bad"
+            ),
+            0
+        );
+        // App text updates work on a read-only area.
+        assert_eq!(
+            set_text(&mut machine, &mut ui, &mut req_index, 5, b"ab\ncd"),
+            1
+        );
+        let value = |ui: &UiService, id: u32| -> String {
+            ui.snapshot()[0]
+                .controls
+                .iter()
+                .find(|control| control.id == id)
+                .map(|control| control.value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(value(&ui, 5), "ab\ncd");
+
+        let click = |machine: &mut sver_vm::Machine, ui: &mut UiService, x: u32, y: u32| {
+            machine.bus.set_mouse(x, y, mouse_button::LEFT);
+            machine.bus.push_mouse_sample(x, y, mouse_button::LEFT);
+            let _ = ui.service(&mut machine.bus, 0);
+            machine.bus.set_mouse(x, y, 0);
+            machine.bus.push_mouse_sample(x, y, 0);
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        // A mouse click can still focus the NO_FOCUS area. Tab then moves to
+        // the normal button and wraps there, skipping the NO_FOCUS controls.
+        click(&mut machine, &mut ui, 70, 80);
+        assert_eq!(ui.windows[0].focus_control, 5);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.windows[0].focus_control, 6);
+        push_key(&mut machine, &mut ui, key_event(0, key_code::TAB, 0));
+        assert_eq!(ui.windows[0].focus_control, 6);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(0, key_code::TAB, key_flag::SHIFT),
+        );
+        assert_eq!(ui.windows[0].focus_control, 6);
+
+        // User edits and cut or paste do nothing and send no change event.
+        click(&mut machine, &mut ui, 70, 80);
+        assert_eq!(ui.windows[0].focus_control, 5);
+        let before = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        push_key(&mut machine, &mut ui, key_event(b'x' as u32, 0, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::ENTER, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::BACKSPACE, 0));
+        push_key(&mut machine, &mut ui, key_event(0, key_code::DELETE, 0));
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'v' as u32, 0, key_flag::CTRL),
+        );
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'x' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(value(&ui, 5), "ab\ncd");
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+                .unwrap(),
+            before
+        );
+        // An app text update still replaces the text, with no change event.
+        let before_set = machine
+            .bus
+            .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+            .unwrap();
+        assert_eq!(
+            set_text(&mut machine, &mut ui, &mut req_index, 5, b"new\ntext"),
+            1
+        );
+        assert_eq!(value(&ui, 5), "new\ntext");
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+                .unwrap(),
+            before_set
+        );
     }
 
     fn drag_mouse(

@@ -25,7 +25,8 @@ use sver_abi::ui::{
     FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
-    UI_EVENT_RING, UI_REQUEST_RING, control_kind, request, system_event, text_mode, window_resize,
+    UI_EVENT_RING, UI_REQUEST_RING, control_flag, control_kind, request, system_event, text_mode,
+    window_resize,
 };
 
 /// Number of open windows, one per process slot.
@@ -637,11 +638,16 @@ pub fn control_set(
     if !crate::copy_user_bytes(root_pa, desc_ptr, 32, desc.as_mut_ptr() as *mut u8) {
         return ERR_BAD_BUFFER;
     }
-    let kind = desc[0];
+    let kind_word = desc[0];
+    let kind = kind_word & 0xffff;
+    let flags = kind_word & !0x00ff_ffff;
     let id = desc[1];
     let xy = desc[2];
     let wh = desc[3];
-    if !valid_control_kind(kind)
+    if kind_word & 0x00ff_0000 != 0
+        || !valid_control_kind(kind)
+        || flags & !control_flag::MASK != 0
+        || (flags & control_flag::READ_ONLY != 0 && kind != control_kind::TEXT_AREA)
         || id == 0
         || id > CONTROL_ID_MAX
         || wh & 0xffff == 0
@@ -663,7 +669,7 @@ pub fn control_set(
         request::CONTROL_SET,
         owner,
         handle,
-        (label_len << 16) | kind,
+        (label_len << 16) | kind_word,
         id,
         xy,
         wh,

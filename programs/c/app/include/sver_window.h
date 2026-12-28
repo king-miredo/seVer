@@ -17,6 +17,11 @@
 #define SVER_CONTROL_ROW         10u
 #define SVER_CONTROL_COLUMN      11u
 
+/* Flag bits for the kind word of sver_control_set and sver_control_set_desc.
+   READ_ONLY is valid only with SVER_CONTROL_TEXT_AREA. */
+#define SVER_CONTROL_READ_ONLY   (1u << 24)
+#define SVER_CONTROL_NO_FOCUS    (1u << 25)
+
 /* Anchor bits for sver_control_set_desc. */
 #define SVER_ANCHOR_LEFT   1u
 #define SVER_ANCHOR_RIGHT  2u
@@ -80,7 +85,8 @@ static inline uint32_t sver_window_wait_event(uint32_t window) {
 }
 
 /* Create or update a control from a full 8-word descriptor:
-   kind, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing, anchors. */
+   kind word, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing,
+   anchors. The kind word may include SVER_CONTROL_* flag bits. */
 static inline uint32_t sver_control_set_desc(uint32_t window, const uint32_t desc[8],
                                              sver_str label) {
     return sver_syscall(SVER_SYSCALL_CONTROL_SET, window, (uint32_t)(uintptr_t)desc,

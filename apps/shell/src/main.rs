@@ -1,9 +1,9 @@
 //! Shell app.
 //!
-//! Uses system controls: a text area for output and a single-line text field
-//! for the command line. Enter runs the line. Built-in commands work on the
-//! volume relative to a current folder; `run`, `edit` and `files` start an app
-//! and wait for it to exit.
+//! Uses system controls: a read-only text area for output and a single-line
+//! text field for the command line. Enter runs the line. Built-in commands
+//! work on the volume relative to a current folder; `run`, `edit` and `files`
+//! start an app and wait for it to exit.
 
 #![no_std]
 #![no_main]
@@ -11,6 +11,7 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::file::{FILE_LIST_HEADER_BYTES, list_entry_bytes};
 use sver_sdk::abi::syscall::{self, ERR_BAD_PATH, ERR_NOT_FOUND, ERR_TOO_SMALL, is_error};
+use sver_sdk::abi::ui::control_flag::{NO_FOCUS, READ_ONLY};
 use sver_sdk::abi::ui::control_kind::{COLUMN, TEXT_AREA, TEXT_FIELD};
 use sver_sdk::abi::ui::CONTROL_TEXT_MAX;
 use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
@@ -631,7 +632,7 @@ pub extern "C" fn sver_main() -> ! {
     let root = ControlDesc::container(COLUMN, ROOT_ID, 4, 4, 432, OUT_H + 2 + INPUT_H, 0, 2);
     let _ = window.control_set_desc(root, b"");
     let _ = window.control_set_desc(
-        ControlDesc::child(TEXT_AREA, OUT_ID, OUT_W, OUT_H, ROOT_ID),
+        ControlDesc::child(TEXT_AREA | READ_ONLY | NO_FOCUS, OUT_ID, OUT_W, OUT_H, ROOT_ID),
         b"",
     );
     let _ = window.control_set_desc(
@@ -659,14 +660,6 @@ pub extern "C" fn sver_main() -> ! {
                 Ok(Some(Event::Press { control, .. })) => {
                     if control == INPUT_ID {
                         shell.command(&window);
-                        changed = true;
-                    }
-                }
-                Ok(Some(Event::Change { control, .. })) => {
-                    // The output area is read-only: put the output text back
-                    // after a click, key or paste edits it.
-                    if control == OUT_ID {
-                        shell.refresh(&window);
                         changed = true;
                     }
                 }

@@ -535,8 +535,9 @@ pub fn app_arg(buf: &mut [u8]) -> u32 {
     call(APP_ARG, buf.as_mut_ptr() as u32, buf.len() as u32, 0, 0)
 }
 
-/// Create or update a control in `window` with a fixed rectangle. Returns 0
-/// or an error.
+/// Create or update a control in `window` with a fixed rectangle. `kind` is a
+/// `crate::ui::control_kind` value, optionally with `crate::ui::control_flag`
+/// bits. Returns 0 or an error.
 #[cfg(target_arch = "riscv32")]
 pub fn control_set(
     window: u32,
@@ -566,8 +567,9 @@ pub fn control_set(
 
 /// Create or update a control in `window` from an 8-word descriptor:
 /// `[kind, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing,
-/// anchors]`. Returns 0 or an error. See `crate::ui` for the kind and anchor
-/// values.
+/// anchors]`. The kind word holds the kind in bits 0-15, zero in bits 16-23
+/// and flags in bits 24-31. Returns 0 or an error. See `crate::ui` for the
+/// kind, flag and anchor values.
 #[cfg(target_arch = "riscv32")]
 pub fn control_set_desc(window: u32, desc: [u32; 8], label: &[u8]) -> u32 {
     call(
