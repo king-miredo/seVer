@@ -49,3 +49,10 @@ limit.
 - (2026-12-28) Run performance measurements on a Pi 4 as the easier slower host
   (instead of waiting for a Pi Zero hookup) before tuning or choosing between
   interpreter and dynarec work.
+- (2026-12-28) Step 14 covers the normal run loop; the debug monitor
+  (`runner/src/debug.rs`) has its own `run_chunks` loop that also shows frames
+  only on `service_ui` changes. Give it the same due-frame rule in the same
+  change or in a follow-up.
+- (2026-12-28) Step 14 regression check: test the due-frame decision with a
+  fake clock in runner unit tests, and add an Xvfb drag check with a spinning
+  test app so window drags are seen to update while the app is busy.
