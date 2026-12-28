@@ -104,7 +104,7 @@ details stay in `DESIGN.md`.
 - [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
 - [x] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack. Verified by runner tests, C build, image build and an Xvfb run.
 - [x] 5. Terminal control and focus fixes: one combined output and input area (control kind 12), single pending line, 16 KiB scrollback, Up/Down history, Ctrl+C copy, `control_focus`, literal tabs with Ctrl+Tab in text inputs, and `NO_FOCUS` never focusing on click or by call. Shell moves to the terminal control. Verified by runner and ABI tests, the kernel build, C example build, image build and an Xvfb run.
-- [ ] 6. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
+- [ ] 6. Bitmap themes and their art: SVI1 theme images, theme manifest, 9-cell window frames and close box art with flat fallback, dialogs on the same frames, one stock `classic` theme; task bar and menu bar bitmaps later. No new ABI.
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
 - [ ] 8. Milestone 11 item 9: Settings pages.
 - [ ] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
@@ -123,6 +123,8 @@ Open notes (not scheduled as steps):
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll: decide the memory model, error handling, control flow, API namespace and compiler host. Start with one `hello window` program before choosing the syntax.
+- Toy language model port: the untracked `ustm1-pure-c.tar.gz` holds C source and weights for the small toy model. Decide memory layout and app shape later; it can run local first or wait for the network bridge.
+- Wheel scrolling pass: the host scrolls lists, scroll areas and terminals, but apps get no wheel input yet. Add wheel input for apps and other surfaces in one pass when a need appears.
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 
 ## Next step
