@@ -35,7 +35,7 @@ use sver_vm::ui::{
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
-const MAX_WINDOWS: usize = 8;
+const MAX_WINDOWS: usize = 32;
 const TITLE_MAX: usize = 31;
 const MENUBAR_H: u32 = 16;
 const MENUBAR_TITLE_PAD: u32 = 4;
@@ -814,7 +814,7 @@ impl FramePace {
 }
 
 pub struct UiService {
-    windows: [Window; MAX_WINDOWS],
+    windows: Vec<Window>,
     lists: Vec<ListItems>,
     scrolls: Vec<ScrollAreaState>,
     text_areas: Vec<TextAreaState>,
@@ -1481,7 +1481,7 @@ impl UiService {
 
     pub fn new() -> Self {
         Self {
-            windows: [Window::empty(); MAX_WINDOWS],
+            windows: vec![Window::empty(); MAX_WINDOWS],
             lists: Vec::new(),
             scrolls: Vec::new(),
             text_areas: Vec::new(),

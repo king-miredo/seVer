@@ -61,7 +61,7 @@ pub const REQUEST_HEADER_WORDS: usize = 8;
 pub const REQUEST_TITLE_MAX: usize = 31;
 
 /// Event slots in the event ring.
-pub const EVENT_SLOTS: usize = 64;
+pub const EVENT_SLOTS: usize = 128;
 /// 32-bit words in one event slot.
 pub const EVENT_WORDS: usize = 8;
 /// Largest window title in bytes.
@@ -225,7 +225,7 @@ pub mod system_event {
 /// `[count, 0, 0, 0]` followed by `count` entries. An entry is
 /// `[id_len, name_len, id bytes (APP_ENTRY_ID_MAX), name bytes
 /// (APP_ENTRY_NAME_MAX), zero pad]`, `APP_ENTRY_BYTES` in total.
-pub const APP_TABLE_MAX: usize = 32;
+pub const APP_TABLE_MAX: usize = 64;
 pub const APP_ENTRY_ID_MAX: usize = 64;
 pub const APP_ENTRY_NAME_MAX: usize = 31;
 pub const APP_TABLE_HEADER_BYTES: u32 = 4;

@@ -14,7 +14,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   suites pass. The desktop has windows, a task bar, controls, dialogs, the
   F1 launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 are done. Plan steps 1 (F1 launcher
-  key), 2 (docs trim) and 3 (process slots) are done. Next is controls, bitmap
+  key), 2 (docs trim) and 3 (process and window slots) are done. Next is controls, bitmap
   themes and the rest of the agreed plan below.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout and
   Resource Monitor.
@@ -100,7 +100,7 @@ details stay in `DESIGN.md`.
 
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
-- [x] 3. Process slots: raise `MAX_PROCS` from 8 to 32. A RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
+- [x] 3. Process and window slots: raise `MAX_PROCS` and `MAX_WINDOWS` from 8 to 32, with matching launch queue, event ring, surface and app table limits. A flexible RAM-based limit comes later. Verified by runner tests, the kernel build and an Xvfb boot check.
 - [ ] 4. Controls: a read-only multi-line text area, and a flag that keeps a control out of the Tab focus list. Needs an ABI change, C headers and one C example. Removes the Shell output area hack.
 - [ ] 5. Bitmap themes and their art (window frames and close box first; task bar and menu bar bitmaps later).
 - [ ] 6. Milestone 11 item 8: window menu and per-window zoom.
@@ -116,6 +116,8 @@ Open notes (not scheduled as steps):
 - UI consistency (one host dialog helper and one style pass) goes with the Settings pages or after them.
 - Shared controls: the file dialog list and scrollbar use the same draw path as list and scroll area controls.
 - Host launcher and packaging: `sver run` (with env or folder), `sver install <app> <volume>` and `sver pack <folder> <image>`, later a desktop entry.
+- Task bar overflow: when the task bar has too many window buttons, show a `...` button that opens a list of the remaining windows.
+- Flexible limits: replace the fixed process and window slots with RAM-based limits when the system grows past 32 slots.
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll: decide the memory model, error handling, control flow, API namespace and compiler host. Start with one `hello window` program before choosing the syntax.

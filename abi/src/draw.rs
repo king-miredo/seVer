@@ -35,7 +35,7 @@ pub const SURFACE_CREATE: u32 = 1;
 /// `SURFACE_CMD` value: destroy the surface named by `SURFACE_HANDLE`.
 pub const SURFACE_DESTROY: u32 = 2;
 /// Maximum number of surfaces, including the screen.
-pub const MAX_SURFACES: usize = 64;
+pub const MAX_SURFACES: usize = 128;
 /// Largest allowed width or height of a created surface.
 pub const MAX_SURFACE_SIDE: u32 = 8192;
 /// Maximum draw list buffer length in bytes: 4 MiB.
