@@ -89,6 +89,12 @@ const FILE_DIALOG_ROW_H: u32 = 16;
 const FILE_DIALOG_FIELD_H: u32 = 20;
 /// Width of the inner border strip that starts a window resize drag.
 const RESIZE_ZONE: i32 = 4;
+/// Cascade start position, step and restart shift for new windows.
+const CASCADE_X: i32 = 40;
+const CASCADE_Y: i32 = 40;
+const CASCADE_STEP_X: i32 = 24;
+const CASCADE_STEP_Y: i32 = 24;
+const CASCADE_RESTART_X: i32 = 16;
 
 /// Chrome sizes and colors of the host UI service. The defaults match the
 /// classic seVer look. Theme syscalls and settings keys come in milestone 11
@@ -838,6 +844,11 @@ pub struct UiService {
     text_drag_control: u32,
     clipboard: Option<Box<dyn HostClipboard>>,
     next_z: u32,
+    /// Next cascade position for a new window.
+    cascade_x: i32,
+    cascade_y: i32,
+    /// Horizontal start of the current cascade restart pass.
+    cascade_start_x: i32,
     focused: u32,
     drag_handle: u32,
     drag_dx: i32,
@@ -1500,6 +1511,9 @@ impl UiService {
             text_drag_control: 0,
             clipboard: None,
             next_z: 0,
+            cascade_x: CASCADE_X,
+            cascade_y: CASCADE_Y,
+            cascade_start_x: CASCADE_X,
             focused: 0,
             drag_handle: 0,
             drag_dx: 0,
@@ -2747,6 +2761,33 @@ impl UiService {
     }
 
     /// Keep open windows inside the screen after the screen shrinks.
+    /// Pick the next cascade position for a window of `window_w` by
+    /// `window_h`. A window that does not fit at the next step restarts the
+    /// cascade at the top left with a small horizontal shift.
+    fn next_cascade_position(
+        &mut self,
+        window_w: i32,
+        window_h: i32,
+        screen_w: i32,
+        usable_h: i32,
+    ) -> (i32, i32) {
+        let max_x = (screen_w - window_w).max(0);
+        let max_y = (usable_h - window_h).max(0);
+        if self.cascade_x > max_x || self.cascade_y > max_y {
+            self.cascade_start_x += CASCADE_RESTART_X;
+            if self.cascade_start_x > max_x {
+                self.cascade_start_x = CASCADE_X.min(max_x);
+            }
+            self.cascade_x = self.cascade_start_x;
+            self.cascade_y = CASCADE_Y.min(max_y);
+        }
+        let x = self.cascade_x;
+        let y = self.cascade_y;
+        self.cascade_x = x + CASCADE_STEP_X;
+        self.cascade_y = y + CASCADE_STEP_Y;
+        (x, y)
+    }
+
     fn clamp_windows(&mut self, screen_width: i32, screen_height: i32) {
         let usable_h = (screen_height - self.theme.taskbar_h as i32).max(0);
         for window in self.windows.iter_mut() {
@@ -2799,9 +2840,7 @@ impl UiService {
         if handle == NO_SURFACE {
             return 0;
         }
-        let count = self.open_count();
-        let x = (40 + count as i32 * 190).min((screen_w - outer_w as i32).max(0));
-        let y = (40 + count as i32 * 64).min((usable_h - outer_h as i32).max(0));
+        let (x, y) = self.next_cascade_position(outer_w as i32, outer_h as i32, screen_w, usable_h);
         let z = self.next_z;
         self.next_z = z.wrapping_add(1);
 
@@ -2866,6 +2905,7 @@ impl UiService {
         self.dirty = true;
     }
 
+    #[cfg(test)]
     fn open_count(&self) -> usize {
         self.windows.iter().filter(|window| window.open).count()
     }

@@ -151,9 +151,10 @@ as the change that makes a note stale.
   after every `ui.service` in the runner loop; `quit_wait` joins `frame_wait`
   for the idle timeout.
 - `sver app` JSON parsing handles `\u` surrogate pairs.
-- Window placement inside seVer is a cascade (190x64 steps from 40,40) done by
-  the host, not the app. Host window placement on Wayland is deferred; the
-  runner resizes in place.
+- Window placement inside seVer is a cascade (24x24 steps from 40,40; restart
+  at the top left with a 16px horizontal shift when the next step does not fit)
+  done by the host, not the app. Host window placement on Wayland is deferred;
+  the runner resizes in place.
 
 ## Known disagreements already settled
 
