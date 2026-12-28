@@ -25,8 +25,13 @@ for app in editor files controls settings shell balls monitor breakout; do
     ./target/release/sver app install --folder "$vol" "apps/$app"
 done
 
-make -C programs/c/ustm-chat
-./target/release/sver app install --folder "$vol" programs/c/ustm-chat
+cross="${CROSS:-riscv32-linux-gnu}"
+if command -v "$cross-gcc" >/dev/null 2>&1; then
+    make -C programs/c/ustm-chat CROSS="$cross"
+    ./target/release/sver app install --folder "$vol" programs/c/ustm-chat
+else
+    echo "note: $cross-gcc not found; skipping C apps (ustm-chat)" >&2
+fi
 
 if [ -d themes ]; then
     cp -R themes "$vol/themes"

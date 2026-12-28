@@ -34,8 +34,9 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 The VM runs RV32IM code (RV32I plus multiply and divide) from a flat binary
 loaded at `0x8000_0000`. The program counter starts at `0x8000_0000` in
 supervisor mode. The program must set up its own stack; `sver-rt` does that.
-The compressed (C) extension is planned but not decoded yet. There is no
-floating-point (F) extension: floating point uses software routines.
+Compressed (C) instructions are decided and planned (ROADMAP plan step 18) but
+not decoded yet. There is no floating-point (F) extension: floating point uses
+software routines.
 
 There is no machine mode. The runner owns the machine. The VM has supervisor
 mode (kernel) and user mode (apps), plus Sv32 paging with a per-process page
@@ -450,15 +451,16 @@ mkdir -p /tmp/sver-c-apps
 ./target/release/sver --folder /tmp/sver-c-apps --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The Makefile uses RV32IM and does not link libgcc: the host libgcc archives
-use compressed instructions that the VM does not run yet. C apps that use
-`float` need their own soft-float routines, as `programs/c/ustm-chat/softfloat.c`
-does.
+The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is
+`rv32imac` and uses compressed instructions and A atomics that the VM does not
+run. C apps that use `float` need their own soft-float routines, as
+`programs/c/ustm-chat/softfloat.c` does.
 
 `programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
 model in a terminal window. It needs the 256 KiB user area because its weights
 and state do not fit in 128 KiB. `scripts/build-all-image.sh` builds it with
-`make`, so the cross compiler is needed for that script. See
+`make` when the RISC-V cross compiler is installed; without the compiler the
+script skips C apps and still makes the image. See
 `programs/c/ustm-chat/README.md` for controls and speed.
 
 ## Build and test

@@ -18,6 +18,10 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   (terminal control and focus fixes), 6 (bitmap themes) and 8 (Settings pages)
   are done. Plan step 7 (window menu and zoom) is deferred. Next are plan
   step 9 (capabilities) and the rest of the agreed plan below.
+- Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
+  while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
+  runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
+  now skips C apps when the C cross compiler is missing.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout,
   Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
@@ -100,7 +104,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [ ] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page.
 - There is no Alt+Tab (by choice).
 
-## Agreed plan order (2026-12-27)
+## Agreed plan order (2026-12-27, updated 2026-12-28)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
 details stay in `DESIGN.md`.
@@ -118,6 +122,12 @@ details stay in `DESIGN.md`.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
 - [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
 - [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
+- [ ] 14. Host redraw while an app is busy: show due frames at each frame deadline on every runner loop path (UI wake and step limit, not only guest idle); host input marks the screen dirty; kernel `window_present` requests a frame. Add a regression check with a spinning test app: frames and window drags keep updating. Verified by tests and an Xvfb drag check.
+- [ ] 15. USTM-1 Chat polish: intro/help text that says what USTM-1 is (155,472-parameter toy tsundere language model, runs wholly on the guest CPU, can be wrong; commands `/reset`, `/greedy`, `/quit`); a busy mark while generating; check events between tokens so Close or a cancel key stops a reply; stream tokens after step 14. Update the app README. Verified by the C build and an Xvfb run.
+- [ ] 16. User memory on demand: allocate and zero user pages on first use instead of reserving all 64 pages per process at load; share clean read-only app pages. Thirty-two large apps no longer reserve 8 MiB. Keep the 256 KiB user area for now. Needs kernel page-fault handling and tests. Verified by kernel/runner tests and an Xvfb boot check.
+- [ ] 17. Shared C app runtime and build support: one checked-in runtime for RV32IM(C) with soft-float, math and string helpers; one Makefile include or `sver app build` support for C folders, so apps do not copy `softfloat.c`. Core seVer apps stay in Rust. `build-all-image.sh` skips C apps when the cross compiler is missing (done). Verified by C example builds and the image build with and without the compiler.
+- [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests and C builds.
+- [ ] 19. Speed pass (not urgent): profile USTM-1 and the VM interpreter with `--stats`; target over 2 tokens/s for USTM-1 uncapped on the development host (now about 1.4 tokens/s, 0.7 s per token; a busy loop runs about 46-47M instructions/s against about 50M expected). Keep model parity and the 4M stock-app budget. Verified by stats and the parity probe.
 
 Open notes (not scheduled as steps):
 
@@ -135,4 +145,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 9 (item 10: capabilities), with plan step 7 (item 8: window menu and per-window zoom) deferred. Host window placement is deferred. Pi Zero runs are lower priority now.
+Next: plan step 9 (item 10: capabilities), then the new plan steps 14-19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs are lower priority now.

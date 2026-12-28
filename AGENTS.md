@@ -127,7 +127,7 @@ Other runner and image commands:
 ./target/release/sver image import /tmp/sver.img /tmp/sver-share
 ./target/release/sver image export /tmp/sver.img /tmp/sver-export
 ./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
-./scripts/build-all-image.sh                # build the kernel, all apps (needs the C cross compiler) and tmp/sver-all.img
+./scripts/build-all-image.sh                # build the kernel, apps and tmp/sver-all.img (skips C apps when the cross compiler is missing)
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
 ./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
 ./target/release/sver app new /tmp/myapp && ./target/release/sver app build /tmp/myapp
@@ -151,14 +151,15 @@ Host notes:
 - Add tests in `vm/tests/machine.rs` for CPU, MMU, trap and timer behavior.
 - Do not run `cargo fmt --all -- --check` directly: its diff can exceed the tool output pipe and make `rustfmt` panic with `WouldBlock`. Run `./scripts/fmt-check.sh` instead. It saves the full diff in `tmp/fmt-check.log` and prints a short summary. The workspace is `rustfmt`-clean; run `cargo fmt --all` on a formatting pass.
 - No `unsafe` unless needed. Explain it in a comment.
-- C code targets RV32IM, no libc, links only libgcc (soft-float). Keep the Makefile's ELF-then-`objcopy` flow.
+- C code targets RV32IM for now, with no libc and no host libgcc (it is `rv32imac` and uses A atomics). Keep the Makefile's ELF-then-`objcopy` flow.
+- Core seVer apps (Editor, Files, Settings, Shell, Controls, Resource Monitor) stay in Rust. C is for ports, toys and experiments. A missing C cross compiler must not stop the image build; skip C apps with a note.
 - Do not break small program size or speed without a reason.
 
 ## ISA policy
 
 - Today: RV32IM, supervisor and user mode, Sv32 paging. No machine mode.
-- Compressed (C) instructions are planned, not decoded yet. Do not claim RVC support.
-- No F or D. Floats use soft-float. Add F only if float-heavy apps are too slow. That changes the C ABI to `ilp32f` and requires rebuilding programs.
+- Compressed (C) instructions are decided and planned (plan step 18), not decoded yet. Do not claim RVC support.
+- No A, F or D. Floats use soft-float. Add F only if float-heavy apps are too slow. That changes the C ABI to `ilp32f` and requires rebuilding programs.
 
 ## Glossary
 

@@ -25,7 +25,8 @@ as the change that makes a note stale.
   `yet-more-thoughts.txt` and `tmp/` stay untracked. User notes are not edited
   (except `some-thoughts-new.txt` below the line). Scratch files and
   screenshots go in `tmp/`.
-- Plan order agreed 2026-12-27 is in `ROADMAP.md` "Agreed plan order".
+- Plan order agreed 2026-12-27, with steps 14-19 added 2026-12-28, is in
+  `ROADMAP.md` "Agreed plan order".
   Launcher key is F1. Releases use Apache-2.0 with OFL text for Unifont; no
   top-level `LICENSE` yet.
 
@@ -45,8 +46,9 @@ as the change that makes a note stale.
   `./target/release/sver app build apps/<id>` then
   `./target/release/sver app install --folder <vol> apps/<id>`.
 - `scripts/build-all-image.sh` builds the kernel, all apps and
-  `tmp/sver-all.img` (and `tmp/sver-all-vol`). `scripts/smoke-boot.sh` boots
-  the image under Xvfb and saves a screenshot.
+  `tmp/sver-all.img` (and `tmp/sver-all-vol`). It skips C apps with a note when
+  the C cross compiler is missing. `scripts/smoke-boot.sh` boots the image
+  under Xvfb and saves a screenshot.
 - ABI changes: update C headers (`programs/c/app/`) and one C example in the
   same commit.
 
@@ -55,10 +57,12 @@ as the change that makes a note stale.
 - The user area is 64 pages (256 KiB) per process (`USER_PAGES_PER_PROC` in
   `kernel/src/main.rs`). USTM-1 needs it: about 100 KiB of weights and 64 KiB
   of model state. A C app ELF must fit in 256 KiB file and 256 KiB mapped.
-- Host libgcc is not usable from C apps: the ilp32 archive uses compressed
-  instructions (seen as a trap with `scause=0` and an even `stval`). Do not
-  link `-lgcc`; use `programs/c/ustm-chat/softfloat.c` or add routines there.
-  Check an ELF for short (2-byte) instructions with objdump when in doubt.
+- Host libgcc is not usable from C apps: the ilp32 archive is `rv32imac` and
+  uses compressed instructions (seen as a trap with `scause=0` and an even
+  `stval`) and A atomics (`lr.w`/`sc.w`). Do not link `-lgcc`; use
+  `programs/c/ustm-chat/softfloat.c` or add routines there. Check an ELF for
+  short (2-byte) instructions with objdump when in doubt. Plan step 18 adds
+  RVC, but not A; a shared C runtime stays necessary (plan step 17).
 - Kernel app windows show new frames only when the guest sleeps in `wfi`.
   A busy app (`RunResult::UiWake`/`StepLimit`) can post `window_present` and
   `terminal_write` all it likes, but the screen does not update until the app
