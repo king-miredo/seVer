@@ -36,7 +36,11 @@ loaded at `0x8000_0000`. The program counter starts at `0x8000_0000` in
 supervisor mode. The program must set up its own stack; `sver-rt` does that.
 Compressed (C) instructions are decided and planned (ROADMAP plan step 18) but
 not decoded yet. There is no floating-point (F) extension: floating point uses
-software routines.
+software routines. The Rust kernel and apps use `riscv32i-unknown-none-elf`
+today. rustc also has `riscv32imc-unknown-none-elf` and
+`riscv32imac-unknown-none-elf`; after RVC lands, Rust guest code can switch to
+`riscv32imc-unknown-none-elf`. The `imac` target needs A atomics, which the VM
+will not support.
 
 There is no machine mode. The runner owns the machine. The VM has supervisor
 mode (kernel) and user mode (apps), plus Sv32 paging with a per-process page
@@ -453,8 +457,9 @@ mkdir -p /tmp/sver-c-apps
 
 The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is
 `rv32imac` and uses compressed instructions and A atomics that the VM does not
-run. C apps that use `float` need their own soft-float routines, as
-`programs/c/ustm-chat/softfloat.c` does.
+run. After RVC lands (plan step 18), C flags use RV32IMC; libgcc still uses A,
+so it stays unusable. C apps that use `float` need their own soft-float routines,
+as `programs/c/ustm-chat/softfloat.c` does.
 
 `programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
 model in a terminal window. It needs the 256 KiB user area because its weights

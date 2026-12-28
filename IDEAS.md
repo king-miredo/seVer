@@ -42,3 +42,10 @@ limit.
 - (2026-12-28) Run a quick Pi Zero smoke test before RVC, the shared C runtime
   or dynarec work, so host CPU and SDL3 limits are known before choosing
   optimizations.
+- (2026-12-28) Rust RVC target: switch the kernel and apps from
+  `riscv32i-unknown-none-elf` to `riscv32imc-unknown-none-elf` after RVC lands,
+  and centralize the hardcoded target path in scripts and docs. `imac` exists
+  but needs A atomics, which are not planned.
+- (2026-12-28) Run performance measurements on a Pi 4 as the easier slower host
+  (instead of waiting for a Pi Zero hookup) before tuning or choosing between
+  interpreter and dynarec work.

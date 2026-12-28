@@ -16,19 +16,25 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - Milestone 11 (usability plan) items 1-7 and 9 are done. Plan steps 1 (F1
   launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
   (terminal control and focus fixes), 6 (bitmap themes) and 8 (Settings pages)
-  are done. Plan step 7 (window menu and zoom) is deferred. Next are plan
-  step 9 (capabilities) and the rest of the agreed plan below.
+  are done. Plan step 7 (window menu and zoom) is deferred. The priority order
+  agreed 2026-12-28 is plan step 14 (host redraw), step 15 (USTM-1 polish), step
+  9 (capabilities), step 10 (bad-input pass), step 16 (user memory), steps 17/18
+  (C runtime and RVC), steps 11-13, and step 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
-  now skips C apps when the C cross compiler is missing.
+  now skips C apps when the C cross compiler is missing. rustc has the
+  `riscv32imc-unknown-none-elf` target for Rust code after RVC; the kernel and
+  apps use `riscv32i-unknown-none-elf` for now.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout,
   Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
   `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
   matching the reference. It needed a 256 KiB user area (64 pages) and a small
   C soft-float library (`softfloat.c`).
-- Milestones 1-6 are done. Sound and Pi Zero are not started or low priority.
+- Milestones 1-6 are done. Sound is not started. Pi Zero runs wait until the
+  user connects the board; a Pi 4 is the easier slower test host for
+  performance analysis in the meantime.
 
 ## Milestones
 
@@ -79,8 +85,10 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 ### 8. Pi Zero - in progress
 
 - [x] Performance measurement tooling: `--stats`, `--stats-file`, `--time-limit` and `--warmup`.
-- [ ] Run in Raspberry Pi OS desktop; test at 1x, 2x and 3x on 640x360, 1920x1080 and 1920x1200.
-- [ ] Use the tooling on the Pi Zero to find what to optimize before tuning.
+- [ ] Run in Raspberry Pi OS desktop on a Pi Zero; this waits until the user connects the board.
+- [ ] Run on a Pi 4 (Raspberry Pi OS desktop) as the easier slower host for performance analysis.
+- [ ] Test at 1x, 2x and 3x on 640x360, 1920x1080 and 1920x1200.
+- [ ] Use the tooling on the Pi to find what to optimize before tuning.
 
 ### 10. Later
 
@@ -107,7 +115,9 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 ## Agreed plan order (2026-12-27, updated 2026-12-28)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
-details stay in `DESIGN.md`.
+details stay in `DESIGN.md`. Priority order agreed 2026-12-28: plan steps 14,
+15, 9, 10, 16, 17/18, 11-13 and 19. Step 7 stays deferred. Step numbers do not
+change.
 
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
@@ -126,8 +136,8 @@ details stay in `DESIGN.md`.
 - [ ] 15. USTM-1 Chat polish: intro/help text that says what USTM-1 is (155,472-parameter toy tsundere language model, runs wholly on the guest CPU, can be wrong; commands `/reset`, `/greedy`, `/quit`); a busy mark while generating; check events between tokens so Close or a cancel key stops a reply; stream tokens after step 14. Update the app README. Verified by the C build and an Xvfb run.
 - [ ] 16. User memory on demand: allocate and zero user pages on first use instead of reserving all 64 pages per process at load; share clean read-only app pages. Thirty-two large apps no longer reserve 8 MiB. Keep the 256 KiB user area for now. Needs kernel page-fault handling and tests. Verified by kernel/runner tests and an Xvfb boot check.
 - [ ] 17. Shared C app runtime and build support: one checked-in runtime for RV32IM(C) with soft-float, math and string helpers; one Makefile include or `sver app build` support for C folders, so apps do not copy `softfloat.c`. Core seVer apps stay in Rust. `build-all-image.sh` skips C apps when the cross compiler is missing (done). Verified by C example builds and the image build with and without the compiler.
-- [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests and C builds.
-- [ ] 19. Speed pass (not urgent): profile USTM-1 and the VM interpreter with `--stats`; target over 2 tokens/s for USTM-1 uncapped on the development host (now about 1.4 tokens/s, 0.7 s per token; a busy loop runs about 46-47M instructions/s against about 50M expected). Keep model parity and the 4M stock-app budget. Verified by stats and the parity probe.
+- [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. rustc has the `riscv32imc-unknown-none-elf` target; switch the Rust kernel and apps from `riscv32i-unknown-none-elf` and update the hardcoded target paths (`runner/src/app.rs`, scripts, docs). The `riscv32imac-unknown-none-elf` target exists but needs A, which is not planned. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests, Rust and C builds.
+- [ ] 19. Speed pass (not urgent): profile USTM-1 and the VM interpreter with `--stats`; target over 2 tokens/s for USTM-1 uncapped on the development host (now about 1.4 tokens/s, 0.7 s per token; a busy loop runs about 46-47M instructions/s against about 50M expected). Use a Pi 4, when available, as the slower host for performance measurement. Keep model parity and the 4M stock-app budget. Verified by stats and the parity probe.
 
 Open notes (not scheduled as steps):
 
@@ -145,4 +155,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 9 (item 10: capabilities), then the new plan steps 14-19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs are lower priority now.
+Next: plan step 14 (host redraw while an app is busy), then step 15 (USTM-1 Chat polish), then step 9 (item 10: capabilities), step 10 (bad-input tests), step 16 (user memory), steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

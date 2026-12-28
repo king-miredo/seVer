@@ -29,7 +29,10 @@ as the change that makes a note stale.
   (except `some-thoughts-new.txt` below the line). Scratch files and
   screenshots go in `tmp/`.
 - Plan order agreed 2026-12-27, with steps 14-19 added 2026-12-28, is in
-  `ROADMAP.md` "Agreed plan order".
+  `ROADMAP.md` "Agreed plan order". Priority order agreed 2026-12-28: steps
+  14, 15, 9, 10, 16, 17/18, 11-13, 19; step 7 stays deferred.
+- Pi Zero runs wait until the user connects the board. A Pi 4 (Raspberry Pi OS
+  desktop) is the easier slower host for performance analysis in the meantime.
   Launcher key is F1. Releases use Apache-2.0 with OFL text for Unifont; no
   top-level `LICENSE` yet.
 
@@ -66,6 +69,13 @@ as the change that makes a note stale.
   `programs/c/ustm-chat/softfloat.c` or add routines there. Check an ELF for
   short (2-byte) instructions with objdump when in doubt. Plan step 18 adds
   RVC, but not A; a shared C runtime stays necessary (plan step 17).
+- rustc has `riscv32imc-unknown-none-elf` and `riscv32imac-unknown-none-elf`
+  targets on this host. Rust guest code (kernel and apps) still uses
+  `riscv32i-unknown-none-elf`; plan step 18 can switch it to `imc`. `imac`
+  needs A, which is not planned. The target path is hardcoded in
+  `runner/src/app.rs` (`CARGO_CONFIG`), `scripts/budget-check.sh`,
+  `scripts/smoke-boot.sh`, `README.md` and `AGENTS.md`; update all of them
+  when the Rust target changes.
 - Kernel app windows show new frames only when the guest sleeps in `wfi`.
   A busy app (`RunResult::UiWake`/`StepLimit`) can post `window_present` and
   `terminal_write` all it likes, but the screen does not update until the app
