@@ -27,7 +27,7 @@ pub mod name {
     pub const RAM_TOTAL: &[u8] = b"ram.total";
     /// Free user-page bytes in the kernel page allocator. Format: decimal.
     pub const RAM_FREE: &[u8] = b"ram.free";
-    /// Live processes, 0 to 8. Format: decimal.
+    /// Live processes, 0 to the process slot count. Format: decimal.
     pub const PROCESS_COUNT: &[u8] = b"process.count";
     /// Process slot count (the most live processes). Format: decimal.
     pub const PROCESS_MAX: &[u8] = b"process.max";

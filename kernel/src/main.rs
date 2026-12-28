@@ -55,7 +55,7 @@ const BOOT_STACK_SIZE: usize = 16 * 1024;
 const TRAP_STACK_SIZE: usize = 16 * 1024;
 
 /// Number of process slots.
-pub(crate) const MAX_PROCS: usize = 8;
+pub(crate) const MAX_PROCS: usize = 32;
 
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
