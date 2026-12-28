@@ -11,7 +11,7 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 ## Principles
 
 - **No silent scope widening.** The user's request sets the scope. Ask before you do more.
-- **Ideas must not get dropped.** When you notice a problem or idea outside the task, list it at the end of your reply under "Not done / things I noticed". Add worth-keeping design ideas to `IDEAS.md`. If you think "not asked" about something during a task, treat it as an `IDEAS.md` candidate. Add it at the end of `IDEAS.md` unless it is clearly useless.
+- **Ideas must not get dropped.** At the end of every turn, based on what you did or thought in that turn, add short ideas on what to do next to `IDEAS.md`, if any. Append them at the end; do not ask first. One idea per entry, starting with the date. `IDEAS.md` is read on request, not as primary design documentation, so it can grow without limit. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
@@ -45,7 +45,7 @@ If unsure, ask. A wrong guess costs more than a question.
 - Do not add a dependency or crate without asking.
 - Do not write a new solution purely to avoid adding a dependency. Ask first and explain the tradeoffs.
 - Do not edit the files in the untracked `old-docs/` folder. They are historical notes.
-- `IDEAS.md` is append-only. Add new ideas at the end; do not remove, reword or reorder them. The user decides.
+- `IDEAS.md` is append-only. Add new ideas at the end; do not remove, reword or reorder them. The user decides. Add the next-step ideas from each turn without being asked.
 - Do not mark a **Proposed** item as **Decided** without the user's agreement.
 - Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
 - Do not silently widen the scope of a task. Ask.
@@ -74,7 +74,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
 - `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
-- `IDEAS.md`: open ideas for the user to decide, for things that are not in the plan or the roadmap. Append-only. Agents add entries; only the user removes or decides them. An idea that enters the agreed plan goes in `ROADMAP.md`, not here.
+- `IDEAS.md`: open next-step ideas for the user to decide, from what an agent did or thought in a turn, plus other things that are not in the plan or the roadmap. Append-only; one dated entry per idea. Agents add entries at the end of each turn when there is an idea; only the user removes or decides them. It can grow without limit. An idea that enters the agreed plan goes in `ROADMAP.md`, not here.
 
 ## Repo map
 
@@ -92,7 +92,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
 | `old-docs/` | - | Untracked historical notes. Do not edit. |
-| `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
+| `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open next-step ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
 
 ## Commands
 

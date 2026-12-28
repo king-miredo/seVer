@@ -18,9 +18,11 @@ as the change that makes a note stale.
   Freebuff footer. Never push. Commit one finished, verified unit at a time.
 - Do not commit `some-thoughts-new.txt`. Keep the top part of it unchanged;
   agent text goes below the line.
-- `IDEAS.md` is append-only for agents: add ideas at the end, never remove or
-  reword them. The user decides. It is only for things not in the plan or
-  roadmap; agreed plan items go in `ROADMAP.md`.
+- `IDEAS.md` is append-only for agents: at the end of each turn, append short
+  ideas for what to do next based on that turn, if any. Never remove or reword
+  them. The user decides. Do not ask first. It can grow without limit. It is
+  only for things not in the plan or roadmap; agreed plan items go in
+  `ROADMAP.md`.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/`, `sll-design-doc.txt`,
   `yet-more-thoughts.txt` and `tmp/` stay untracked. User notes are not edited
   (except `some-thoughts-new.txt` below the line). Scratch files and
