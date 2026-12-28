@@ -11,7 +11,7 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 ## Principles
 
 - **No silent scope widening.** The user's request sets the scope. Ask before you do more.
-- **Ideas must not get dropped.** At the end of every turn, based on what you did or thought in that turn, add short ideas on what to do next to `IDEAS.md`, if any. Append them at the end; do not ask first. One idea per entry, starting with the date. `IDEAS.md` is read on request, not as primary design documentation, so it can grow without limit. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
+- **Ideas must not get dropped.** At the end of every turn, based on what you did or thought in that turn, add short ideas on what to do next to `IDEAS.md`, if any. Append them at the end; do not ask first. One idea per entry, starting with the date. `IDEAS.md` is read on request, not as primary design documentation, so it can grow without limit. Do not check whether an idea is already in the plan; add it if you even vaguely feel it is worth keeping. Duplicate ideas have no cost. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
@@ -74,7 +74,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
 - `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
-- `IDEAS.md`: open next-step ideas for the user to decide, from what an agent did or thought in a turn, plus other things that are not in the plan or the roadmap. Append-only; one dated entry per idea. Agents add entries at the end of each turn when there is an idea; only the user removes or decides them. It can grow without limit. An idea that enters the agreed plan goes in `ROADMAP.md`, not here.
+- `IDEAS.md`: open next-step ideas for the user to decide, from what an agent did or thought in a turn. Append-only; one dated entry per idea. Agents add entries at the end of each turn when there is an idea; only the user removes or decides them. It can grow without limit. An idea may also be in the plan; duplication is fine. Agreed plan items still go in `ROADMAP.md`.
 
 ## Repo map
 
