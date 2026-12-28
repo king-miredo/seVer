@@ -19,11 +19,15 @@ as the change that makes a note stale.
 - Do not commit `some-thoughts-new.txt`. Keep the top part of it unchanged;
   agent text goes below the line.
 - `IDEAS.md` is append-only for agents: at the end of each turn, append short
-  ideas for what to do next based on that turn, if any. Never remove or reword
-  them. The user decides. Do not ask first. It can grow without limit. Do not
-  check whether an idea is already in the plan; add it if it is even vaguely
-  worth keeping. Duplication is fine. Agreed plan items still go in
-  `ROADMAP.md`.
+  ideas based on that turn, if any. An idea can be anything interesting,
+  relevant or worth keeping, including out-of-scope ideas and ideas not being
+  implemented now. It need not be a next step. Never remove or reword them.
+  The user decides. Do not ask first. It can grow without limit. Do not check
+  whether an idea is already in the plan; add it if it is even vaguely worth
+  keeping. Duplication is fine. Agreed plan items still go in `ROADMAP.md`.
+  On a question-only turn, adding an idea is allowed and is not unasked work;
+  no commit is needed that turn. The append can wait for the next docs commit
+  or get its own docs commit.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/`, `sll-design-doc.txt`,
   `yet-more-thoughts.txt` and `tmp/` stay untracked. User notes are not edited
   (except `some-thoughts-new.txt` below the line). Scratch files and

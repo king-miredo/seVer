@@ -11,7 +11,7 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 ## Principles
 
 - **No silent scope widening.** The user's request sets the scope. Ask before you do more.
-- **Ideas must not get dropped.** At the end of every turn, based on what you did or thought in that turn, add short ideas on what to do next to `IDEAS.md`, if any. Append them at the end; do not ask first. One idea per entry, starting with the date. `IDEAS.md` is read on request, not as primary design documentation, so it can grow without limit. Do not check whether an idea is already in the plan; add it if you even vaguely feel it is worth keeping. Duplicate ideas have no cost. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
+- **Ideas must not get dropped.** At the end of every turn, based on what you did or thought in that turn, add short ideas to `IDEAS.md`, if any. An idea can be anything interesting, relevant or worth keeping, including out-of-scope ideas and ideas you are not implementing now. It does not have to be a next step. Append at the end; do not ask first. One idea per entry, starting with the date. `IDEAS.md` is read on request, not as primary design documentation, so it can grow without limit. Do not check whether an idea is already in the plan; add it if you even vaguely feel it is worth keeping. Duplicate ideas have no cost. On a question-only turn, adding an idea is allowed and is not unasked work. A commit is not needed in that turn; an uncommitted append can wait for the next docs commit or get its own docs commit. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
@@ -45,7 +45,7 @@ If unsure, ask. A wrong guess costs more than a question.
 - Do not add a dependency or crate without asking.
 - Do not write a new solution purely to avoid adding a dependency. Ask first and explain the tradeoffs.
 - Do not edit the files in the untracked `old-docs/` folder. They are historical notes.
-- `IDEAS.md` is append-only. Add new ideas at the end; do not remove, reword or reorder them. The user decides. Add the next-step ideas from each turn without being asked.
+- `IDEAS.md` is append-only. Add new ideas at the end; do not remove, reword or reorder them. The user decides. Add the ideas from each turn without being asked, including on question-only turns.
 - Do not mark a **Proposed** item as **Decided** without the user's agreement.
 - Do not change the ABI, memory map, ISA behavior or user-visible design without a yes.
 - Do not silently widen the scope of a task. Ask.
@@ -74,7 +74,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
 - `MEMORY.md`: agent-owned working notes and gotchas. Not design; it never overrules the other docs or the user's notes.
-- `IDEAS.md`: open next-step ideas for the user to decide, from what an agent did or thought in a turn. Append-only; one dated entry per idea. Agents add entries at the end of each turn when there is an idea; only the user removes or decides them. It can grow without limit. An idea may also be in the plan; duplication is fine. Agreed plan items still go in `ROADMAP.md`.
+- `IDEAS.md`: open ideas for the user to decide, from what an agent did or thought in a turn. Any idea that is interesting, relevant or worth keeping, including out-of-scope ideas and ideas that are not being implemented now. An idea need not be a next step. Append-only; one dated entry per idea. Agents add entries at the end of each turn when there is an idea. Adding one on a question-only turn is allowed and is not unasked work. No commit is needed in that turn. Only the user removes or decides them. It can grow without limit. An idea may also be in the plan; duplication is fine. Agreed plan items still go in `ROADMAP.md`.
 
 ## Repo map
 
@@ -92,7 +92,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
 | `old-docs/` | - | Untracked historical notes. Do not edit. |
-| `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open next-step ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
+| `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
 
 ## Commands
 
