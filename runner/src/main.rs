@@ -832,10 +832,14 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 total_steps += steps;
                 stats.add_steps(steps);
                 pace_steps += steps;
+                if !poll_window(&mut window, &mut machine, &mut ui) {
+                    return Ok(0);
+                }
                 let _ = ui.service(&mut machine.bus, minute);
                 if ui.take_exit_request() {
                     return Ok(0);
                 }
+                // A bare program without a UI service still asks for a frame.
                 ui.request_frame();
                 show_due_frame(
                     &mut window,
@@ -846,27 +850,31 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     minute,
                     stats,
                 )?;
-                if !poll_window(&mut window, &mut machine, &mut ui) {
-                    return Ok(0);
-                }
             }
             RunResult::UiWake { steps } | RunResult::StepLimit { steps } => {
                 total_steps += steps;
                 stats.add_steps(steps);
                 pace_steps += steps;
-                if ui.service(&mut machine.bus, minute) {
-                    ui.request_frame();
-                }
-                if ui.take_exit_request() {
-                    return Ok(0);
-                }
-                // A UI wake from a kernel app is not a good place to show a
-                // frame: other apps can still be drawing for this frame, and
-                // a blocking host present here delays their next wait. The
-                // idle loop shows the frame once the guest sleeps.
+                // Feed host input before the UI service pass, so a drag or key
+                // in this chunk marks the screen dirty at once.
                 if !poll_window(&mut window, &mut machine, &mut ui) {
                     return Ok(0);
                 }
+                let _ = ui.service(&mut machine.bus, minute);
+                if ui.take_exit_request() {
+                    return Ok(0);
+                }
+                // A busy guest still shows due frames at each frame deadline.
+                // Guest sleep is not needed for a redraw.
+                show_due_frame(
+                    &mut window,
+                    &mut pixels,
+                    &mut machine.bus,
+                    &mut ui,
+                    config.fullscreen,
+                    minute,
+                    stats,
+                )?;
             }
             RunResult::Idle { steps } => {
                 total_steps += steps;
@@ -887,9 +895,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     let minute = ui::local_minute(seconds, offset_minutes);
                     machine.bus.set_wall_time(seconds, offset_minutes);
                     machine.bus.set_monotonic_millis(clock::monotonic_millis());
-                    if ui.service(&mut machine.bus, minute) {
-                        ui.request_frame();
-                    }
+                    let _ = ui.service(&mut machine.bus, minute);
                     if ui.take_exit_request() {
                         return Ok(0);
                     }

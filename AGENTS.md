@@ -129,6 +129,7 @@ Other runner and image commands:
 ./target/release/sver --image /tmp/sver.img kernel/target/riscv32i-unknown-none-elf/release/kernel
 ./scripts/build-all-image.sh                # build the kernel, apps and tmp/sver-all.img (skips C apps when the cross compiler is missing)
 ./scripts/smoke-boot.sh                     # boot tmp/sver-all.img under Xvfb and save a screenshot
+./scripts/spin-check.sh                     # busy-guest redraw check: Editor drag with a spinning app under Xvfb
 ./scripts/make-tarball.sh                   # pack tracked files at HEAD into tmp/seVer-<commit>.tar.gz
 ./target/release/sver app new /tmp/myapp && ./target/release/sver app build /tmp/myapp
 ```

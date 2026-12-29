@@ -59,3 +59,9 @@ turn.
 - (2026-12-28) Step 14 regression check: test the due-frame decision with a
   fake clock in runner unit tests, and add an Xvfb drag check with a spinning
   test app so window drags are seen to update while the app is busy.
+- (2026-12-28) Precomposite the screen in the busy path when a guest chunk ends
+  inside the frame draw window (`FRAME_MARGIN_MS` before the deadline), as the
+  idle path does, so the show at the deadline is only a present.
+- (2026-12-28) Extend `scripts/spin-check.sh` with a busy app that keeps
+  drawing new content, to check frames advance and not only that a host drag
+  is shown.

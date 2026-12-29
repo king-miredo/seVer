@@ -1864,10 +1864,12 @@ impl UiService {
     }
 
     /// Handle guest requests, poll input when active, and mark the screen dirty
-    /// if it changed. Returns true when the host should show the new frame.
-    /// Guest window and control changes stay hidden until a present request or
-    /// a host change. The screen is drawn later with `render_if_dirty`, so
-    /// several presents in one frame share one composite.
+    /// if it changed. Returns true when the host should show the new frame. A
+    /// true result also requests a frame at the next display deadline, so a
+    /// busy guest never delays a host redraw. Guest window and control changes
+    /// stay hidden until a present request or a host change. The screen is
+    /// drawn later with `render_if_dirty`, so several presents in one frame
+    /// share one composite.
     pub fn service(&mut self, bus: &mut Bus, clock_minute: u32) -> bool {
         let screen_width = bus.display().width() as i32;
         let screen_height = bus.display().height() as i32;
@@ -1933,6 +1935,7 @@ impl UiService {
         }
         if show {
             self.unshown = false;
+            self.frames.request();
         }
         show
     }
@@ -15644,6 +15647,42 @@ mod tests {
         assert_eq!(pace.ms_to_window(start + Duration::from_millis(10)), 4);
         // After a long idle, use the first window still ahead.
         assert_eq!(pace.ms_to_window(start + Duration::from_millis(105)), 9);
+    }
+
+    #[test]
+    fn host_window_drag_requests_a_frame_for_the_next_deadline() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        assert_ne!(handle, 0);
+        // The create pass asks for the first frame. Show it, then restart the
+        // display clock so only the drag can request a frame.
+        let far = Instant::now() + Duration::from_secs(1);
+        assert!(ui.frame_due(far));
+        ui.set_frame_interval(Duration::from_millis(10));
+
+        // Dragging the title bar moves the window and marks the screen dirty.
+        machine
+            .bus
+            .set_mouse(100, 48, sver_vm::input::mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(100, 48, sver_vm::input::mouse_button::LEFT);
+        let _ = ui.service(&mut machine.bus, 0);
+        machine
+            .bus
+            .set_mouse(120, 48, sver_vm::input::mouse_button::LEFT);
+        machine
+            .bus
+            .push_mouse_sample(120, 48, sver_vm::input::mouse_button::LEFT);
+        assert!(ui.service(&mut machine.bus, 0));
+        assert_eq!((ui.windows[0].x, ui.windows[0].y), (60, 40));
+
+        // The frame waits for the next deadline and does not show early.
+        let now = Instant::now();
+        let wait = ui.frame_wait(now).expect("host input requested a frame");
+        assert!(wait <= Duration::from_millis(10));
+        assert!(!ui.frame_due(now));
+        assert!(ui.frame_due(now + Duration::from_millis(11)));
     }
 
     #[test]

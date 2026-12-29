@@ -80,10 +80,17 @@ as the change that makes a note stale.
   `runner/src/app.rs` (`CARGO_CONFIG`), `scripts/budget-check.sh`,
   `scripts/smoke-boot.sh`, `README.md` and `AGENTS.md`; update all of them
   when the Rust target changes.
-- Kernel app windows show new frames only when the guest sleeps in `wfi`.
-  A busy app (`RunResult::UiWake`/`StepLimit`) can post `window_present` and
-  `terminal_write` all it likes, but the screen does not update until the app
-  waits for an event. USTM-1 output therefore appears when the reply is done.
+- The runner shows due frames after every guest result (`Presented`, `UiWake`,
+  `StepLimit`, `Idle`). `UiService::service` requests the next frame itself when
+  the screen changes. Host input is fed before the UI service pass, so a drag
+  marks the screen dirty and shows at the next frame deadline even while an app
+  spins. USTM-1 Chat still does not poll events between tokens (plan step 15),
+  so Close and cancel wait until its current work finishes.
+- `scripts/spin-check.sh` is the busy-guest redraw check: it builds a spinning
+  test app (`tmp/spin-app`), boots it with Editor in `tmp/spin-vol`, drags the
+  Editor title bar with `xdotool` on `${SVER_DISPLAY:-:97}` and fails unless
+  the screenshots differ. `sver debug` has its own loop
+  (`runner/src/debug.rs`) and does not use the frame clock.
 - `--run` with a kernel app leaves the desktop running after the app exits;
   closing the window or `/quit` does not stop the runner. Kill it or use
   `--time-limit` in tests.

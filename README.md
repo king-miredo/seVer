@@ -732,6 +732,17 @@ other apps have no frame loop; the script checks that they run cleanly and
 show a frame. `SVER_BUDGET_SECONDS` and `SVER_BUDGET_CLOCKSPEED` change the
 run time and rate.
 
+Check that the desktop redraws while an app is busy:
+
+```sh
+./scripts/spin-check.sh
+```
+
+The script builds a small spinning test app into `tmp/spin-app`, boots it
+with Editor in `tmp/spin-vol` under Xvfb, drags the Editor title bar with
+`xdotool` and fails if the before and after screenshots are the same.
+`SVER_DISPLAY` changes the Xvfb display (default `:97`).
+
 ## Image tools
 
 An image is one host file of 4 KiB blocks. Block 0 is the superblock, block 1
