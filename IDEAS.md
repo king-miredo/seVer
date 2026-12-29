@@ -108,3 +108,5 @@ turn.
   manifest key and let the app table carry each app's requested capabilities,
   before any check refuses a call. This keeps the ABI and example changes small
   and testable.
+- (2026-12-28) Settings Apps page: add a "Revoke all" button or a trusted-app toggle, and let a denied app ask again after a settings change instead of keeping the stored Deny forever.
+- (2026-12-28) Host list controls send `WINDOW_EVENT_SELECT` only when the selected row changes. Decide whether a click on the already selected row should send `SELECT` too, or add a `control_list_select` call so apps can set the first selection themselves.

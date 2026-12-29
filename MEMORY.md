@@ -253,7 +253,13 @@ as the change that makes a note stale.
   again (UI request stays in the ring; file bridge uses `file_ask`,
   `retry_file_op`/`deny_file_op` and `main.rs` waits without stepping). A
   prompt opens only when the manifest `perm` includes the needed bit.
-  `Permissions::sync_permissions` runs at each `service()`. UI requests
+  `Permissions::sync_permissions` runs at each `service()`. The Settings
+  Apps page (untrusted `hello-app` row etc.) lists installed apps with
+  manifest `perm`, reads `permissions`, and `Allow`/`Deny` write the file
+  for the selected app (row 0 selected first because the host list sends
+  `SELECT` only when the index changes, and `APPS_LIST_ID` click on row 0
+  gives no event). The Apps page parses `perm` and `permissions` on its
+  own (no ABI). UI requests
   carry the app index in
   header word 7 for every request (`REQUEST_APP_WORD`); `NO_APP` or an
   unknown index passes. Clipboard checks are in `CLIP_SET`/`CLIP_GET` and

@@ -8,8 +8,9 @@
 //! applies mode, size, scale, ramp, theme and writes the volume file
 //! `settings`. Revert restores the saved look and fields. Reset puts the
 //! defaults into the fields without applying them. The Apps page lists
-//! installed apps and their manifest `perm` names (read-only). The About page
-//! shows version and system facts from `info_text`.
+//! installed apps, their manifest `perm` names and their answer in the
+//! `permissions` file; Allow and Deny write that answer for the selected app.
+//! The About page shows version and system facts from `info_text`.
 
 #![no_std]
 #![no_main]
@@ -30,6 +31,8 @@ const WIN_H: u16 = 300;
 const PAGE_Y: u16 = 62;
 const FIELD_BUF: usize = 255;
 const LIST_BYTES: usize = 4096;
+const PERM_BYTES: usize = 4096;
+const PERMISSIONS_PATH: &[u8] = b"permissions";
 const MAX_THEMES: usize = 32;
 const MAX_APP_ROWS: usize = 32;
 
@@ -99,6 +102,8 @@ const T_CONTROL_FG_ID: u32 = 68;
 // Apps and About page controls.
 const APPS_HINT_ID: u32 = 70;
 const APPS_LIST_ID: u32 = 71;
+const APPS_ALLOW_ID: u32 = 72;
+const APPS_DENY_ID: u32 = 73;
 const ABOUT_1_ID: u32 = 80;
 const ABOUT_2_ID: u32 = 81;
 const ABOUT_3_ID: u32 = 82;
@@ -157,7 +162,7 @@ const THEME_IDS: [u32; 29] = [
     T_CONTROL_FG_ID,
 ];
 
-const APPS_IDS: [u32; 2] = [APPS_HINT_ID, APPS_LIST_ID];
+const APPS_IDS: [u32; 4] = [APPS_HINT_ID, APPS_LIST_ID, APPS_ALLOW_ID, APPS_DENY_ID];
 const ABOUT_IDS: [u32; 5] = [ABOUT_1_ID, ABOUT_2_ID, ABOUT_3_ID, ABOUT_4_ID, ABOUT_5_ID];
 
 const STRIP_X: i32 = 12;
@@ -197,6 +202,12 @@ struct App {
     themes: [[u8; settings::THEME_NAME_MAX]; MAX_THEMES],
     theme_lens: [usize; MAX_THEMES],
     theme_count: usize,
+    app_ids: [[u8; 64]; MAX_APP_ROWS],
+    app_id_lens: [usize; MAX_APP_ROWS],
+    app_bits: [u32; MAX_APP_ROWS],
+    app_trusted: [bool; MAX_APP_ROWS],
+    app_count: usize,
+    app_selected: Option<usize>,
 }
 
 impl App {
@@ -208,6 +219,12 @@ impl App {
             themes: [[0; settings::THEME_NAME_MAX]; MAX_THEMES],
             theme_lens: [0; MAX_THEMES],
             theme_count: 0,
+            app_ids: [[0; 64]; MAX_APP_ROWS],
+            app_id_lens: [0; MAX_APP_ROWS],
+            app_bits: [0; MAX_APP_ROWS],
+            app_trusted: [false; MAX_APP_ROWS],
+            app_count: 0,
+            app_selected: None,
         }
     }
 }
@@ -215,6 +232,8 @@ impl App {
 static APP: StaticCell<App> = StaticCell::new(App::new());
 static RAW_BUF: StaticCell<[u8; LIST_BYTES]> = StaticCell::new([0; LIST_BYTES]);
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
+static PERM_READ: StaticCell<[u8; PERM_BYTES]> = StaticCell::new([0; PERM_BYTES]);
+static PERM_WRITE: StaticCell<[u8; PERM_BYTES]> = StaticCell::new([0; PERM_BYTES]);
 
 fn trim(mut bytes: &[u8]) -> &[u8] {
     while let Some((&first, rest)) = bytes.split_first() {
@@ -799,7 +818,191 @@ fn manifest_value<'a>(text: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     None
 }
 
-fn create_apps_page(window: &Window, raw: &mut [u8; LIST_BYTES]) {
+/// Capability bit of one name, or `None` for an unknown name.
+fn perm_bit(name: &[u8]) -> Option<u32> {
+    match name {
+        b"files" => Some(1),
+        b"share" => Some(2),
+        b"clipboard" => Some(4),
+        b"network" => Some(8),
+        b"sound" => Some(16),
+        b"install" => Some(32),
+        _ => None,
+    }
+}
+
+/// Parse a comma-separated permission list. An empty list gives 0; a bad
+/// name gives `None`.
+fn perm_bits(text: &[u8]) -> Option<u32> {
+    let text = trim(text);
+    if text.is_empty() {
+        return Some(0);
+    }
+    let mut bits = 0u32;
+    for name in text.split(|&byte| byte == b',') {
+        bits |= perm_bit(trim(name))?;
+    }
+    Some(bits)
+}
+
+/// Write the comma-separated permission names of `bits` into `out`.
+fn perm_names(bits: u32, out: &mut [u8]) -> usize {
+    const NAMES: [&[u8]; 6] = [
+        b"files",
+        b"share",
+        b"clipboard",
+        b"network",
+        b"sound",
+        b"install",
+    ];
+    let mut len = 0usize;
+    for (index, &name) in NAMES.iter().enumerate() {
+        if bits & (1 << index) == 0 {
+            continue;
+        }
+        if len > 0 && len < out.len() {
+            out[len] = b',';
+            len += 1;
+        }
+        let count = name.len().min(out.len().saturating_sub(len));
+        out[len..len + count].copy_from_slice(&name[..count]);
+        len += count;
+    }
+    len
+}
+
+/// True when `id` is a trusted stock app id. Trusted apps need no answer.
+fn trusted_app(id: &[u8]) -> bool {
+    matches!(
+        id,
+        b"balls"
+            | b"breakout"
+            | b"controls"
+            | b"editor"
+            | b"files"
+            | b"monitor"
+            | b"settings"
+            | b"shell"
+    )
+}
+
+/// Answer bits for `id` in the permissions text, or `None` when the id has
+/// no line.
+fn answer_in(text: &[u8], id: &[u8]) -> Option<u32> {
+    for line in text.split(|&byte| byte == b'\n') {
+        let line = trim(line);
+        if line.is_empty() {
+            continue;
+        }
+        let Some(eq) = line.iter().position(|&byte| byte == b'=') else {
+            continue;
+        };
+        if trim(&line[..eq]) == id {
+            return Some(perm_bits(&line[eq + 1..]).unwrap_or(0));
+        }
+    }
+    None
+}
+
+/// Write the `permissions` file with a new answer for app `id`: keep every
+/// other line, drop old lines for `id` and add one new line with `bits`.
+fn save_permissions_answer(id: &[u8], bits: u32) -> bool {
+    let read = unsafe { &mut *PERM_READ.get() };
+    let write = unsafe { &mut *PERM_WRITE.get() };
+    let old_len = read_file(PERMISSIONS_PATH, read).unwrap_or(0);
+    let old = &read[..old_len];
+    let mut len = 0usize;
+    for line in old.split(|&byte| byte == b'\n') {
+        let line = trim(line);
+        if line.is_empty() {
+            continue;
+        }
+        let Some(eq) = line.iter().position(|&byte| byte == b'=') else {
+            continue;
+        };
+        if trim(&line[..eq]) == id {
+            continue;
+        }
+        if len + line.len() + 1 > write.len() {
+            return false;
+        }
+        push_bytes(write, &mut len, line);
+        write[len] = b'\n';
+        len += 1;
+    }
+    let mut names = [0u8; 64];
+    let names_len = perm_names(bits, &mut names);
+    if len + id.len() + 2 + names_len > write.len() {
+        return false;
+    }
+    push_bytes(write, &mut len, id);
+    push_bytes(write, &mut len, b"=");
+    push_bytes(write, &mut len, &names[..names_len]);
+    write[len] = b'\n';
+    len += 1;
+    if syscall::file_create(PERMISSIONS_PATH) != 0 {
+        return false;
+    }
+    let fd = syscall::file_open(PERMISSIONS_PATH, true);
+    if is_error(fd) {
+        return false;
+    }
+    let mut offset = 0usize;
+    while offset < len {
+        let count = syscall::file_write(fd, &write[offset..len]);
+        if is_error(count) || count == 0 {
+            let _ = syscall::file_close(fd);
+            return false;
+        }
+        offset += count as usize;
+    }
+    syscall::file_close(fd) == 0
+}
+
+/// Fill the Apps list from the saved app rows and the `permissions` file.
+fn refresh_apps_list(window: &Window, app: &App) {
+    let _ = window.control_list_clear(APPS_LIST_ID);
+    let read = unsafe { &mut *PERM_READ.get() };
+    let text_len = read_file(PERMISSIONS_PATH, read).unwrap_or(0);
+    let text = &read[..text_len];
+    for index in 0..app.app_count {
+        let id = &app.app_ids[index][..app.app_id_lens[index]];
+        let mut item = [0u8; 256];
+        let mut item_len = 0usize;
+        push_bytes(&mut item, &mut item_len, id);
+        push_bytes(&mut item, &mut item_len, b": asks ");
+        if app.app_bits[index] == 0 {
+            push_bytes(&mut item, &mut item_len, b"none");
+        } else {
+            let mut names = [0u8; 64];
+            let names_len = perm_names(app.app_bits[index], &mut names);
+            push_bytes(&mut item, &mut item_len, &names[..names_len]);
+        }
+        push_bytes(&mut item, &mut item_len, b"; ");
+        if app.app_trusted[index] {
+            push_bytes(&mut item, &mut item_len, b"trusted");
+        } else {
+            match answer_in(text, id) {
+                None => push_bytes(&mut item, &mut item_len, b"no answer"),
+                Some(0) => push_bytes(&mut item, &mut item_len, b"denied"),
+                Some(bits) => {
+                    let mut names = [0u8; 64];
+                    let names_len = perm_names(bits, &mut names);
+                    push_bytes(&mut item, &mut item_len, b"allowed ");
+                    push_bytes(&mut item, &mut item_len, &names[..names_len]);
+                }
+            }
+        }
+        let _ = window.control_list_add(APPS_LIST_ID, truncate_utf8(&item[..item_len], 255));
+    }
+    if app.app_count == 0 {
+        let _ = window.control_list_add(APPS_LIST_ID, b"(no apps)");
+    }
+}
+
+fn create_apps_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
+    app.app_count = 0;
+    app.app_selected = None;
     let _ = window.control_set(
         LABEL,
         APPS_HINT_ID,
@@ -807,9 +1010,11 @@ fn create_apps_page(window: &Window, raw: &mut [u8; LIST_BYTES]) {
         PAGE_Y + 2,
         416,
         16,
-        b"Installed apps and requested permissions (read only)",
+        b"Select an app, then Allow or Deny its permissions",
     );
-    let _ = window.control_set(LIST, APPS_LIST_ID, 12, PAGE_Y + 22, 416, 150, b"");
+    let _ = window.control_set(LIST, APPS_LIST_ID, 12, PAGE_Y + 22, 416, 130, b"");
+    let _ = window.control_set(BUTTON, APPS_ALLOW_ID, 12, PAGE_Y + 158, 64, 20, b"Allow");
+    let _ = window.control_set(BUTTON, APPS_DENY_ID, 84, PAGE_Y + 158, 64, 20, b"Deny");
     let result = syscall::file_list(b"apps", raw);
     if is_error(result) {
         let _ = window.control_list_add(APPS_LIST_ID, b"(cannot list apps)");
@@ -817,7 +1022,6 @@ fn create_apps_page(window: &Window, raw: &mut [u8; LIST_BYTES]) {
     }
     let raw_len = result as usize;
     let mut offset = 0usize;
-    let mut count = 0usize;
     while offset + 12 <= raw_len {
         let name_len = read_u32(raw, offset) as usize;
         let kind = read_u32(raw, offset + 4);
@@ -830,10 +1034,9 @@ fn create_apps_page(window: &Window, raw: &mut [u8; LIST_BYTES]) {
         if kind != 2 || name.len() > 64 {
             continue;
         }
-        if count >= MAX_APP_ROWS {
+        if app.app_count >= MAX_APP_ROWS {
             break;
         }
-        count += 1;
         let mut path = [0u8; 128];
         let mut path_len = 0usize;
         push_bytes(&mut path, &mut path_len, b"apps/");
@@ -842,22 +1045,54 @@ fn create_apps_page(window: &Window, raw: &mut [u8; LIST_BYTES]) {
         let mut manifest = [0u8; 512];
         let manifest_len = read_file(&path[..path_len], &mut manifest).unwrap_or(0);
         let text = &manifest[..manifest_len];
-        let app_name = manifest_value(text, b"name").unwrap_or(name);
-        let perm = manifest_value(text, b"perm");
-        let mut item = [0u8; 256];
-        let mut item_len = 0usize;
-        push_bytes(&mut item, &mut item_len, app_name);
-        push_bytes(&mut item, &mut item_len, b" (");
-        push_bytes(&mut item, &mut item_len, name);
-        push_bytes(&mut item, &mut item_len, b")  perm: ");
-        match perm {
-            Some(value) if !value.is_empty() => push_bytes(&mut item, &mut item_len, value),
-            _ => push_bytes(&mut item, &mut item_len, b"none"),
-        }
-        let _ = window.control_list_add(APPS_LIST_ID, truncate_utf8(&item[..item_len], 255));
+        let perm = manifest_value(text, b"perm")
+            .and_then(perm_bits)
+            .unwrap_or(0);
+        let index = app.app_count;
+        let len = name.len().min(64);
+        app.app_ids[index][..len].copy_from_slice(&name[..len]);
+        app.app_id_lens[index] = len;
+        app.app_bits[index] = perm;
+        app.app_trusted[index] = trusted_app(name);
+        app.app_count += 1;
     }
-    if count == 0 {
-        let _ = window.control_list_add(APPS_LIST_ID, b"(no apps)");
+    // The host list starts on row 0, so that app is selected first.
+    app.app_selected = if app.app_count > 0 { Some(0) } else { None };
+    refresh_apps_list(window, app);
+}
+
+/// Store a permission answer for the selected app: Allow grants all bits in
+/// its manifest `perm`, Deny stores an empty list.
+fn answer_selected_app(window: &Window, app: &mut App, allow: bool) {
+    let Some(index) = app.app_selected else {
+        set_status(window, b"select an app first");
+        return;
+    };
+    if index >= app.app_count {
+        set_status(window, b"select an app first");
+        return;
+    }
+    if app.app_trusted[index] {
+        set_status(window, b"trusted app needs no answer");
+        return;
+    }
+    let bits = if allow { app.app_bits[index] } else { 0 };
+    if allow && bits == 0 {
+        set_status(window, b"app asks for nothing");
+        return;
+    }
+    let len = app.app_id_lens[index];
+    let mut id = [0u8; 64];
+    id[..len].copy_from_slice(&app.app_ids[index][..len]);
+    if save_permissions_answer(&id[..len], bits) {
+        refresh_apps_list(window, app);
+        if allow {
+            set_status(window, b"allowed");
+        } else {
+            set_status(window, b"denied");
+        }
+    } else {
+        set_status(window, b"save failed");
     }
 }
 
@@ -934,7 +1169,7 @@ fn create_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
     match app.page {
         Page::Display => create_display_page(window, &app.pending),
         Page::Theme => create_theme_page(window, app, raw),
-        Page::Apps => create_apps_page(window, raw),
+        Page::Apps => create_apps_page(window, app, raw),
         Page::About => create_about_page(window),
     }
     let _ = window.control_set_text(HEADING_ID, app.page.title());
@@ -1139,6 +1374,18 @@ pub extern "C" fn sver_main() -> ! {
                             do_reset(&window, app);
                             redraw = true;
                         }
+                        APPS_ALLOW_ID => {
+                            if app.page == Page::Apps {
+                                answer_selected_app(&window, app, true);
+                                redraw = true;
+                            }
+                        }
+                        APPS_DENY_ID => {
+                            if app.page == Page::Apps {
+                                answer_selected_app(&window, app, false);
+                                redraw = true;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1174,6 +1421,17 @@ pub extern "C" fn sver_main() -> ! {
                         select_theme(&window, app, data);
                         set_status(&window, b"theme changed (not applied)");
                         changed = true;
+                    } else if control == APPS_LIST_ID {
+                        let index = data as usize;
+                        if index < app.app_count {
+                            app.app_selected = Some(index);
+                            let mut message = [0u8; 96];
+                            let mut message_len = 0usize;
+                            push_bytes(&mut message, &mut message_len, b"selected ");
+                            let len = app.app_id_lens[index];
+                            push_bytes(&mut message, &mut message_len, &app.app_ids[index][..len]);
+                            set_status(&window, &message[..message_len]);
+                        }
                     }
                 }
                 Ok(Some(_)) => {}

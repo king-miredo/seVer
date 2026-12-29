@@ -109,7 +109,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [x] 7. Launcher on F1, manifest `category` and `icon`, stock icons, `seVer` menu with Settings, About and Quit, graceful Quit. Verified by tests, `build-all-image.sh` and an Xvfb run.
 - [ ] 8. Window menu and per-window integer zoom (1x to 4x, only zooms that fit above the task bar); mouse input maps back to client coordinates.
 - [x] 9. One Settings app with pages Display, Desktop & Theme, Apps and About; Preview/Keep/Revert preview after 10 seconds; Monitor stays its own app. Verified by runner and ABI tests, app and C builds, image build and Xvfb runs (pages, theme preview, edit during preview, timeout revert, Keep and About).
-- [ ] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page.
+- [x] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page. Verified by runner, ABI and VM tests, C build, kernel and app builds, image build, and Xvfb runs (prompt Allow/Deny, Settings Allow/Deny, stored Deny on next launch).
 - There is no Alt+Tab (by choice).
 
 ## Agreed plan order (2026-12-27, updated 2026-12-28)
@@ -127,7 +127,7 @@ change.
 - [x] 6. Bitmap themes and their art: SVI1 theme images, theme manifest, 9-cell window frames and close box art with flat fallback, dialogs on the same frames, one stock `classic` theme; task bar and menu bar bitmaps later. No new ABI. Verified by runner and ABI tests, the image build and an Xvfb run.
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
 - [x] 8. Milestone 11 item 9: Settings pages. One `settings` app with page buttons for Display, Desktop & Theme, Apps and About; shared Preview/Keep/Revert/Reset with 10-second revert; theme list from `themes/`; `theme_set` (50) and `theme_preview` (51) carry the theme folder id; Apps page read-only; `sver.version` info name; About facts; `CONTROL_MAX` raised to 64 controls per window. Small ABI addition (theme id in the two theme calls and in `request::SET_THEME`, new info name); C headers and the `theme-app` C example updated. Verified by runner and ABI tests, kernel, app and C builds, image build and Xvfb runs.
-- [ ] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission.
+- [x] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission. Six capabilities (`files`, `share`, `clipboard`, `network`, `sound`, `install`), trusted stock ids, host checks for clipboard and path operations, `permissions` answers file, modal Allow/Deny prompt (UI request, clipboard shortcuts, file operations), and the Settings Apps page with Allow/Deny. No ABI change in the last unit; earlier unit added app table perm word, `FILE_APP` and C header updates. Verified by tests, builds, image build and Xvfb runs.
 - [ ] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
 - [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
@@ -155,4 +155,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: plan step 9 (item 10: capabilities), then step 10 (bad-input tests), step 16 (user memory), steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: step 10 (bad-input tests), then step 16 (user memory), steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
