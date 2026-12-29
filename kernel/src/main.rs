@@ -75,6 +75,9 @@ const TIMER_INTERRUPT: u32 = (1 << 31) | 5;
 /// Exception cause for `ecall` from user mode (`scause` code 8).
 const ECALL_FROM_U: u32 = 8;
 
+/// `Process::image_cache` value when the process uses no shared image cache.
+pub(crate) const NO_IMAGE_CACHE: u8 = u8::MAX;
+
 /// Page table flags.
 const PTE_V: u32 = 1 << 0;
 const PTE_R: u32 = 1 << 1;
@@ -132,8 +135,14 @@ struct Process {
     exit_overflow: u32,
     /// User address for the child id while the process sleeps in `app_wait`.
     wait_pid_ptr: u32,
-    /// Physical base addresses of the process user pages. 0 means none.
+    /// Physical base addresses of the process user pages. 0 means the page
+    /// is a lazy zero page that no access has touched yet.
     user_pages: [u32; USER_PAGES_PER_PROC],
+    /// Permission flags for each user page: 0 when the page is outside the
+    /// app image, else PTE_R, PTE_W and PTE_X bits.
+    page_flags: [u8; USER_PAGES_PER_PROC],
+    /// Shared image cache slot for read-only pages, or `NO_IMAGE_CACHE`.
+    image_cache: u8,
     fds: [u32; files::MAX_FDS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
@@ -162,6 +171,8 @@ impl Process {
             exit_overflow: 0,
             wait_pid_ptr: 0,
             user_pages: [0; USER_PAGES_PER_PROC],
+            page_flags: [0; USER_PAGES_PER_PROC],
+            image_cache: NO_IMAGE_CACHE,
             fds: [0; files::MAX_FDS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
@@ -539,9 +550,28 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
         handle_syscall(frame);
         return;
     }
-    // A trap from user mode kills only that process. An interrupt or a trap
-    // from supervisor mode is a kernel fault.
+    // A trap from user mode kills only that process, except a page fault on
+    // a lazy zero page of the app image, which maps the page and retries. An
+    // interrupt or a trap from supervisor mode is a kernel fault.
     if scause & (1 << 31) == 0 && !read_sstatus_spp() {
+        if scause == 12 || scause == 13 || scause == 15 {
+            let access = match scause {
+                12 => PTE_X as u8,
+                13 => PTE_R as u8,
+                _ => (PTE_R | PTE_W) as u8,
+            };
+            let slot = unsafe { (*STATE.0.get()).current };
+            match apps::handle_user_page_fault(slot, read_stval(), access) {
+                apps::PageFaultAction::Retry => return,
+                apps::PageFaultAction::OutOfMemory => {
+                    console::write_str("kernel: app killed: out of memory\n");
+                    kill_current(frame);
+                    return;
+                }
+                apps::PageFaultAction::Kill => handle_user_trap(frame, scause),
+            }
+            return;
+        }
         handle_user_trap(frame, scause);
         return;
     }
@@ -561,11 +591,12 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
 fn terminate_process(state: &mut State, current: usize, code: u32) {
     let parent_id = state.processes[current].parent_id;
     let pid = state.processes[current].id;
-    state.processes[current].active = false;
-    state.processes[current].waiting = false;
-    state.processes[current].wait_child = false;
-    state.processes[current].wait_deadline = 0;
-    mem::free_user_pages(&mut state.processes[current].user_pages);
+    let process = &mut state.processes[current];
+    process.active = false;
+    process.waiting = false;
+    process.wait_child = false;
+    process.wait_deadline = 0;
+    apps::free_process_pages(process);
     files::close_owned_by(current);
     window::close_owned_by(current);
     settings::cancel_preview(state);
@@ -585,6 +616,12 @@ fn handle_user_trap(frame: *mut TrapFrame, scause: u32) {
     console::write_str(" stval=0x");
     write_hex(read_stval());
     console::write_str("\n");
+    kill_current(frame);
+}
+
+/// Kill the current process with `FAULT_EXIT_CODE`, then switch to the next
+/// runnable process or enter the idle loop.
+fn kill_current(frame: *mut TrapFrame) {
     let state = unsafe { &mut *STATE.0.get() };
     let current = state.current;
     if !state.processes[current].active {
@@ -1060,8 +1097,14 @@ fn translate_user_write_page(root_pa: u32, page_va: u32) -> Option<u32> {
     if l0_ppn >= 0x10_0000 {
         return None;
     }
-    let l0 = read32((l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4);
-    let flags = l0 & 0xff;
+    let l0_addr = (l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4;
+    let mut l0 = read32(l0_addr);
+    let mut flags = l0 & 0xff;
+    if flags & PTE_V == 0 {
+        crate::apps::ensure_user_page(root_pa, page_va, true)?;
+        l0 = read32(l0_addr);
+        flags = l0 & 0xff;
+    }
     if flags & PTE_V == 0
         || flags & PTE_R == 0
         || flags & PTE_W == 0
@@ -1107,8 +1150,14 @@ fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
     if l0_ppn >= 0x10_0000 {
         return None;
     }
-    let l0 = read32((l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4);
-    let flags = l0 & 0xff;
+    let l0_addr = (l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4;
+    let mut l0 = read32(l0_addr);
+    let mut flags = l0 & 0xff;
+    if flags & PTE_V == 0 {
+        crate::apps::ensure_user_page(root_pa, page_va, false)?;
+        l0 = read32(l0_addr);
+        flags = l0 & 0xff;
+    }
     if flags & PTE_V == 0 || flags & PTE_R == 0 || flags & PTE_U == 0 {
         return None;
     }

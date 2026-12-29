@@ -2,13 +2,16 @@
 //!
 //! The kernel maps all configured RAM in its kernel area. User pages come from
 //! 4 KiB pages after the kernel image and static data, tracked by one bitmap.
-//! Pages are allocated when an app loads and returned when the app exits.
+//! A page is allocated when the loader fills it, when a process first touches
+//! a zero-filled image page, or when a read-only page enters the shared image
+//! cache. Pages return to the allocator when a process exits or when the last
+//! process that shares a read-only page exits.
 
 use core::cell::UnsafeCell;
 
 use sver_abi::{MAX_RAM_SIZE, RAM_BASE, RAM_SIZE_ADDR};
 
-use crate::{USER_PAGES_PER_PROC, USER_PAGE_SIZE, read32};
+use crate::{USER_PAGE_SIZE, read32};
 
 /// Pages in the largest RAM size.
 const MAX_PAGES: usize = MAX_RAM_SIZE / USER_PAGE_SIZE;
@@ -102,7 +105,8 @@ fn alloc_page() -> Option<u32> {
     None
 }
 
-fn free_page(pa: u32) {
+/// Return one user page to the allocator.
+pub(crate) fn free_page(pa: u32) {
     let allocator = allocator();
     if !allocator.ready || pa < RAM_BASE {
         return;
@@ -132,43 +136,10 @@ pub(crate) fn free_bytes() -> usize {
     free * USER_PAGE_SIZE
 }
 
-/// Allocate a fresh set of user pages for one process.
-pub(crate) fn alloc_user_pages(pages: &mut [u32; USER_PAGES_PER_PROC]) -> bool {
-    let mut count = 0usize;
-    while count < USER_PAGES_PER_PROC {
-        match alloc_page() {
-            Some(pa) => {
-                pages[count] = pa;
-                count += 1;
-            }
-            None => {
-                free_user_pages(pages);
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Zero the user pages that an app maps. Pages outside the app image are not
-/// mapped, so they cannot be reached and need no clear.
-pub(crate) fn zero_user_pages(
-    pages: &[u32; USER_PAGES_PER_PROC],
-    flags: &[u8; USER_PAGES_PER_PROC],
-) {
-    for (page, &pa) in pages.iter().enumerate() {
-        if flags[page] != 0 {
-            crate::zero_words(pa, USER_PAGE_SIZE);
-        }
-    }
-}
-
-/// Return the user pages of a process to the allocator.
-pub(crate) fn free_user_pages(pages: &mut [u32; USER_PAGES_PER_PROC]) {
-    for pa in pages.iter_mut() {
-        if *pa != 0 {
-            free_page(*pa);
-            *pa = 0;
-        }
-    }
+/// Allocate one user page and clear all its bytes. Returns `None` when no
+/// user page is free.
+pub(crate) fn alloc_zeroed_page() -> Option<u32> {
+    let pa = alloc_page()?;
+    crate::zero_words(pa, USER_PAGE_SIZE);
+    Some(pa)
 }

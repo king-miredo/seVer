@@ -10,18 +10,18 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Current status (2026-12-28)
 
-- Runner, VM, kernel and apps work. Tests: 136 runner, 3 bad-input kernel
-  integration, 32 ABI, 9 VM, 7 file and 51 machine suites pass. The desktop
-  has windows, a task bar, controls, dialogs, the F1 launcher and the `seVer`
-  menu.
+- Runner, VM, kernel and apps work. Tests: 136 runner, 3 bad-input and 2
+  user-memory kernel integration, 32 ABI, 9 VM, 7 file and 51 machine suites
+  pass. The desktop has windows, a task bar, controls, dialogs, the F1
+  launcher and the `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 and 9 are done. Plan steps 1 (F1
   launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
   (terminal control and focus fixes), 6 (bitmap themes), 8 (Settings pages),
   14 (host redraw) and 15 (USTM-1 Chat polish) are done. Plan step 7 (window
   menu and zoom) is deferred. The priority order agreed 2026-12-28 is at
-  step 16 (user memory) now: plan steps 9 (capabilities) and 10 (bad-input
-  pass) are done, then steps 17/18 (C runtime and RVC), steps 11-13, and
-  step 19 (speed).
+  steps 17/18 (C runtime and RVC) now: plan steps 9 (capabilities), 10
+  (bad-input pass) and 16 (user memory on demand) are done, then steps 11-13
+  and step 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -136,7 +136,7 @@ change.
 - [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
 - [x] 14. Host redraw while an app is busy: show due frames at each frame deadline on every runner loop path (UI wake and step limit, not only guest idle); host input marks the screen dirty; kernel `window_present` requests a frame. The spinning-app check is `scripts/spin-check.sh`. Verified by runner tests, the Xvfb drag check (0 changed pixels before the fix) and the image build.
 - [x] 15. USTM-1 Chat polish: intro/help text that says what USTM-1 is (155,472-parameter toy tsundere language model, runs wholly on the guest CPU, can be wrong; commands `/reset`, `/greedy`, `/quit`; Esc stops a reply); a busy mark drawn in a bottom window strip while generating; events checked between tokens so Close exits and Esc stops a reply; tokens stream as they arrive. App README updated. Verified by the C build and an Xvfb run (help text, streaming, busy mark, Esc, Close).
-- [ ] 16. User memory on demand: allocate and zero user pages on first use instead of reserving all 64 pages per process at load; share clean read-only app pages. Thirty-two large apps no longer reserve 8 MiB. Keep the 256 KiB user area for now. Needs kernel page-fault handling and tests. Verified by kernel/runner tests and an Xvfb boot check.
+- [x] 16. User memory on demand: allocate and zero user pages on first use instead of reserving all 64 pages per process at load; share clean read-only app pages. Thirty-two large apps no longer reserve 8 MiB. Keep the 256 KiB user area for now. Read-only image pages come from a shared cache keyed by app table entry, writable file-backed pages are private at load, and writable zero pages (BSS and stack) fault in on first user or kernel touch. Tests: `runner/tests/user_memory.rs` checks 40 BSS pages are not reserved, three touches cost three pages, and a second copy of an app allocates no text pages. Verified by runner integration tests, kernel and runner builds, the image build and a smoke boot.
 - [ ] 17. Shared C app runtime and build support: one checked-in runtime for RV32IM(C) with soft-float, math and string helpers; one Makefile include or `sver app build` support for C folders, so apps do not copy `softfloat.c`. Core seVer apps stay in Rust. `build-all-image.sh` skips C apps when the cross compiler is missing (done). Verified by C example builds and the image build with and without the compiler.
 - [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. rustc has the `riscv32imc-unknown-none-elf` target; switch the Rust kernel and apps from `riscv32i-unknown-none-elf` and update the hardcoded target paths (`runner/src/app.rs`, scripts, docs). The `riscv32imac-unknown-none-elf` target exists but needs A, which is not planned. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests, Rust and C builds.
 - [ ] 19. Speed pass (not urgent): profile USTM-1 and the VM interpreter with `--stats`; target over 2 tokens/s for USTM-1 uncapped on the development host (now about 1.4 tokens/s, 0.7 s per token; a busy loop runs about 46-47M instructions/s against about 50M expected). Use a Pi 4, when available, as the slower host for performance measurement. Keep model parity and the 4M stock-app budget. Verified by stats and the parity probe.
@@ -157,4 +157,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: step 16 (user memory), then steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: steps 17/18 (shared C runtime, then RVC), then steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

@@ -114,3 +114,8 @@ turn.
 - (2026-12-28) Put the fault exit code (`0xFFFF_FF00`) in `sver-abi` and the C headers as `EXIT_FAULT`, so C apps can test for it without hardcoding the number.
 - (2026-12-28) Reuse the handcrafted RV32I assembler and ELF builder from `runner/tests/bad_input.rs` for a small fuzz pass over draw lists, syscall arguments and ELF headers.
 - (2026-12-28) Draw `COPY` allows screen handle 0 as a source; decide whether apps may copy the visible screen or only their own windows.
+- (2026-12-28) Share identical read-only pages across different apps by content hash, not only between copies of one app, so apps with common runtimes or assets share pages.
+- (2026-12-28) Page cache eviction or reclaim for clean read-only pages and idle app memory, for when many apps run on a small RAM machine.
+- (2026-12-28) Show the shared-page count and lazy-page count in Resource Monitor and `info_text`, so users can see the memory saved.
+- (2026-12-28) Grow the user area past 256 KiB with page tables allocated on demand, after the fixed 256 KiB model is proven.
+- (2026-12-28) Turn the test assembler and ELF builder in `runner/tests/common/` into a small dev crate or tool for crafting guest test apps.

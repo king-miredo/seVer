@@ -5,7 +5,14 @@
 //! RISC-V file named by `entry`. The kernel loads a flat user image into a
 //! process slot of 256 KiB, with read/execute text pages and read/write data
 //! pages.
+//!
+//! Read-only image pages come from a shared image cache keyed by the app
+//! table entry, so copies of one app share the same physical text pages.
+//! Writable image pages with file bytes are private and filled at load.
+//! Writable pages with no file bytes (BSS and stack) stay unmapped until the
+//! first user or kernel touch allocates and clears a page.
 
+use core::arch::asm;
 use core::cell::UnsafeCell;
 
 use sver_abi::app::{
@@ -26,8 +33,8 @@ use sver_abi::{
 };
 
 use crate::{
-    L0_TABLES, PTE_A, PTE_D, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, Process, ROOT_TABLES, STATE,
-    TrapFrame, USER_AREA_SIZE, USER_PAGES_PER_PROC, USER_PAGE_SIZE,
+    L0_TABLES, MAX_PROCS, NO_IMAGE_CACHE, PTE_A, PTE_D, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, Process,
+    ROOT_TABLES, STATE, TrapFrame, USER_AREA_SIZE, USER_PAGES_PER_PROC, USER_PAGE_SIZE,
 };
 
 /// Largest ELF file accepted for an app.
@@ -93,6 +100,59 @@ static APP_TABLE: AppTableCell = AppTableCell(UnsafeCell::new(AppTable {
     count: 0,
     entries: [const { TableEntry::empty() }; APP_TABLE_MAX],
 }));
+
+/// Shared read-only image pages for one app table entry.
+#[derive(Clone, Copy)]
+struct ImageCache {
+    /// App table index, or `NO_TABLE_ENTRY` when the slot is free.
+    table_index: u32,
+    /// True when all read-only pages hold complete file content.
+    ready: bool,
+    /// Physical page for each read-only user page, or 0 when not allocated.
+    pages: [u32; USER_PAGES_PER_PROC],
+    /// Live process references for each shared page.
+    refs: [u8; USER_PAGES_PER_PROC],
+}
+
+const NO_TABLE_ENTRY: u32 = u32::MAX;
+/// One shared image cache per process slot: at most `MAX_PROCS` apps run at
+/// once, and a cache slot returns to the free list when its last process
+/// exits.
+const IMAGE_CACHE_SLOTS: usize = MAX_PROCS;
+
+impl ImageCache {
+    const fn empty() -> Self {
+        Self {
+            table_index: NO_TABLE_ENTRY,
+            ready: false,
+            pages: [0; USER_PAGES_PER_PROC],
+            refs: [0; USER_PAGES_PER_PROC],
+        }
+    }
+}
+
+struct ImageCacheCell(UnsafeCell<[ImageCache; IMAGE_CACHE_SLOTS]>);
+
+// SAFETY: the kernel has one core. App loading, user faults and process
+// exits run with supervisor interrupts disabled.
+unsafe impl Sync for ImageCacheCell {}
+
+static IMAGE_CACHES: ImageCacheCell =
+    ImageCacheCell(UnsafeCell::new([ImageCache::empty(); IMAGE_CACHE_SLOTS]));
+
+fn image_caches() -> &'static mut [ImageCache; IMAGE_CACHE_SLOTS] {
+    unsafe { &mut *IMAGE_CACHES.0.get() }
+}
+
+/// Result of a user-mode page fault or a kernel user-memory touch.
+pub(crate) enum PageFaultAction {
+    /// The page is mapped now; run the faulting instruction again.
+    Retry,
+    /// The access is not allowed or the page is outside the image.
+    Kill,
+    /// The page is part of the image, but no physical page is free.
+    OutOfMemory,
+}
 
 fn list_buf() -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(LIST_BUF.0.get().cast::<u8>(), FILE_IO_MAX) }
@@ -368,6 +428,208 @@ fn clear_slot(slot: usize) {
     crate::zero_words(l0.0.get() as u32, 4096);
 }
 
+fn flush_tlb() {
+    unsafe {
+        asm!("sfence.vma", options(nomem, nostack));
+    }
+}
+
+fn app_table_index(id: &[u8]) -> Option<usize> {
+    let table = unsafe { &*APP_TABLE.0.get() };
+    (0..table.count as usize).find(|&index| {
+        let entry = &table.entries[index];
+        entry.id_len as usize == id.len() && &entry.id[..id.len()] == id
+    })
+}
+
+/// Find or reserve the shared image cache for app table entry `table_index`.
+/// Returns `None` when all cache slots are busy.
+fn image_cache_for(table_index: usize) -> Option<usize> {
+    let caches = image_caches();
+    if let Some(slot) = (0..IMAGE_CACHE_SLOTS)
+        .find(|&slot| caches[slot].table_index == table_index as u32)
+    {
+        return Some(slot);
+    }
+    let slot = (0..IMAGE_CACHE_SLOTS).find(|&slot| caches[slot].table_index == NO_TABLE_ENTRY)?;
+    caches[slot] = ImageCache::empty();
+    caches[slot].table_index = table_index as u32;
+    Some(slot)
+}
+
+/// Add a reference to read-only `page` of shared cache `slot`. Returns the
+/// physical page and whether this load created it (and so must fill it).
+fn cache_page(slot: usize, page: usize) -> Result<(u32, bool), AppError> {
+    let cache = &mut image_caches()[slot];
+    if cache.pages[page] != 0 {
+        cache.refs[page] = cache.refs[page].saturating_add(1);
+        return Ok((cache.pages[page], false));
+    }
+    if cache.ready {
+        return Err(AppError::NoSpace);
+    }
+    let pa = crate::mem::alloc_zeroed_page().ok_or(AppError::NoSpace)?;
+    cache.pages[page] = pa;
+    cache.refs[page] = 1;
+    Ok((pa, true))
+}
+
+/// Drop this process's references to shared read-only pages in `slot`. When
+/// no process holds the cache, free its pages and reset the slot so a later
+/// launch reloads the app file.
+fn release_shared_pages(
+    slot: usize,
+    pages: &[u32; USER_PAGES_PER_PROC],
+    flags: &[u8; USER_PAGES_PER_PROC],
+) {
+    let cache = &mut image_caches()[slot];
+    for page in 0..USER_PAGES_PER_PROC {
+        if pages[page] == 0 || flags[page] & (PTE_W as u8) != 0 {
+            continue;
+        }
+        if cache.pages[page] != pages[page] {
+            continue;
+        }
+        if cache.refs[page] > 0 {
+            cache.refs[page] -= 1;
+            if cache.refs[page] == 0 {
+                crate::mem::free_page(cache.pages[page]);
+                cache.pages[page] = 0;
+            }
+        }
+    }
+    if cache.refs.iter().all(|&count| count == 0) {
+        *cache = ImageCache::empty();
+    }
+}
+
+/// Release every allocated page of a process image (or failed load).
+fn release_pages(
+    cache_slot: Option<usize>,
+    pages: &mut [u32; USER_PAGES_PER_PROC],
+    flags: &mut [u8; USER_PAGES_PER_PROC],
+) {
+    if let Some(slot) = cache_slot {
+        release_shared_pages(slot, pages, flags);
+    }
+    for page in 0..USER_PAGES_PER_PROC {
+        let pa = pages[page];
+        if pa == 0 {
+            continue;
+        }
+        let shared = cache_slot.is_some() && flags[page] & (PTE_W as u8) == 0;
+        if !shared {
+            crate::mem::free_page(pa);
+        }
+        pages[page] = 0;
+    }
+    *flags = [0; USER_PAGES_PER_PROC];
+}
+
+/// Release the user pages of an exiting process.
+pub(crate) fn free_process_pages(process: &mut Process) {
+    let cache_slot = if process.image_cache == NO_IMAGE_CACHE {
+        None
+    } else {
+        Some(process.image_cache as usize)
+    };
+    release_pages(cache_slot, &mut process.user_pages, &mut process.page_flags);
+    process.image_cache = NO_IMAGE_CACHE;
+}
+
+/// Map a private zero page for user page `page` with `flags`.
+fn map_zero_page(slot: usize, page: usize, flags: u8) -> Option<u32> {
+    let state = unsafe { &mut *STATE.0.get() };
+    let process = &mut state.processes[slot];
+    if process.user_pages[page] != 0 {
+        return None;
+    }
+    let pa = crate::mem::alloc_zeroed_page()?;
+    process.user_pages[page] = pa;
+    unsafe {
+        L0_TABLES[slot].write(
+            page,
+            crate::pte(pa, flags as u32 | PTE_V | PTE_U | PTE_A | PTE_D),
+        );
+    }
+    flush_tlb();
+    Some(pa)
+}
+
+/// Map the lazy zero page for user page `page_va` when a kernel user-memory
+/// access touches it. `root_pa` is the root page-table address of the
+/// process. Returns the physical page when it is mapped with the needed
+/// permission.
+pub(crate) fn ensure_user_page(root_pa: u32, page_va: u32, write: bool) -> Option<u32> {
+    let slot = (0..MAX_PROCS).find(|&index| ROOT_TABLES[index].addr() == root_pa)?;
+    if page_va < USER_SPACE_BASE {
+        return None;
+    }
+    let offset = (page_va - USER_SPACE_BASE) as usize;
+    if offset >= USER_AREA_SIZE {
+        return None;
+    }
+    let page = offset / USER_PAGE_SIZE;
+    let need = if write {
+        (PTE_R | PTE_W) as u8
+    } else {
+        PTE_R as u8
+    };
+    let (active, flags, existing) = {
+        let state = unsafe { &*STATE.0.get() };
+        let process = &state.processes[slot];
+        (
+            process.active,
+            process.page_flags[page],
+            process.user_pages[page],
+        )
+    };
+    if !active || flags & need != need {
+        return None;
+    }
+    if existing != 0 {
+        return Some(existing);
+    }
+    map_zero_page(slot, page, flags)
+}
+
+/// Handle a page fault from user mode on `fault_addr` for `access` (PTE_R,
+/// PTE_X or PTE_R | PTE_W). Map a zero page when the page is part of the app
+/// image, has the needed permission and is not mapped yet, so the instruction
+/// can run again.
+pub(crate) fn handle_user_page_fault(slot: usize, fault_addr: u32, access: u8) -> PageFaultAction {
+    if fault_addr < USER_SPACE_BASE {
+        return PageFaultAction::Kill;
+    }
+    let offset = (fault_addr - USER_SPACE_BASE) as usize;
+    if offset >= USER_AREA_SIZE {
+        return PageFaultAction::Kill;
+    }
+    let page = offset / USER_PAGE_SIZE;
+    let state = unsafe { &mut *STATE.0.get() };
+    let process = &mut state.processes[slot];
+    if !process.active {
+        return PageFaultAction::Kill;
+    }
+    let flags = process.page_flags[page];
+    if flags & access != access || process.user_pages[page] != 0 {
+        return PageFaultAction::Kill;
+    }
+    let pa = match crate::mem::alloc_zeroed_page() {
+        Some(pa) => pa,
+        None => return PageFaultAction::OutOfMemory,
+    };
+    process.user_pages[page] = pa;
+    unsafe {
+        L0_TABLES[slot].write(
+            page,
+            crate::pte(pa, flags as u32 | PTE_V | PTE_U | PTE_A | PTE_D),
+        );
+    }
+    flush_tlb();
+    PageFaultAction::Retry
+}
+
 fn setup_root(slot: usize) {
     let root = &ROOT_TABLES[slot];
     let l0 = &L0_TABLES[slot];
@@ -401,6 +663,7 @@ fn copy_file_chunk(
     segments: &[Segment],
     chunk_offset: u32,
     chunk: &[u8],
+    skip: &[bool; USER_PAGES_PER_PROC],
 ) {
     let chunk_end = chunk_offset + chunk.len() as u32;
     for segment in segments {
@@ -420,11 +683,13 @@ fn copy_file_chunk(
             let page = ((va - USER_SPACE_BASE) as usize) / USER_PAGE_SIZE;
             let in_page = (va & 0xfff) as usize;
             let take = core::cmp::min(left, USER_PAGE_SIZE - in_page);
-            crate::copy_words(
-                pages[page] + in_page as u32,
-                unsafe { chunk.as_ptr().add(source) },
-                take,
-            );
+            if !skip[page] && pages[page] != 0 {
+                crate::copy_words(
+                    pages[page] + in_page as u32,
+                    unsafe { chunk.as_ptr().add(source) },
+                    take,
+                );
+            }
             va += take as u32;
             source += take;
             left -= take;
@@ -434,7 +699,9 @@ fn copy_file_chunk(
 
 fn load_elf(
     slot: usize,
-    pages: &[u32; USER_PAGES_PER_PROC],
+    pages: &mut [u32; USER_PAGES_PER_PROC],
+    page_flags: &mut [u8; USER_PAGES_PER_PROC],
+    cache_slot: Option<usize>,
     path: &[u8],
     file_size: u32,
 ) -> Result<u32, AppError> {
@@ -442,14 +709,16 @@ fn load_elf(
     if is_error(handle) {
         return Err(map_error(handle));
     }
-    let result = load_elf_stream(slot, pages, handle, file_size);
+    let result = load_elf_stream(slot, pages, page_flags, cache_slot, handle, file_size);
     let _ = crate::files::kernel_close(handle);
     result
 }
 
 fn load_elf_stream(
     slot: usize,
-    pages: &[u32; USER_PAGES_PER_PROC],
+    pages: &mut [u32; USER_PAGES_PER_PROC],
+    page_flags: &mut [u8; USER_PAGES_PER_PROC],
+    cache_slot: Option<usize>,
     handle: u32,
     file_size: u32,
 ) -> Result<u32, AppError> {
@@ -492,7 +761,7 @@ fn load_elf_stream(
         filesz: 0,
     }; MAX_PHDRS];
     let mut segment_count = 0usize;
-    let mut page_flags = [0u8; USER_PAGES_PER_PROC];
+    let mut has_data = [false; USER_PAGES_PER_PROC];
 
     for index in 0..phnum {
         let base = phoff + index * 32;
@@ -537,6 +806,13 @@ fn load_elf_stream(
         for page in start_page..=end_page {
             page_flags[page] |= pte_flags;
         }
+        if p_filesz > 0 {
+            let file_end = p_vaddr + p_filesz;
+            let last = ((file_end - 1 - USER_SPACE_BASE) as usize) / USER_PAGE_SIZE;
+            for page in start_page..=last {
+                has_data[page] = true;
+            }
+        }
         segments[segment_count] = Segment {
             offset: p_offset,
             vaddr: p_vaddr,
@@ -562,19 +838,53 @@ fn load_elf_stream(
         if flags & (PTE_W as u8) != 0 && flags & (PTE_X as u8) != 0 {
             return Err(AppError::BadCommand);
         }
-        if flags != 0 {
-            let pa = pages[page];
+    }
+
+    // Fill read-only pages from the shared image cache, and allocate private
+    // writable pages only where the file holds bytes for them. Writable pages
+    // with no file bytes stay unmapped until first use.
+    let mut skip_copy = [false; USER_PAGES_PER_PROC];
+    for page in 0..USER_PAGES_PER_PROC {
+        let flags = page_flags[page];
+        if flags == 0 {
+            continue;
+        }
+        if flags & (PTE_W as u8) == 0 {
+            if let Some(cache) = cache_slot {
+                let (pa, fresh) = cache_page(cache, page)?;
+                pages[page] = pa;
+                if !fresh {
+                    skip_copy[page] = true;
+                }
+            } else if has_data[page] {
+                pages[page] = crate::mem::alloc_zeroed_page().ok_or(AppError::NoSpace)?;
+            }
+        } else if has_data[page] {
+            pages[page] = crate::mem::alloc_zeroed_page().ok_or(AppError::NoSpace)?;
+        }
+    }
+    for page in 0..USER_PAGES_PER_PROC {
+        let flags = page_flags[page];
+        if flags != 0 && pages[page] != 0 {
             unsafe {
                 L0_TABLES[slot].write(
                     page,
-                    crate::pte(pa, flags as u32 | PTE_V | PTE_U | PTE_A | PTE_D),
+                    crate::pte(
+                        pages[page],
+                        flags as u32 | PTE_V | PTE_U | PTE_A | PTE_D,
+                    ),
                 );
             }
         }
     }
-    crate::mem::zero_user_pages(pages, &page_flags);
 
-    copy_file_chunk(pages, &segments[..segment_count], 0, &chunk[..first_len]);
+    copy_file_chunk(
+        pages,
+        &segments[..segment_count],
+        0,
+        &chunk[..first_len],
+        &skip_copy,
+    );
     let mut file_pos = first_len as u32;
     while (file_pos as usize) < file_size as usize {
         let remaining = file_size as usize - file_pos as usize;
@@ -586,8 +896,17 @@ fn load_elf_stream(
         if next.is_empty() {
             return Err(AppError::BadCommand);
         }
-        copy_file_chunk(pages, &segments[..segment_count], file_pos, next);
+        copy_file_chunk(
+            pages,
+            &segments[..segment_count],
+            file_pos,
+            next,
+            &skip_copy,
+        );
         file_pos += next.len() as u32;
+    }
+    if let Some(cache) = cache_slot {
+        image_caches()[cache].ready = true;
     }
     Ok(entry)
 }
@@ -614,14 +933,20 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), Ap
 
     clear_slot(slot);
     setup_root(slot);
+    let cache_slot = app_table_index(id).and_then(image_cache_for);
     let mut user_pages = [0u32; USER_PAGES_PER_PROC];
-    if !crate::mem::alloc_user_pages(&mut user_pages) {
-        return Err(AppError::NoSpace);
-    }
-    let entry = match load_elf(slot, &user_pages, &path[..len], size) {
+    let mut page_flags = [0u8; USER_PAGES_PER_PROC];
+    let entry = match load_elf(
+        slot,
+        &mut user_pages,
+        &mut page_flags,
+        cache_slot,
+        &path[..len],
+        size,
+    ) {
         Ok(entry) => entry,
         Err(error) => {
-            crate::mem::free_user_pages(&mut user_pages);
+            release_pages(cache_slot, &mut user_pages, &mut page_flags);
             return Err(error);
         }
     };
@@ -638,6 +963,11 @@ fn load_app(slot: usize, id: &[u8], arg: &[u8], parent_id: u32) -> Result<(), Ap
     process.app_id[..id.len()].copy_from_slice(id);
     process.app_id_len = id.len() as u32;
     process.user_pages = user_pages;
+    process.page_flags = page_flags;
+    process.image_cache = match cache_slot {
+        Some(slot) => slot as u8,
+        None => NO_IMAGE_CACHE,
+    };
     let state = unsafe { &mut *STATE.0.get() };
     let id = state.next_id;
     state.next_id = if state.next_id == u32::MAX {

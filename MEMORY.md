@@ -282,12 +282,29 @@ as the change that makes a note stale.
   made active; `load_app_list` skips bad manifest folders. The bad-ELF
   integration test mutates a valid ELF (header, phdr, flags, entry, ranges)
   and launches bad manifests through `app_launch`.
-- Bad-input tests: `runner/tests/bad_input.rs` is an integration test. It
-  builds the release kernel once, writes craft apps (a tiny RV32I assembler
-  and ELF builder in the test) into `tmp/bad-input-<name>/`, then runs
-  `sver --folder ... --time-limit ... kernel` with `SDL_VIDEODRIVER=dummy`
-  and checks stdout. Use this pattern for kernel boot checks that do not
-  need Xvfb.
+- User memory (plan step 16): `Process` has `page_flags[64]` (0 = page
+  outside the image, else PTE_R/W/X bits) and `image_cache` (u8, 255 = no
+  shared cache). `apps.rs` `IMAGE_CACHES` has 32 slots keyed by app table
+  index; read-only pages are shared per app with a reference count per page,
+  and the slot resets when the last process exits. Writable pages with ELF
+  file bytes are private and filled at load; writable pages with no file
+  bytes stay unmapped (`user_pages[p] == 0`). First touch allocates and
+  clears a zero page and maps it in `L0_TABLES`: a user fault (scause 12,
+  13, 15) uses `apps::handle_user_page_fault`, a kernel user-buffer touch
+  uses `apps::ensure_user_page` from the translate helpers. Shared pages
+  have no PTE_W; a write fault or write buffer check on them fails.
+  `mem::alloc_zeroed_page` and `mem::free_page` replace the old 64-page
+  allocation. `ram.free` counts only allocated pages. `apps::free_process_pages`
+  is called from `terminate_process`.
+- Kernel integration tests: `runner/tests/bad_input.rs` (bad input) and
+  `runner/tests/user_memory.rs` (lazy pages and shared text pages) share a
+  helper module in `runner/tests/common/mod.rs`: a tiny RV32I assembler and
+  ELF builder, `temp_volume`/`install_app`/`boot` and `run_kernel`, which
+  builds the release kernel once, writes craft apps into temporary volumes
+  and runs `sver --folder ... --time-limit ... kernel` with
+  `SDL_VIDEODRIVER=dummy`. `Asm::finish_layout(text_pages, bss_pages)` builds
+  an ELF with a chosen image size. Use this pattern for kernel boot checks
+  that do not need Xvfb.
 - Draw lists: kernel `window::submit_draw` checks the target and every COPY
   source handle against the caller's window table (handle 0 is allowed);
   the VM `DrawEngine::validate` checks structure, sizes, colors, offsets and
