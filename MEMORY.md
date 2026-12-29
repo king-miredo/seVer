@@ -271,7 +271,13 @@ as the change that makes a note stale.
   denied). Kernel `clip_set`/`clip_get` pass the caller's process slot in
   the request header, so header app word 7 is the calling app (not slot 0). File dialog hides `host` without `share` and `host/apps` without
   `install`; New folder checks the write rule.
--   Draw lists: kernel `window::submit_draw` checks the target and every COPY
+-   Bad-input tests: `runner/tests/bad_input.rs` is an integration test. It
+  builds the release kernel once, writes craft apps (a tiny RV32I assembler
+  and ELF builder in the test) into `tmp/bad-input-<name>/`, then runs
+  `sver --folder ... --time-limit ... kernel` with `SDL_VIDEODRIVER=dummy`
+  and checks stdout. Use this pattern for kernel boot checks that do not
+  need Xvfb.
+- Draw lists: kernel `window::submit_draw` checks the target and every COPY
   source handle against the caller's window table (handle 0 is allowed);
   the VM `DrawEngine::validate` checks structure, sizes, colors, offsets and
   bounds before any pixel changes. Bad lists return a `draw::status` code
