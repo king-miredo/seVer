@@ -1,7 +1,40 @@
 use std::fmt;
 
 use crate::bus::Bus;
-use crate::mmu::{self, Access, Fault};
+use crate::mmu::{self, Access, Fault, Leaf};
+
+/// Number of 4 KiB page table entries in the software TLB.
+const TLB4K_ENTRIES: usize = 64;
+/// Number of 4 MiB superpage entries in the software TLB.
+const TLB4M_ENTRIES: usize = 16;
+
+/// TLB leaf flags used for permission checks.
+const PTE_R: u8 = 1 << 1;
+const PTE_W: u8 = 1 << 2;
+const PTE_X: u8 = 1 << 3;
+const PTE_U: u8 = 1 << 4;
+const PTE_D: u8 = 1 << 7;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TlbEntry {
+    valid: bool,
+    va_page: u32,
+    pa_page: u32,
+    flags: u8,
+    superpage: bool,
+}
+
+impl TlbEntry {
+    fn new(leaf: Leaf) -> Self {
+        Self {
+            valid: true,
+            va_page: leaf.va_page,
+            pa_page: leaf.pa_page,
+            flags: leaf.flags,
+            superpage: leaf.superpage,
+        }
+    }
+}
 
 /// Supervisor mode and user mode. seVer has no machine mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +201,8 @@ pub struct Cpu {
     pub pc: u32,
     pub privilege: Privilege,
     csrs: Csrs,
+    tlb4k: [TlbEntry; TLB4K_ENTRIES],
+    tlb4m: [TlbEntry; TLB4M_ENTRIES],
 }
 
 impl Cpu {
@@ -178,6 +213,83 @@ impl Cpu {
             pc,
             privilege: Privilege::Supervisor,
             csrs: Csrs::default(),
+            tlb4k: [TlbEntry::default(); TLB4K_ENTRIES],
+            tlb4m: [TlbEntry::default(); TLB4M_ENTRIES],
+        }
+    }
+
+    /// Drop every cached translation. `satp` writes and `sfence.vma` flush.
+    fn flush_tlb(&mut self) {
+        self.tlb4k = [TlbEntry::default(); TLB4K_ENTRIES];
+        self.tlb4m = [TlbEntry::default(); TLB4M_ENTRIES];
+    }
+
+    fn tlb4k_index(va: u32) -> usize {
+        ((va >> 12) as usize) & (TLB4K_ENTRIES - 1)
+    }
+
+    fn tlb4m_index(va: u32) -> usize {
+        (((va >> 22) ^ (va >> 26)) as usize) & (TLB4M_ENTRIES - 1)
+    }
+
+    /// Look up `va` and check it for `access`. A store also needs the D bit;
+    /// when D is not cached, the miss path walks again and sets it.
+    #[inline]
+    fn tlb_lookup(&self, va: u32, access: Access) -> Option<u32> {
+        let entry = self.tlb4k[Self::tlb4k_index(va)];
+        if entry.valid && entry.va_page == va & !0xfff {
+            if let Some(pa) = self.tlb_pa(&entry, va, access) {
+                return Some(pa);
+            }
+        }
+        let entry = self.tlb4m[Self::tlb4m_index(va)];
+        if entry.valid && entry.va_page == va & !0x3f_ffff {
+            return self.tlb_pa(&entry, va, access);
+        }
+        None
+    }
+
+    #[inline]
+    fn tlb_pa(&self, entry: &TlbEntry, va: u32, access: Access) -> Option<u32> {
+        let flags = entry.flags;
+        let user = flags & PTE_U != 0;
+        match self.privilege {
+            Privilege::User => {
+                if !user {
+                    return None;
+                }
+            }
+            Privilege::Supervisor => {
+                if user {
+                    match access {
+                        Access::Fetch => return None,
+                        Access::Load | Access::Store => {
+                            if self.csrs.sstatus & SSTATUS_SUM == 0 {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let allowed = match access {
+            Access::Fetch => flags & PTE_X != 0,
+            Access::Load => flags & PTE_R != 0,
+            Access::Store => flags & PTE_W != 0 && flags & PTE_D != 0,
+        };
+        if !allowed {
+            return None;
+        }
+        let mask = if entry.superpage { 0x3f_ffff } else { 0xfff };
+        Some(entry.pa_page | (va & mask))
+    }
+
+    fn tlb_fill(&mut self, leaf: Leaf) {
+        let entry = TlbEntry::new(leaf);
+        if leaf.superpage {
+            self.tlb4m[Self::tlb4m_index(leaf.va_page)] = entry;
+        } else {
+            self.tlb4k[Self::tlb4k_index(leaf.va_page)] = entry;
         }
     }
 
@@ -289,7 +401,10 @@ impl Cpu {
             csr::SEPC => self.csrs.sepc = value & !3,
             csr::SCAUSE => self.csrs.scause = value,
             csr::STVAL => self.csrs.stval = value,
-            csr::SATP => self.csrs.satp = value,
+            csr::SATP => {
+                self.csrs.satp = value;
+                self.flush_tlb();
+            }
             _ => return false,
         }
         true
@@ -490,11 +605,12 @@ impl Cpu {
                             wait = true;
                         }
                     }
-                    // SFENCE.VMA: there is no TLB to flush.
+                    // SFENCE.VMA: drop every cached translation.
                     _ if (insn >> 25) == 0x09 && rd == 0 => {
                         if self.privilege == Privilege::User {
                             return Err(illegal());
                         }
+                        self.flush_tlb();
                     }
                     _ => return Err(illegal()),
                 },
@@ -549,14 +665,28 @@ impl Cpu {
         access_cause: u32,
     ) -> Result<u32, Exception> {
         let paged = self.csrs.satp & (1 << 31) != 0;
-        if paged && (va & 0xfff) as usize + len > 0x1000 {
+        if !paged {
+            // Bare mode: virtual equals physical. User mode may not run
+            // without paging.
+            if self.privilege == Privilege::User {
+                return Err(Exception::new(access_cause, va));
+            }
+            return Ok(va);
+        }
+        if (va & 0xfff) as usize + len > 0x1000 {
             // A misaligned access may not cross a page boundary.
             let code = misaligned.unwrap_or(access_cause);
             return Err(Exception::new(code, va));
         }
+        if let Some(pa) = self.tlb_lookup(va, access) {
+            return Ok(pa);
+        }
         let sum = self.csrs.sstatus & SSTATUS_SUM != 0;
         match mmu::translate(bus, self.csrs.satp, self.privilege, sum, va, access) {
-            Ok(pa) => Ok(pa),
+            Ok(leaf) => {
+                self.tlb_fill(leaf);
+                Ok(leaf.pa)
+            }
             Err(Fault::Page) => Err(Exception::new(page_cause, va)),
             Err(Fault::Access) => Err(Exception::new(access_cause, va)),
         }

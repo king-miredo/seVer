@@ -34,9 +34,24 @@ pub(crate) enum Fault {
     Access,
 }
 
+/// A translated leaf page table entry, for the CPU TLB.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Leaf {
+    /// Physical address including the page offset.
+    pub(crate) pa: u32,
+    /// Virtual page base: 4 KiB aligned, or 4 MiB aligned for a superpage.
+    pub(crate) va_page: u32,
+    /// Physical page base with the same alignment as `va_page`.
+    pub(crate) pa_page: u32,
+    /// Leaf flags (bits 0-7 of the PTE, after the A and D update).
+    pub(crate) flags: u8,
+    /// True for a level-1 4 MiB superpage.
+    pub(crate) superpage: bool,
+}
+
 /// Translate `va` for `privilege`. `satp` bit 31 selects Sv32 (1) or Bare (0);
-/// `sum` is the value of `sstatus.SUM`. Returns the physical address including
-/// the page offset.
+/// `sum` is the value of `sstatus.SUM`. Returns the leaf entry with the
+/// physical address including the page offset.
 pub(crate) fn translate(
     bus: &mut Bus,
     satp: u32,
@@ -44,14 +59,20 @@ pub(crate) fn translate(
     sum: bool,
     va: u32,
     access: Access,
-) -> Result<u32, Fault> {
+) -> Result<Leaf, Fault> {
     if satp & (1 << 31) == 0 {
         // Bare mode: virtual equals physical. There is no protection in bare
         // mode, so user mode may not run without paging.
         if privilege == Privilege::User {
             return Err(Fault::Access);
         }
-        return Ok(va);
+        return Ok(Leaf {
+            pa: va,
+            va_page: va,
+            pa_page: va,
+            flags: 0,
+            superpage: false,
+        });
     }
 
     let root_ppn = satp & 0x3f_ffff;
@@ -133,7 +154,14 @@ pub(crate) fn translate(
                 bus.write_ram32(pte_addr, new_pte)
                     .map_err(|_| Fault::Access)?;
             }
-            return Ok(pa as u32);
+            let mask = if level == 1 { 0x3f_ffff } else { 0xfff };
+            return Ok(Leaf {
+                pa: pa as u32,
+                va_page: va & !mask,
+                pa_page: (pa as u32) & !mask,
+                flags: new_pte as u8,
+                superpage: level == 1,
+            });
         }
 
         // Pointer to the next level.

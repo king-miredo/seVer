@@ -109,6 +109,7 @@ const SYSTEM: u32 = 0x73;
 
 const ECALL: u32 = 0x0000_0073;
 const SRET: u32 = 0x1020_0073;
+const SFENCE_VMA: u32 = 0x1200_0073;
 const NOP: u32 = 0x0000_0013;
 const WFI: u32 = 0x1050_0073;
 
@@ -1125,6 +1126,108 @@ fn supervisor_needs_sum_to_read_user_pages() {
     let data_pte = machine.bus.read32(L0_PA + 4).unwrap();
     assert!(data_pte & PTE_A != 0);
     assert_eq!(data_pte & PTE_D, 0); // a load does not set D
+}
+
+/// Load a constant with LUI and ADDI.
+fn li(rd: u32, value: u32) -> [u32; 2] {
+    let lo = ((value & 0xfff) as i32) << 20 >> 20;
+    let hi = value.wrapping_sub(lo as u32);
+    [u_type(hi, rd, LUI), i_type(lo, rd, 0, rd, ADDI)]
+}
+
+#[test]
+fn tlb_hit_still_checks_write_permission() {
+    // Load the data page first, so it is cached in the TLB, then store to it.
+    let user_code = [
+        u_type(USER_DATA_VA, 5, LUI),
+        i_type(0, 5, 2, 6, LOAD),  // lw x6, 0(x5)
+        s_type(0, 0, 5, 2, STORE), // sw x0, 0(x5)
+    ];
+    let (machine, result) = run_user(
+        &user_code,
+        USER_CODE_FLAGS,
+        PTE_V | PTE_R | PTE_U | PTE_A | PTE_D,
+    );
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 25 });
+    let values = scratch(&machine);
+    assert_eq!(values[0], cause::STORE_PAGE_FAULT);
+    assert_eq!(values[1], USER_CODE_VA + 8);
+    assert_eq!(values[2], USER_DATA_VA);
+}
+
+#[test]
+fn tlb_store_sets_d_after_cached_load() {
+    // The load caches the page without D. The store must walk again, set D
+    // and still write the word.
+    let mut machine = new_paged_machine();
+    map_user_region(&mut machine, USER_CODE_FLAGS, PTE_V | PTE_R | PTE_W | PTE_U);
+    machine.bus.write32(USER_DATA_PA, 0x1234).unwrap();
+    let mut program = Vec::new();
+    program.extend(li(3, 0x8008_0004)); // satp = Sv32 | ROOT_PA >> 12
+    program.push(csrrw(0, CSR_SATP, 3));
+    program.extend(li(5, 1 << 18)); // sstatus.SUM
+    program.push(csrrs(0, CSR_SSTATUS, 5));
+    program.extend(li(4, USER_DATA_VA));
+    program.push(i_type(0, 4, 2, 6, LOAD)); // lw x6, 0(x4)
+    program.push(i_type(0x55, 0, 0, 6, ADDI));
+    program.push(s_type(0, 6, 4, 2, STORE)); // sw x6, 0(x4)
+    program.extend(li(7, 0x1000_0000));
+    program.push(s_type(4, 0, 7, 2, STORE)); // halt, code 0
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(1000).unwrap();
+    assert_eq!(
+        result,
+        RunResult::Halted {
+            code: 0,
+            steps: program.len() as u64
+        }
+    );
+    assert_eq!(machine.bus.read32(USER_DATA_PA).unwrap(), 0x55);
+    let data_pte = machine.bus.read32(L0_PA + 4).unwrap();
+    assert!(data_pte & PTE_A != 0);
+    assert!(data_pte & PTE_D != 0);
+}
+
+#[test]
+fn tlb_flushes_on_sfence_and_satp_write() {
+    let mut machine = new_paged_machine();
+    map_user_region(
+        &mut machine,
+        USER_CODE_FLAGS,
+        PTE_V | PTE_R | PTE_W | PTE_A | PTE_D,
+    );
+    machine.bus.write32(USER_DATA_PA, 0x1111).unwrap();
+    machine.bus.write32(USER_CODE_PA, 0x2222).unwrap();
+    let moved = pte(USER_CODE_PA, PTE_V | PTE_R | PTE_W | PTE_A | PTE_D);
+    let original = pte(USER_DATA_PA, PTE_V | PTE_R | PTE_W | PTE_A | PTE_D);
+    let mut program = Vec::new();
+    program.extend(li(1, L0_PA + 4)); // address of the data PTE
+    program.extend(li(3, 0x8008_0004)); // satp = Sv32 | ROOT_PA >> 12
+    program.push(csrrw(0, CSR_SATP, 3));
+    program.extend(li(4, USER_DATA_VA));
+    program.push(i_type(0, 4, 2, 6, LOAD)); // x6 = 0x1111, cached
+    program.extend(li(5, moved));
+    program.push(s_type(0, 5, 1, 2, STORE)); // point the page at the new frame
+    program.push(SFENCE_VMA);
+    program.push(i_type(0, 4, 2, 7, LOAD)); // x7 = 0x2222
+    program.extend(li(5, original));
+    program.push(s_type(0, 5, 1, 2, STORE));
+    program.push(csrrw(0, CSR_SATP, 3)); // rewrite satp
+    program.push(i_type(0, 4, 2, 8, LOAD)); // x8 = 0x1111
+    program.extend(li(9, 0x1000_0000));
+    program.push(s_type(4, 0, 9, 2, STORE)); // halt, code 0
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(1000).unwrap();
+    assert_eq!(
+        result,
+        RunResult::Halted {
+            code: 0,
+            steps: program.len() as u64
+        }
+    );
+    assert_eq!(machine.cpu.reg(6), 0x1111);
+    assert_eq!(machine.cpu.reg(7), 0x2222);
+    assert_eq!(machine.cpu.reg(8), 0x1111);
 }
 
 #[test]
