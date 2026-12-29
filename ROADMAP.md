@@ -1,14 +1,15 @@
 # seVer - Roadmap
 
 This file tracks status, milestones and the agreed plan order. Design decisions
-are in `DESIGN.md`. Each done item keeps one short "verified by" note; details
-are in `DESIGN.md` and commit messages.
+are in `DESIGN.md`, and sll language decisions are in `SLL-DESIGN.md`. Each done
+item keeps one short "verified by" note; details are in the design docs and
+commit messages.
 
 Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-28)
+## Current status (2026-12-29)
 
 - Runner, VM, kernel and apps work. Tests: 136 runner, 3 bad-input and 2
   user-memory kernel integration, 32 ABI, 9 VM, 7 file and 51 machine suites
@@ -18,16 +19,19 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
   (terminal control and focus fixes), 6 (bitmap themes), 8 (Settings pages),
   14 (host redraw) and 15 (USTM-1 Chat polish) are done. Plan step 7 (window
-  menu and zoom) is deferred. The priority order agreed 2026-12-28 is at
-  steps 17/18 (C runtime and RVC) now: plan steps 9 (capabilities), 10
-  (bad-input pass) and 16 (user memory on demand) are done, then steps 11-13
-  and step 19 (speed).
+  menu and zoom) is deferred. The priority order is at steps 17/18 (C runtime
+  and RVC) now: plan steps 9 (capabilities), 10 (bad-input pass) and 16 (user
+  memory on demand) are done, then steps 20-24 (sll), then steps 11-13 and
+  step 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
   now skips C apps when the C cross compiler is missing. rustc has the
   `riscv32imc-unknown-none-elf` target for Rust code after RVC; the kernel and
   apps use `riscv32i-unknown-none-elf` for now.
+- sll language design is decided in `SLL-DESIGN.md` (2026-12-29). Plan steps
+  20-24 were added the same day. No sll code exists yet. Step 11 now follows
+  sll step 20.
 - Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout,
   Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
@@ -118,12 +122,13 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - [x] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page. Verified by runner, ABI and VM tests, C build, kernel and app builds, image build, and Xvfb runs (prompt Allow/Deny, Settings Allow/Deny, stored Deny on next launch).
 - There is no Alt+Tab (by choice).
 
-## Agreed plan order (2026-12-27, updated 2026-12-28)
+## Agreed plan order (2026-12-27, updated 2026-12-29)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
-details stay in `DESIGN.md`. Priority order agreed 2026-12-28: plan steps 14,
-15, 9, 10, 16, 17/18, 11-13 and 19. Step 7 stays deferred. Step numbers do not
-change.
+details stay in `DESIGN.md`; sll language details stay in `SLL-DESIGN.md`.
+Priority order agreed 2026-12-28: plan steps 14, 15, 9, 10, 16, 17/18, 11-13
+and 19. On 2026-12-29, sll steps 20-24 were added between step 18 and step 11.
+Step 7 stays deferred. Step numbers do not change.
 
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
@@ -135,7 +140,7 @@ change.
 - [x] 8. Milestone 11 item 9: Settings pages. One `settings` app with page buttons for Display, Desktop & Theme, Apps and About; shared Preview/Keep/Revert/Reset with 10-second revert; theme list from `themes/`; `theme_set` (50) and `theme_preview` (51) carry the theme folder id; Apps page read-only; `sver.version` info name; About facts; `CONTROL_MAX` raised to 64 controls per window. Small ABI addition (theme id in the two theme calls and in `request::SET_THEME`, new info name); C headers and the `theme-app` C example updated. Verified by runner and ABI tests, kernel, app and C builds, image build and Xvfb runs.
 - [x] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission. Six capabilities (`files`, `share`, `clipboard`, `network`, `sound`, `install`), trusted stock ids, host checks for clipboard and path operations, `permissions` answers file, modal Allow/Deny prompt (UI request, clipboard shortcuts, file operations), and the Settings Apps page with Allow/Deny. No ABI change in the last unit; earlier unit added app table perm word, `FILE_APP` and C header updates. Verified by tests, builds, image build and Xvfb runs.
 - [x] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app. Draw-list and COPY source surface checks, kernel tests in `runner/tests/bad_input.rs` that boot the real kernel with crafted apps for bad pointers, bad manifests, bad ELF files, illegal instructions and bad accesses, and a kernel trap path that kills only the faulting app (exit code `0xFFFF_FF00`). Verified by VM and integration tests, kernel and runner builds, the image build and a smoke boot.
-- [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
+- [ ] 11. BASIC interpreter app with named labels for `goto`, after sll step 20 (the first hello-window program).
 - [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
 - [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
 - [x] 14. Host redraw while an app is busy: show due frames at each frame deadline on every runner loop path (UI wake and step limit, not only guest idle); host input marks the screen dirty; kernel `window_present` requests a frame. The spinning-app check is `scripts/spin-check.sh`. Verified by runner tests, the Xvfb drag check (0 changed pixels before the fix) and the image build.
@@ -144,6 +149,11 @@ change.
 - [ ] 17. Shared C app runtime and build support: one checked-in runtime for RV32IM(C) with soft-float, math and string helpers; one Makefile include or `sver app build` support for C folders, so apps do not copy `softfloat.c`. Core seVer apps stay in Rust. `build-all-image.sh` skips C apps when the cross compiler is missing (done). Verified by C example builds and the image build with and without the compiler.
 - [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. rustc has the `riscv32imc-unknown-none-elf` target; switch the Rust kernel and apps from `riscv32i-unknown-none-elf` and update the hardcoded target paths (`runner/src/app.rs`, scripts, docs). The `riscv32imac-unknown-none-elf` target exists but needs A, which is not planned. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests, Rust and C builds.
 - [ ] 19. Speed pass: target over 2 tokens/s for USTM-1 uncapped on the development host (about 1.4 tokens/s, 0.7 s per token before the pass). Interpreter work done (2026-12-28): RAM-first bus fast path, software TLB, PC instruction cache, thin step loop. Measured: a bare guest loop runs at about 101M instructions/s and a paged user loop at about 89M (were about 34M and 20M); a thin LTO release profile was slower and dropped. Still open: measure the original app tokens/s, keep model parity and the 4M stock-app budget, and time on a Pi 4 when available. The fixed-point copy (2026-12-28) keeps all four reference greedy replies and runs at about 37 ms per token in the guest probe (about 8x the original); the original stays the reference. Verified by stats and the parity probe.
+- [ ] 20. sll compiler skeleton and first hello-window program: stock Rust `sll` app with a source editor, output area and Run action; trusted with the `install` permission and added to the trusted stock list and image build. Minimal in-guest compiler for one hello-window program: lexer, parser, code generation, ELF writer, runtime stub (startup, syscall stubs, fault exit) and `apps/<id>/manifest` plus ELF output. It reads a `.sll` file, compiles and installs the app, launches it with `app_launch` and waits with `app_wait`. Proves the compiler and the output app fit the 256 KiB user area. Verified by the image build, a compiler and ELF size check, and an Xvfb run (open source, Run opens the hello window, Close exits).
+- [ ] 21. sll core language: full scalar type check and RV32IM code generation for all integer and fixed-point types, `bool`, casts, literals, operators and precedence, functions, recursion with the stack check, `if`/`else`, `while`, `for`, `break`, `continue`, `return`, locals, globals and `const`; compile errors show a line and column and produce no output app. Adds wide fixed-point multiply and divide helpers to the runtime stub and settles operator precedence, short-circuit rules, fixed-point rounding and global initialization order from `SLL-DESIGN.md`. Verified by compiler tests, sample programs, the image build and an Xvfb run.
+- [ ] 22. sll memory and runtime: `str` and `T[]` values, reference counting and allocator, `new[n]` with target-type inference and zeroing, bounds checks, `str + str`, string comparison, `len`, `str(x)`, and the runtime fault path for a bad index, negative size, out of memory, divide by zero and stack overflow (alert on the app's window if one exists, else one console line). Settles the `len` unit from `SLL-DESIGN.md`. Verified by compiler tests, sample programs, fault checks, the image build and an Xvfb run.
+- [ ] 23. sll error handling: `T?` and `void?`, `Error`, `sv::OK`, `sv::ERR_*`, `(Error)code`, `sv::error_text`, `fail(e)`, `?` propagation, plain-to-result conversions, `.ok` and `.error`, no bare fallible results, and the `void? main()` handler (alert with the error text, or one console line, then exit failure). Settles app error codes from `SLL-DESIGN.md`. Verified by compiler tests for handling, propagation and misuse errors, failing-call samples, the image build and an Xvfb run.
+- [ ] 24. sll `sv::` API and samples: `sv::window`, `sv::label`, `sv::button`, `sv::present`, `sv::wait_event`, `sv::event_control`, `sv::event_key`, `sv::event_x`, `sv::event_y`, `sv::EVENT_CLOSE`, `sv::EVENT_PRESS`, dialogs, files and `sv::clock_ms`; settle exact signatures, handle and event types, which calls can fail, and the manifest permissions for generated apps; add sample `.sll` programs and usage docs. Verified by sample programs, compiler tests, the image build and Xvfb runs (window, control press, events, dialog, file, clock).
 
 Open notes (not scheduled as steps):
 
@@ -154,11 +164,11 @@ Open notes (not scheduled as steps):
 - Flexible limits: replace the fixed process and window slots with RAM-based limits when the system grows past 32 slots.
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. The USTM-1 engine and weights are Apache-2.0; their `LICENSE` is in `programs/c/ustm-chat/`.
 - A soundness pass of the code and the agent rules comes at a set point later.
-- sll: decide the memory model, error handling, control flow, API namespace and compiler host. Start with one `hello window` program before choosing the syntax.
+- sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
 - Wheel scrolling pass: the host scrolls lists, scroll areas and terminals, but apps get no wheel input yet. Add wheel input for apps and other surfaces in one pass when a need appears.
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 - Theme tooling: add a drawing program or generator that writes SVI1 images and theme folders, so users can make their own themes.
 
 ## Next step
 
-Next: steps 17/18 (shared C runtime, then RVC), then steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: steps 17/18 (shared C runtime, then RVC), then steps 20-24 (sll), then steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

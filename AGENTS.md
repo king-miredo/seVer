@@ -1,6 +1,6 @@
 # AGENTS.md - How to work on seVer
 
-Read this first. Then read `DESIGN.md` for current decisions and `ROADMAP.md` for status and milestones. Agent working notes are in `MEMORY.md`. Open ideas are in `IDEAS.md`. Older notes are in the untracked `old-docs/` folder.
+Read this first. Then read `DESIGN.md` for current decisions, `SLL-DESIGN.md` for the sll language design, and `ROADMAP.md` for status and milestones. Agent working notes are in `MEMORY.md`. Open ideas are in `IDEAS.md`. Older notes are in the untracked `old-docs/` folder.
 
 ## What seVer is
 
@@ -55,7 +55,7 @@ If unsure, ask. A wrong guess costs more than a question.
 
 - It builds.
 - Relevant tests pass for the change (`cargo test`, or the focused test).
-- Docs match the code. Each fact has one owner as listed under "Doc ownership". When code lands, change its label in `DESIGN.md` from planned to current and tick its box in `ROADMAP.md` in the same commit.
+- Docs match the code. Each fact has one owner as listed under "Doc ownership". When code lands, change its label in `DESIGN.md` from planned to current, update `SLL-DESIGN.md` when it settles an open detail, and tick its box in `ROADMAP.md` in the same commit.
 - For guest, boot or UI changes, do a short Xvfb boot check and say what you saw. If the change has an action path (a button, menu or dialog), try that action when practical. If not, name the actions you did not click. If you did not check it, say so.
 - End the reply with a short "Not done / things I noticed" list when you saw something outside the task.
 - The change is committed.
@@ -70,6 +70,7 @@ Write for agents: short sentences, plain words, active voice. Use one idea per s
 Each fact has one owner. Do not copy the same fact into several docs.
 
 - `DESIGN.md`: decisions and current limits. No status notes or "done" lists.
+- `SLL-DESIGN.md`: sll language decisions and current limits. No status notes or "done" lists; plan steps stay in `ROADMAP.md`.
 - `ROADMAP.md`: status and milestones only.
 - `README.md`: usage, commands and the device map.
 - `AGENTS.md`: working rules, repo map and commands for agents.
@@ -92,6 +93,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
 | `tmp/` | - | Untracked scratch output (images, logs, screenshots). |
 | `old-docs/` | - | Untracked historical notes. Do not edit. |
+| `SLL-DESIGN.md` | - | sll language design decisions and limits. |
 | `IDEAS.md`, `MEMORY.md`, `DESIGN.md`, `ROADMAP.md` | - | Open ideas (append-only, not in the plan), agent notes, design decisions, status and milestones. |
 
 ## Commands

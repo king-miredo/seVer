@@ -141,3 +141,62 @@ turn.
 - (2026-12-28) Keep a host build of the guest probe in `tmp/` (or a small
   script) so engine math changes can be checked in milliseconds before the
   slower guest build.
+- (2026-12-29) USTM-1 Chat FP at 4M runs at about 1 token/s, and it slows as
+  the conversation grows because the GQA attention loop reads the whole KV
+  cache every token. Decide whether to reset earlier, cap the context, or tune
+  the attention loop before longer chats.
+- (2026-12-29) Decide whether USTM-1 Chat FP becomes the main Chat app in the
+  image, and whether the original stays only as the reference build for
+  output comparisons.
+- (2026-12-29) Treat RVC as a code-size and toolchain step, not a large speed
+  step. RVC keeps about the same instruction count. In the interpreter, speed
+  can come only from smaller code, fewer fetch misses, and packing two 16-bit
+  instructions per fetch. Measure before and after; do not claim a big speedup
+  from RVC alone. USTM-1 fixed-point work is deferred for now.
+- (2026-12-29) Network bridge first unit: add a host-side HTTP request call
+  (method, URL, headers, body; returns status, headers, body) guarded by the
+  existing `network` capability and a global on/off switch in Settings. Build
+  the OpenAI-compatible LLM client on it first, then use the same bridge for
+  the Archaic browser proxy. Keep general sockets out of the first version.
+- (2026-12-29) Step 11 (BASIC app) still says "after the first sll hello-window
+  program", but sll has no plan step. Either add a first sll unit (settle
+  memory model, errors, control flow, API namespace, compiler host; build one
+  hello-window program) or make BASIC independent and do sll later.
+- (2026-12-29) sll: reference-counted `str` and arrays with no user records in
+  v1 avoids reference cycles. Skip a cycle collector until user records exist.
+- (2026-12-29) sll compiler risk: prove the 256 KiB user-area limit early with
+  a skeleton in-guest compiler that emits one tiny hello-window app ELF. Stock
+  Rust apps are about 22-30 KiB today.
+- (2026-12-29) sll runtime faults: show a modal alert on the app's own window
+  when one exists, else print one line to the guest console and exit. The
+  runtime can remember the window handle passed to `sv::window`.
+- (2026-12-29) sll API: make `sv::` a built-in language namespace of friendly
+  wrappers over the syscall ABI. Keep names and order close to `sver-sdk` and
+  `programs/c/app/include/` so the three surfaces stay easy to compare.
+- (2026-12-29) sll: `new` is only for arrays, so the element type can come
+  from the target type (`i32[] a = new[10];`). No other type inference in v1.
+- (2026-12-29) sll error handling: fallible calls return `T?` or `void?`; `?`
+  propagates, `if (v)` and `v.error` handle, and `fail(e)` makes an error.
+  Errors that reach `void? main()` use the same alert path as runtime faults.
+- (2026-12-29) sll: drop `sv::last_error()` when errors become explicit `T?`
+  results. Classify each `sv::` call as plain or fallible when the API list is
+  written.
+- (2026-12-29) Keep the planned BASIC app as the easy path for users who do
+  not want explicit error handling in sll.
+- (2026-12-29) sll error handling choice: Go-style `(value, Error)` returns
+  check every call and need multiple returns, multi-assignment and a value on
+  error paths; `T?` with `fail(e)` avoids dummy values. Compare both before
+  recording the error design.
+- (2026-12-29) sll `T?`: keep `!` as plain `bool` not and give `T?` built-in
+  `.ok` and `.error` fields instead of letting `T?` act as a condition. This
+  avoids a second meaning for `!` and the fault on reading `.error` early.
+- (2026-12-29) SLL-DESIGN.md holds the sll design now. Decide whether
+  `AGENTS.md` and `DESIGN.md` should link it, and replace the old sll note in
+  `ROADMAP.md` when the sll plan step is added.
+- (2026-12-29) sll compiler tests: decide whether the lexer, parser, type check
+  and code generation can run as host tests (a shared crate or `cfg(test)`
+  split), because the compiler itself is a guest app.
+- (2026-12-29) sll output writer: stream the generated ELF to its file instead
+  of holding a full 256 KiB image in the compiler's 256 KiB user area.
+- (2026-12-29) sll generated apps: decide which manifest `perm` bits the
+  compiler writes for `sv::` file calls; plan step 24 tracks this.

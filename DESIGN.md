@@ -6,7 +6,7 @@ How to read this file:
 
 - **Decided** items are settled. **Proposed** items are tentative and can change.
 - Agent working notes live in `MEMORY.md`. Open ideas live in `IDEAS.md`. Older notes are in the untracked `old-docs/` folder.
-- Milestones and current status live in `ROADMAP.md`.
+- Milestones and current status live in `ROADMAP.md`. The sll language design lives in `SLL-DESIGN.md`.
 - If code and this file disagree, stop and ask. Do not guess.
 
 ## Goals
