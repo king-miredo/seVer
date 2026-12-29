@@ -271,7 +271,12 @@ as the change that makes a note stale.
   denied). Kernel `clip_set`/`clip_get` pass the caller's process slot in
   the request header, so header app word 7 is the calling app (not slot 0). File dialog hides `host` without `share` and `host/apps` without
   `install`; New folder checks the write rule.
--   Bad-input tests: `runner/tests/bad_input.rs` is an integration test. It
+-   Bad manifests and ELF files: kernel `read_manifest` and `load_elf_stream`
+  reject bad input with `AppError::BadCommand` before any process slot is
+  made active; `load_app_list` skips bad manifest folders. The bad-ELF
+  integration test mutates a valid ELF (header, phdr, flags, entry, ranges)
+  and launches bad manifests through `app_launch`.
+- Bad-input tests: `runner/tests/bad_input.rs` is an integration test. It
   builds the release kernel once, writes craft apps (a tiny RV32I assembler
   and ELF builder in the test) into `tmp/bad-input-<name>/`, then runs
   `sver --folder ... --time-limit ... kernel` with `SDL_VIDEODRIVER=dummy`
