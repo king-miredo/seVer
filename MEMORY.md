@@ -18,16 +18,12 @@ as the change that makes a note stale.
   Freebuff footer. Never push. Commit one finished, verified unit at a time.
 - Do not commit `some-thoughts-new.txt`. Keep the top part of it unchanged;
   agent text goes below the line.
-- `IDEAS.md` is append-only for agents: at the end of each turn, append short
-  ideas based on that turn, if any. An idea can be anything interesting,
-  relevant or worth keeping, including out-of-scope ideas and ideas not being
-  implemented now. It need not be a next step. Never remove or reword them.
-  The user decides. Do not ask first. It can grow without limit. Do not check
-  whether an idea is already in the plan; add it if it is even vaguely worth
-  keeping. Duplication is fine. Agreed plan items still go in `ROADMAP.md`.
-  On a question-only turn, adding an idea is allowed and is not unasked work;
-  no commit is needed that turn. The append can wait for the next docs commit
-  or get its own docs commit.
+- `IDEAS.md` is a short grouped list of open ideas for the user to decide.
+  Add an idea only when it is new and worth keeping, under the right group,
+  and merge it into an existing entry if the topic is already there. Do not
+  add a note every turn and do not use dates. Near-term follow-ups go in
+  `ROADMAP.md` open notes or `MEMORY.md`. Only the user removes or moves
+  decided entries. The old append-only file is in `old-docs/IDEAS.md`.
 - `asdf.sh`, `odd-screen-size.png`, `old-docs/`, `sll-design-doc.txt`,
   `yet-more-thoughts.txt` and `tmp/` stay untracked. User notes are not edited
   (except `some-thoughts-new.txt` below the line). Scratch files and
