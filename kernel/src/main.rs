@@ -812,8 +812,8 @@ fn handle_syscall(frame: *mut TrapFrame) {
                 .filter(|process| process.active)
                 .count() as u32,
         ),
-        CLIP_SET => window::clip_set(root_pa(state, current), arg0, arg1),
-        CLIP_GET => window::clip_get(root_pa(state, current), arg0, arg1),
+        CLIP_SET => window::clip_set(current, root_pa(state, current), arg0, arg1),
+        CLIP_GET => window::clip_get(current, root_pa(state, current), arg0, arg1),
         FRAME_MS => window::frame_ms(),
         _ => ERR_BAD_NUMBER,
     };

@@ -266,9 +266,10 @@ as the change that makes a note stale.
   own (no ABI). UI requests
   carry the app index in
   header word 7 for every request (`REQUEST_APP_WORD`); `NO_APP` or an
-  unknown index passes. Clipboard checks are in `CLIP_SET`/`CLIP_GET` and
+  unknown index passes.   Clipboard checks are in `CLIP_SET`/`CLIP_GET` and
   the text control/file dialog copy, cut and paste paths (no-op when
-  denied). File dialog hides `host` without `share` and `host/apps` without
+  denied). Kernel `clip_set`/`clip_get` pass the caller's process slot in
+  the request header, so header app word 7 is the calling app (not slot 0). File dialog hides `host` without `share` and `host/apps` without
   `install`; New folder checks the write rule.
 -   Draw lists: kernel `window::submit_draw` checks the target and every COPY
   source handle against the caller's window table (handle 0 is allowed);

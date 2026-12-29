@@ -795,7 +795,7 @@ pub(crate) fn host_info_text(name: &[u8], out: &mut [u8]) -> u32 {
 
 /// Write text from the user buffer at `ptr`, length `len`, to the host
 /// clipboard. Checks the clipboard text rules first. Returns 0 or an error.
-pub fn clip_set(root_pa: u32, ptr: u32, len: u32) -> u32 {
+pub fn clip_set(owner: usize, root_pa: u32, ptr: u32, len: u32) -> u32 {
     if len as usize > clip::TEXT_MAX {
         return ERR_BAD_COMMAND;
     }
@@ -808,7 +808,7 @@ pub fn clip_set(root_pa: u32, ptr: u32, len: u32) -> u32 {
     if text.contains(&0) || core::str::from_utf8(text).is_err() {
         return ERR_BAD_COMMAND;
     }
-    let mut words = request_header(request::CLIP_SET, 0, 0, len, 0, 0, 0);
+    let mut words = request_header(request::CLIP_SET, owner, 0, len, 0, 0, 0);
     words[REQUEST_HEADER_WORDS] = stage_addr();
     if post_and_wait(&words) == 1 {
         0
@@ -826,9 +826,9 @@ pub fn frame_ms() -> u32 {
 
 /// Read text from the host clipboard into the user buffer at `ptr`, length
 /// `len`. Returns the byte count or an error.
-pub fn clip_get(root_pa: u32, ptr: u32, len: u32) -> u32 {
+pub fn clip_get(owner: usize, root_pa: u32, ptr: u32, len: u32) -> u32 {
     let capacity = len.min(clip::TEXT_MAX as u32);
-    let mut words = request_header(request::CLIP_GET, 0, 0, capacity, 0, 0, 0);
+    let mut words = request_header(request::CLIP_GET, owner, 0, capacity, 0, 0, 0);
     words[REQUEST_HEADER_WORDS] = stage_addr();
     let reply = post_and_wait(&words);
     if is_error(reply) {
