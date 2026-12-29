@@ -107,6 +107,31 @@ as the change that makes a note stale.
   pending in the terminal until the reply ends. Terminal output only appends,
   so the busy mark is drawn in a strip at the bottom of the window surface;
   the terminal control sits above it.
+- Host TCP network bridge (plan step 12, commit `8fb5376`): registers at
+  `0x1000_0900` (`abi/src/net.rs`), ops OPEN/STATE/SEND/RECV/CLOSE,
+  `NET_APP` at `0x1000_091c`, state bits, limits. Kernel socket syscalls are
+  56-60 in `kernel/src/net.rs`; each process has 8 socket slots and closes
+  them on exit. `vm/src/hostnet.rs` has the host bridge and `vm/tests/net.rs`
+  uses `FakeNet`. Runner `TcpNet` (`runner/src/net.rs`) runs non-blocking host
+  TCP with background threads and 64 KiB buffers per direction;
+  `SharedPermissions` checks `network` on `net_open` only and returns
+  `ERR_DENIED` when `network=off`. `net_open` returns 0 while the Allow/Deny
+  prompt is open; the runner returns to the main loop as soon as the prompt
+  closes (`if !ui.has_perm_prompt() { continue; }` in the ask branch of
+  `runner/src/main.rs`) so the answer applies at once. `network=on|off` is a
+  `settings` key (default on), `sver_vm::settings::network_enabled`,
+  `Settings.network: bool`, and the Settings Apps page check box id 74 writes
+  it on Keep. C header `programs/c/app/include/sver_net.h`, example
+  `programs/c/net-app/` (connects to `127.0.0.1:7000`, manifest
+  `perm=network`). Xvfb check: prompt buttons at root coords Allow `(560, 414)`,
+  Deny `(624, 414)`; permissions file lines `net-app=network` (allow) and
+  `net-app=` (deny).
+- Kernel boot stack: `BOOT_STACK` is 16 KiB. In `kernel_main` do not build
+  large values as stack temporaries: `window::init()` once did
+  `*table = Table::new()`; `Table` is `[Window; 32]` (532 bytes each,
+  17,024 bytes total), which overflowed the stack. Reset the table in place
+  instead. Kernel stack overflow shows as random corrupt tables or a bad
+  head, not a clean trap.
 - `scripts/spin-check.sh` is the busy-guest redraw check: it builds a spinning
   test app (`tmp/spin-app`), boots it with Editor in `tmp/spin-vol`, drags the
   Editor title bar with `xdotool` on `${SVER_DISPLAY:-:97}` and fails unless

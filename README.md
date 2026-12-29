@@ -26,8 +26,9 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `programs/demo/` - draw-engine and input demo. Shows text, Japanese glyphs, shapes, scaled sprites, key echo and the mouse position.
   - `programs/c/` - C runtime (startup code, headers, support functions) for
     bare-metal programs in `programs/c/hello/` and for desktop apps, with
-    `programs/c/app/`, the `programs/c/hello-app/` and `programs/c/theme-app/`
-    examples and `programs/c/ustm-chat/` (the USTM-1 language model chat app).
+    `programs/c/app/`, the `programs/c/hello-app/`, `programs/c/theme-app/` and
+    `programs/c/net-app/` examples and `programs/c/ustm-chat/` (the USTM-1
+    language model chat app).
 
 ## The VM
 
@@ -85,6 +86,7 @@ Device map:
 | `0x1000_060C` | Millisecond clock low | 32-bit load: monotonic host milliseconds, low word |
 | `0x1000_0610` | Millisecond clock high | 32-bit load: monotonic host milliseconds, high word |
 | `0x1000_0700` | UI channel registers | 32-bit registers, see below |
+| `0x1000_0900` | Host network bridge | 32-bit registers, see below |
 | `0x2000_0000` | Framebuffer | 8, 16 or 32-bit load/store, any alignment |
 
 The addresses live in `sver-abi`, so the VM and programs cannot drift apart.
@@ -197,6 +199,36 @@ delete. The kernel file syscalls (`file_open`, `file_read`, `file_write`,
 `file_close`, `file_stat`, `file_list`, `file_create`, `file_delete`) use this
 bridge. `sver_abi::file` has the register, op, kind and error constants plus
 list record helpers. `sver_abi::syscall` has the user wrappers.
+
+Host network bridge registers at `0x1000_0900`, 32-bit access only:
+
+| Offset | Register | Use |
+| --- | --- | --- |
+| `+0x00` | `OP` | Write: operation code |
+| `+0x04` | `ARG0` | Write: operation argument 0 |
+| `+0x08` | `ARG1` | Write: operation argument 1 |
+| `+0x0C` | `ARG2` | Write: operation argument 2 |
+| `+0x10` | `ARG3` | Write: operation argument 3 |
+| `+0x14` | `GO` | Write 1 to run the operation |
+| `+0x18` | `RESULT` | Read: value or `ERR_*` from the last operation |
+| `+0x1C` | `APP` | Write: app table index for the next operation, or `NO_APP` |
+
+Operations: 1 open (host address, byte length and port; returns a handle, 0
+while the permission prompt is open, or `ERR_*`), 2 state (handle; returns the
+state bits), 3 send (handle, data address, count), 4 recv (handle, buffer
+address, count), 5 close (handle). The host resolves names and moves bytes in
+the background. Limits: host name or address 255 bytes, port 1 to 65535, 4096
+bytes per send or receive, 16 open connections and 64 KiB host buffers per
+direction. State bits: 1 connecting, 2 open, 4 end of peer stream, 8 error, 16
+readable, 32 writable. The kernel socket syscalls are `net_open` (56),
+`net_state` (57), `net_send` (58), `net_recv` (59) and `net_close` (60); each
+process has 8 socket descriptors and they close on exit. `net_open` needs the
+`network` capability and the global `network=on` settings key (default `on`;
+the Settings Apps page has a check box). An untrusted app with `perm=network`
+and no answer gets the Allow/Deny prompt on its first open; Deny or
+`network=off` gives `ERR_DENIED`. `sver_abi::net` has the registers, op codes,
+state bits and limits; `programs/c/app/include/sver_net.h` has the C wrappers.
+The example `programs/c/net-app/` uses the bridge.
 
 ## Runner
 
@@ -432,7 +464,8 @@ calls, like the Rust apps. `programs/c/app/` holds its runtime and headers:
 - `include/sver.h` includes `sver_syscall.h` (ecall wrapper, call numbers,
 errors and event numbers), `sver_app.h` (console, process, launch, display),
 `sver_window.h` (windows, controls, dialogs, menu bar), `sver_input.h` (key event
-decoding), `sver_draw.h` (draw list builder) and `sver_file.h` (file calls).
+decoding), `sver_draw.h` (draw list builder), `sver_file.h` (file calls) and
+`sver_net.h` (TCP socket calls).
 - `include/sver_syscall.h` defines `sver_str`, a pointer and byte length.
 - `app_crt0.S` sets a 16 KiB stack in `.bss`, clears `.bss`, calls `main` and
 exits through system call 1 with the return value of `main`.
@@ -453,6 +486,20 @@ make -C programs/c/hello-app
 mkdir -p /tmp/sver-c-apps
 ./target/release/sver app install --folder /tmp/sver-c-apps programs/c/hello-app
 ./target/release/sver --folder /tmp/sver-c-apps --run hello-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The example `programs/c/net-app/` uses plain TCP through the host network
+bridge. It connects to `127.0.0.1:7000`, sends `hello from severnet\n` and
+logs received bytes in a terminal. Its manifest asks for `perm=network`, so
+the first run shows the Allow/Deny prompt. Start a TCP server on port 7000
+first, for example `nc -l 127.0.0.1 7000` or a small Python server. Build and
+install it:
+
+```sh
+make -C programs/c/net-app
+mkdir -p /tmp/sver-c-apps
+./target/release/sver app install --folder /tmp/sver-c-apps programs/c/net-app
+./target/release/sver --folder /tmp/sver-c-apps --run net-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is
@@ -658,8 +705,8 @@ to start it. Click an app again to start another copy. Use `--run <app>`
 (repeatable) to start apps at boot for debug and tests; boot apps start
 first. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color`, `ramp=rrggbb,rrggbb[,rrggbb]`, `width=N`,
-`height=N` and `scale=N`) and sets the screen size, scale, mode and palette
-before apps start; a missing or bad file means 640x360 at scale 1, gray mode
+`height=N`, `scale=N` and `network=on|off`) and sets the screen size, scale,
+mode and palette before apps start; a missing or bad file means 640x360 at scale 1, gray mode
 and a black-to-white palette. `--color` and `--gray` override the mode for one
 run without changing the file. Settings has one window with four pages. The
 `Display`, `Desktop & Theme`, `Apps` and `About` buttons at the top switch
@@ -673,8 +720,11 @@ mode, so the active mode is easy to see. The `Desktop & Theme` page has a
 theme list filled from the folders in `themes/` with `(none)` first, and
 fields for the desktop color, border width, title bar height, task bar height
 and the other theme color keys. Color fields take a gray level 0 to 15 or six
-hex digits. The `Apps` page lists installed apps with their id and requested
-`perm` names; it is read-only until capabilities exist. The `About` page shows
+hex digits. The `Apps` page lists installed apps with their id, requested `perm` names and
+the answer from the `permissions` file. `Allow` and `Deny` write the answer
+for the selected app. The page also has an `Allow network access (all apps)`
+check box for the global `network` key (`on` or `off`); `Keep` saves it. The
+`About` page shows
 the seVer version, screen facts, RAM size, process slots and host screen size.
 `Preview` shows the palette, desktop, theme colors, sizes and theme folder art
 for 10 seconds and then the kernel restores the saved values. Edits during a

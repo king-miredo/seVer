@@ -11,18 +11,19 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Current status (2026-12-29)
 
-- Runner, VM, kernel and apps work. Tests: 136 runner, 3 bad-input and 2
-  user-memory kernel integration, 32 ABI, 9 VM, 7 file and 51 machine suites
-  pass. The desktop has windows, a task bar, controls, dialogs, the F1
-  launcher and the `seVer` menu.
+- Runner, VM, kernel and apps work. Workspace tests pass, including the host
+  TCP network bridge tests (ABI, VM, runner and kernel integration). The
+  desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
+  `seVer` menu.
 - Milestone 11 (usability plan) items 1-7 and 9 are done. Plan steps 1 (F1
   launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
   (terminal control and focus fixes), 6 (bitmap themes), 8 (Settings pages),
-  14 (host redraw) and 15 (USTM-1 Chat polish) are done. Plan step 7 (window
-  menu and zoom) is deferred. The priority order is at steps 17/18 (C runtime
-  and RVC) now: plan steps 9 (capabilities), 10 (bad-input pass) and 16 (user
-  memory on demand) are done, then steps 20-24 (sll), then steps 11-13 and
-  step 19 (speed).
+  9 (capabilities), 10 (bad-input pass), 14 (host redraw), 15 (USTM-1 Chat
+  polish) and 16 (user memory on demand) are done. Plan step 12 is in
+  progress: the host TCP network bridge is done and the OpenAI-compatible LLM
+  client app is next. Plan step 7 (window menu and zoom) is deferred. After
+  the LLM client app come step 13 (Archaic browser port), then steps 17/18 (C
+  runtime and RVC), steps 20-24 (sll), steps 11 and 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -104,7 +105,7 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 - [x] Fixed clockspeed mode.
 - [x] USTM-1 Chat: C port of the 155,472-parameter tsundere model (`programs/c/ustm-chat/`) with a terminal window, `/reset`, `/greedy` and `/quit`; raised the user area to 256 KiB and added C soft-float routines. Verified by the parity probe (greedy match for all 4 reference prompts), the C build, `build-all-image.sh` and Xvfb runs.
-- [ ] Networking through the host (see agreed plan step 12), RSS/Atom feed reader.
+- [~] Networking through the host (plan step 12): the host TCP network bridge is done; the OpenAI-compatible LLM client app and RSS/Atom feed reader remain.
 - [ ] Graphics editor, tracker app (after sound), sampler audio, drag and drop from the host, UDP and HTTP helpers, bare metal.
 
 ### 11. Usability plan (decided 2026-12-23) - in progress
@@ -141,7 +142,7 @@ Step 7 stays deferred. Step numbers do not change.
 - [x] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission. Six capabilities (`files`, `share`, `clipboard`, `network`, `sound`, `install`), trusted stock ids, host checks for clipboard and path operations, `permissions` answers file, modal Allow/Deny prompt (UI request, clipboard shortcuts, file operations), and the Settings Apps page with Allow/Deny. No ABI change in the last unit; earlier unit added app table perm word, `FILE_APP` and C header updates. Verified by tests, builds, image build and Xvfb runs.
 - [x] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app. Draw-list and COPY source surface checks, kernel tests in `runner/tests/bad_input.rs` that boot the real kernel with crafted apps for bad pointers, bad manifests, bad ELF files, illegal instructions and bad accesses, and a kernel trap path that kills only the faulting app (exit code `0xFFFF_FF00`). Verified by VM and integration tests, kernel and runner builds, the image build and a smoke boot.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after sll step 20 (the first hello-window program).
-- [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
+- [~] 12. Network bridge, then the OpenAI-compatible LLM client app. The host TCP network bridge is done: plain TCP socket syscalls 56-60 (`net_open`, `net_state`, `net_send`, `net_recv`, `net_close`), host bridge registers at `0x1000_0900`, `network` capability check on `net_open` with the Allow/Deny prompt, global `network=on|off` settings key with a check box on the Settings Apps page, the C headers and the `programs/c/net-app/` example. Verified by ABI, VM (FakeNet), runner and kernel tests, kernel and C builds, and an Xvfb run of `net-app` against a local TCP server (stored grant, Allow and Deny). The OpenAI-compatible LLM client app is not started.
 - [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
 - [x] 14. Host redraw while an app is busy: show due frames at each frame deadline on every runner loop path (UI wake and step limit, not only guest idle); host input marks the screen dirty; kernel `window_present` requests a frame. The spinning-app check is `scripts/spin-check.sh`. Verified by runner tests, the Xvfb drag check (0 changed pixels before the fix) and the image build.
 - [x] 15. USTM-1 Chat polish: intro/help text that says what USTM-1 is (155,472-parameter toy tsundere language model, runs wholly on the guest CPU, can be wrong; commands `/reset`, `/greedy`, `/quit`; Esc stops a reply); a busy mark drawn in a bottom window strip while generating; events checked between tokens so Close exits and Esc stops a reply; tokens stream as they arrive. App README updated. Verified by the C build and an Xvfb run (help text, streaming, busy mark, Esc, Close).
@@ -171,4 +172,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: steps 17/18 (shared C runtime, then RVC), then steps 20-24 (sll), then steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: finish step 12 with the OpenAI-compatible LLM client app, then step 13 (Archaic browser port), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
