@@ -214,11 +214,17 @@ impl Machine {
     /// `steps` in the result counts the instructions run by this call only.
     pub fn run(&mut self, max_steps: u64) -> Result<RunResult, Trap> {
         let mut steps = 0;
+        let mut user_steps = self.user_steps;
+        let mut kernel_steps = self.kernel_steps;
         loop {
             if let Some(code) = self.bus.halted() {
+                self.user_steps = user_steps;
+                self.kernel_steps = kernel_steps;
                 return Ok(RunResult::Halted { code, steps });
             }
             if steps >= max_steps {
+                self.user_steps = user_steps;
+                self.kernel_steps = kernel_steps;
                 return Ok(RunResult::StepLimit { steps });
             }
             if let Some(code) = self.cpu.pending_interrupt(&self.bus) {
@@ -228,26 +234,35 @@ impl Machine {
                     tval: 0,
                 };
                 if !self.cpu.enter_trap(trap, true) {
+                    self.user_steps = user_steps;
+                    self.kernel_steps = kernel_steps;
                     return Err(trap);
                 }
                 continue;
             }
-            if self.cpu.privilege == Privilege::User {
-                self.user_steps += 1;
+            let in_user = self.cpu.privilege == Privilege::User;
+            if in_user {
+                user_steps += 1;
             } else {
-                self.kernel_steps += 1;
+                kernel_steps += 1;
             }
             match self.cpu.step(&mut self.bus) {
                 Ok(outcome) => {
                     steps += 1;
                     self.bus.tick();
                     if self.bus.take_frame() {
+                        self.user_steps = user_steps;
+                        self.kernel_steps = kernel_steps;
                         return Ok(RunResult::Presented { steps });
                     }
                     if self.bus.take_ui_wake() {
+                        self.user_steps = user_steps;
+                        self.kernel_steps = kernel_steps;
                         return Ok(RunResult::UiWake { steps });
                     }
                     if outcome == StepOutcome::Wait {
+                        self.user_steps = user_steps;
+                        self.kernel_steps = kernel_steps;
                         return Ok(RunResult::Idle { steps });
                     }
                 }
@@ -259,6 +274,8 @@ impl Machine {
                         tval: exception.tval,
                     };
                     if !self.cpu.enter_trap(trap, false) {
+                        self.user_steps = user_steps;
+                        self.kernel_steps = kernel_steps;
                         return Err(trap);
                     }
                 }

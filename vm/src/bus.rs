@@ -744,27 +744,32 @@ impl Bus {
     }
 
     /// Exit code set by a store to `HALT_ADDR`, if the machine has halted.
+    #[inline]
     pub fn halted(&self) -> Option<u8> {
         self.halted
     }
 
     /// True once after a store to `DISPLAY_PRESENT`.
+    #[inline]
     pub fn take_frame(&mut self) -> bool {
         std::mem::take(&mut self.frame_pending)
     }
 
     /// True once after a store to `UI_DOORBELL`. The host must service the UI
     /// channel, but no frame is shown unless the UI service asks for one.
+    #[inline]
     pub fn take_ui_wake(&mut self) -> bool {
         std::mem::take(&mut self.ui_wake_pending)
     }
 
     /// Advance the timer by one tick. The VM calls this after each instruction.
+    #[inline]
     pub fn tick(&mut self) {
         self.timer.mtime = self.timer.mtime.wrapping_add(1);
     }
 
     /// True while the timer interrupt should be pending (`mtime >= mtimecmp`).
+    #[inline]
     pub fn timer_pending(&self) -> bool {
         self.timer.mtime >= self.timer.mtimecmp
     }
