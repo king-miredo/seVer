@@ -9,7 +9,7 @@ CC := $(CROSS)-gcc
 endif
 
 CFLAGS := -march=rv32im -mabi=ilp32 -mcmodel=medlow -msmall-data-limit=0 \
-          -O2 -ffreestanding -fno-pic -fno-builtin -fno-tree-loop-distribute-patterns \
+          -O3 -ffreestanding -fno-pic -fno-builtin -fno-tree-loop-distribute-patterns \
           -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 CPPFLAGS := -I../app/include -Iinclude -Ic_engine -Inative
 LDFLAGS := -nostdlib -static -no-pie -T ../../../apps/app.ld \

@@ -132,3 +132,12 @@ turn.
   or Q15 approximation, replace `sqrtf` Newton steps with an integer inverse
   sqrt, and keep `kda_s` and the KDA updates in Q15 fixed point. Check the
   48-token greedy output against the current build after the change.
+- (2026-12-28) USTM-1 FP variant: make `cs_sample` fixed-point too. The
+  current default-temperature path still uses float ops and `expf`; it costs
+  about 7 ms extra per token against greedy.
+- (2026-12-28) USTM-1 FP variant: pre-convert `cs_fp16_params` to a Q15 table
+  in ROM (or a generated source) instead of calling `fp16_to_q15` per weight;
+  the user said ROM space is not a concern.
+- (2026-12-28) Keep a host build of the guest probe in `tmp/` (or a small
+  script) so engine math changes can be checked in milliseconds before the
+  slower guest build.

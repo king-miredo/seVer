@@ -31,4 +31,6 @@ The intro text says what USTM-1 is and lists the commands. Tokens stream into
 the terminal as the model makes them. A strip at the bottom of the window
 shows a moving block and `Generating - Esc stops` while a reply runs; the
 strip is empty when idle. The app checks window events between tokens, so
-Close and Esc act between tokens. One token takes about 0.7 seconds in the VM.
+Close and Esc act between tokens. On the development host one token takes
+about 0.3 seconds in the VM. The fixed-point copy in `programs/c/ustm-chat-fp/`
+takes about 0.04 seconds per token.

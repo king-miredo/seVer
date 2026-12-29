@@ -33,8 +33,11 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
   `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
   matching the reference. It needed a 256 KiB user area (64 pages) and a small
-  C soft-float library (`softfloat.c`). `programs/c/ustm-chat-fp/` is a copy
-  for the fixed-point speed experiment; `build-all-image.sh` installs both.
+  C soft-float library (`softfloat.c`). `programs/c/ustm-chat-fp/` is the
+  fixed-point speed copy (Q15 math, integer `expf`/`sqrtf`, `-O3`);
+  `build-all-image.sh` installs both. The fixed-point probe keeps the four
+  reference greedy replies and takes about 37 ms per token (about 27 tokens/s)
+  on the development host, against about 297 ms per token for the original.
 - Milestones 1-6 are done. Sound is not started. Pi Zero runs wait until the
   user connects the board; a Pi 4 is the easier slower test host for
   performance analysis in the meantime.
@@ -140,7 +143,7 @@ change.
 - [x] 16. User memory on demand: allocate and zero user pages on first use instead of reserving all 64 pages per process at load; share clean read-only app pages. Thirty-two large apps no longer reserve 8 MiB. Keep the 256 KiB user area for now. Read-only image pages come from a shared cache keyed by app table entry, writable file-backed pages are private at load, and writable zero pages (BSS and stack) fault in on first user or kernel touch. Tests: `runner/tests/user_memory.rs` checks 40 BSS pages are not reserved, three touches cost three pages, and a second copy of an app allocates no text pages. Verified by runner integration tests, kernel and runner builds, the image build and a smoke boot.
 - [ ] 17. Shared C app runtime and build support: one checked-in runtime for RV32IM(C) with soft-float, math and string helpers; one Makefile include or `sver app build` support for C folders, so apps do not copy `softfloat.c`. Core seVer apps stay in Rust. `build-all-image.sh` skips C apps when the cross compiler is missing (done). Verified by C example builds and the image build with and without the compiler.
 - [ ] 18. Compressed instructions (RVC): decode RV32C for user and supervisor code (RV32 I+M+C, no A/F/D); add CPU tests and switch C flags to `rv32imc`. rustc has the `riscv32imc-unknown-none-elf` target; switch the Rust kernel and apps from `riscv32i-unknown-none-elf` and update the hardcoded target paths (`runner/src/app.rs`, scripts, docs). The `riscv32imac-unknown-none-elf` target exists but needs A, which is not planned. The host libgcc archive is `rv32imac` and uses A atomics, so the shared C runtime still stays. Update docs, headers and examples. Verified by VM tests, Rust and C builds.
-- [ ] 19. Speed pass: target over 2 tokens/s for USTM-1 uncapped on the development host (about 1.4 tokens/s, 0.7 s per token before the pass). Interpreter work done (2026-12-28): RAM-first bus fast path, software TLB, PC instruction cache, thin step loop. Measured: a bare guest loop runs at about 101M instructions/s and a paged user loop at about 89M (were about 34M and 20M); a thin LTO release profile was slower and dropped. Still open: measure USTM-1 tokens/s, keep model parity and the 4M stock-app budget, and time on a Pi 4 when available. Verified by stats and the parity probe.
+- [ ] 19. Speed pass: target over 2 tokens/s for USTM-1 uncapped on the development host (about 1.4 tokens/s, 0.7 s per token before the pass). Interpreter work done (2026-12-28): RAM-first bus fast path, software TLB, PC instruction cache, thin step loop. Measured: a bare guest loop runs at about 101M instructions/s and a paged user loop at about 89M (were about 34M and 20M); a thin LTO release profile was slower and dropped. Still open: measure the original app tokens/s, keep model parity and the 4M stock-app budget, and time on a Pi 4 when available. The fixed-point copy (2026-12-28) keeps all four reference greedy replies and runs at about 37 ms per token in the guest probe (about 8x the original); the original stays the reference. Verified by stats and the parity probe.
 
 Open notes (not scheduled as steps):
 

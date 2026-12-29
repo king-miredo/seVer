@@ -2,10 +2,36 @@
 #include <math.h>
 #include <string.h>
 
+/* Fixed-point variant. All activations, weights-side values and KDA state
+   are signed Q15 in int32_t (1.0 = 32768). GQA KV words pack two Q11 int16
+   values (K in the upper half, V in the lower half). The Q15 math avoids the
+   software float routines for nearly all of the per-token work. */
+
 /* 2 * E2M1 integer LUT (nibble 0..7 = +, nibble 8..15 = -) */
 static const int8_t E2M1_X2[16] = {
     0,  1,  2,  3,  4,  6,  8, 12,
     0, -1, -2, -3, -4, -6, -8,-12
+};
+
+/* round((2^(i/256) - 1) * 32768) for the fractional part of exp2. */
+static const uint16_t EXP2_LUT[257] = {
+    0, 89, 178, 267, 357, 447, 537, 627, 718, 808, 899, 991, 1082, 1174, 1266, 1358,
+    1451, 1544, 1637, 1730, 1823, 1917, 2011, 2106, 2200, 2295, 2390, 2485, 2581, 2677, 2773, 2869,
+    2966, 3063, 3160, 3257, 3355, 3453, 3551, 3649, 3748, 3847, 3947, 4046, 4146, 4246, 4346, 4447,
+    4548, 4649, 4750, 4852, 4954, 5056, 5159, 5262, 5365, 5468, 5572, 5676, 5780, 5885, 5989, 6095,
+    6200, 6306, 6412, 6518, 6624, 6731, 6838, 6946, 7053, 7161, 7269, 7378, 7487, 7596, 7705, 7815,
+    7925, 8036, 8146, 8257, 8368, 8480, 8592, 8704, 8816, 8929, 9042, 9155, 9269, 9383, 9497, 9612,
+    9727, 9842, 9958, 10073, 10190, 10306, 10423, 10540, 10657, 10775, 10893, 11012, 11130, 11249, 11369, 11488,
+    11608, 11729, 11849, 11970, 12091, 12213, 12335, 12457, 12580, 12703, 12826, 12950, 13074, 13198, 13323, 13448,
+    13573, 13699, 13825, 13951, 14078, 14205, 14332, 14460, 14588, 14716, 14845, 14974, 15103, 15233, 15363, 15494,
+    15625, 15756, 15887, 16019, 16152, 16284, 16417, 16551, 16684, 16818, 16953, 17088, 17223, 17358, 17494, 17631,
+    17767, 17904, 18042, 18179, 18317, 18456, 18595, 18734, 18874, 19014, 19154, 19295, 19436, 19578, 19720, 19862,
+    20005, 20148, 20291, 20435, 20579, 20724, 20869, 21014, 21160, 21306, 21453, 21600, 21747, 21895, 22043, 22192,
+    22341, 22490, 22640, 22790, 22941, 23092, 23244, 23395, 23548, 23700, 23854, 24007, 24161, 24315, 24470, 24625,
+    24781, 24937, 25093, 25250, 25408, 25565, 25723, 25882, 26041, 26200, 26360, 26521, 26681, 26843, 27004, 27166,
+    27329, 27492, 27655, 27819, 27983, 28148, 28313, 28479, 28645, 28811, 28978, 29146, 29313, 29482, 29651, 29820,
+    29989, 30160, 30330, 30501, 30673, 30845, 31017, 31190, 31364, 31538, 31712, 31887, 32062, 32238, 32414, 32591,
+    32768
 };
 
 /* Strictly 32-bit aligned zero & copy helpers (100% safe on SH7305 PRAM0!) */
@@ -22,96 +48,167 @@ static void u32_copy(void *dst, const void *src, size_t n_bytes) {
     for (size_t i = 0; i < n; i++) d[i] = s[i];
 }
 
-/* Fast exact 2^exp via IEEE-754 exponent bits */
-static inline float fast_exp2_i(int exp) {
-    if (exp < -126) return 0.0f;
-    if (exp > 127)  exp = 127;
-    union { uint32_t u; float f; } v;
-    v.u = (uint32_t)(exp + 127) << 23;
+static int clz32(uint32_t x) {
+    int n = 0;
+    if (x == 0u) return 32;
+    if ((x & 0xffff0000u) == 0u) { n += 16; x <<= 16; }
+    if ((x & 0xff000000u) == 0u) { n += 8; x <<= 8; }
+    if ((x & 0xf0000000u) == 0u) { n += 4; x <<= 4; }
+    if ((x & 0xc0000000u) == 0u) { n += 2; x <<= 2; }
+    if ((x & 0x80000000u) == 0u) n += 1;
+    return n;
+}
+
+static uint32_t isqrt64(uint64_t n) {
+    uint64_t res = 0;
+    uint64_t bit = 1ull << 62;
+    while (bit > n) bit >>= 2;
+    while (bit != 0) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (uint32_t)res;
+}
+
+/* Q15 int32 -> float without software float instructions. */
+static float q15_to_f32(int32_t q) {
+    union { float f; uint32_t u; } v;
+    if (q == 0) { v.u = 0u; return v.f; }
+    uint32_t sign = q < 0 ? 0x80000000u : 0u;
+    uint32_t mag = q < 0 ? (uint32_t)(-(int64_t)q) : (uint32_t)q;
+    int bits = 32 - clz32(mag);
+    int exp = 127 + bits - 1 - 15;
+    uint32_t sig;
+    if (bits <= 24) {
+        sig = mag << (24 - bits);
+    } else {
+        int sh = bits - 24;
+        sig = mag >> sh;
+        uint32_t rem = mag & ((1u << sh) - 1u);
+        uint32_t half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (sig & 1u) != 0u)) sig++;
+        if (sig == (1u << 24)) { sig >>= 1; exp++; }
+    }
+    if (exp <= 0) { v.u = sign; return v.f; }
+    if (exp >= 255) { v.u = sign | 0x7f800000u; return v.f; }
+    v.u = sign | ((uint32_t)exp << 23) | (sig & 0x7fffffu);
     return v.f;
 }
 
-/* Portable IEEE-754 FP16 <-> FP32 conversion */
-static inline float fp16_to_f32(uint16_t h) {
-    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
-    uint32_t exp  = (h >> 10) & 0x1Fu;
-    uint32_t mant = h & 0x03FFu;
-    union { uint32_t u; float f; } v;
-    if (exp == 0) {
-        if (mant == 0) { v.u = sign; return v.f; }
-        exp = 127 - 14;
-        while ((mant & 0x0400u) == 0) { mant <<= 1; exp--; }
-        mant &= 0x03FFu;
-        v.u = sign | (exp << 23) | (mant << 13);
-        return v.f;
-    } else if (exp == 31) {
-        v.u = sign | 0x7F800000u | (mant << 13);
-        return v.f;
+/* IEEE-754 FP16 -> Q15 int32 (no float instructions). */
+static inline int32_t fp16_to_q15(uint16_t h) {
+    int sign = (h >> 15) & 1;
+    int e = (h >> 10) & 0x1f;
+    int mant = h & 0x3ff;
+    int32_t q;
+    if (e == 0) {
+        if (mant == 0) return 0;
+        q = (mant + 256) >> 9;
+    } else if (e == 31) {
+        q = 0x7fffffff;
+    } else {
+        int sh = e - 10;
+        int32_t sig = 1024 + mant;
+        if (sh >= 0) {
+            if (sh > 15) q = 0x7fffffff;
+            else q = sig << sh;
+        } else {
+            int r = -sh;
+            q = (sig + (1 << (r - 1))) >> r;
+        }
     }
-    v.u = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
-    return v.f;
+    return sign ? -q : q;
 }
 
-static inline uint16_t f32_to_fp16(float f) {
-    union { uint32_t u; float f; } v;
-    v.f = f;
-    uint32_t x = v.u;
-    uint16_t sign = (uint16_t)((x >> 16) & 0x8000u);
-    int32_t exp = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
-    uint32_t mant = x & 0x007FFFFFu;
-    if (exp <= 0) {
-        if (exp < -10) return sign;
-        mant = (mant | 0x00800000u) >> (1 - exp);
-        return (uint16_t)(sign | ((mant + 0x00001000u) >> 13));
-    } else if (exp >= 31) {
-        return (uint16_t)(sign | 0x7BFFu);
-    }
-    uint32_t rounded = mant + 0x00001000u;
-    if (rounded & 0x00800000u) {
-        rounded = 0;
-        exp++;
-        if (exp >= 31) return (uint16_t)(sign | 0x7BFFu);
-    }
-    return (uint16_t)(sign | ((uint32_t)exp << 10) | (rounded >> 13));
+static inline int32_t qmul(int32_t a, int32_t b) {
+    return (int32_t)(((int64_t)a * b + 16384) >> 15);
 }
 
-static inline float fast_sigmoid(float x) {
-    if (x > 16.0f) return 1.0f;
-    if (x < -16.0f) return 0.0f;
-    return 1.0f / (1.0f + expf(-x));
+/* exp(x) scaled by 32768, for x in [-10.5, 10.5] (Q15 input). */
+static int32_t qexp_q15(int32_t xq) {
+    if (xq <= -11 * 32768) return 0;
+    if (xq > 10 * 32768) xq = 10 * 32768;
+    int32_t t = (int32_t)(((int64_t)xq * 12102203) >> 23); /* x / ln2, Q15 */
+    int k = t >> 15;
+    int32_t frac = t & 32767;
+    int idx = frac >> 7;
+    int rem = frac & 127;
+    uint32_t lo = EXP2_LUT[idx];
+    uint32_t hi = EXP2_LUT[idx + 1];
+    int32_t m = 32768 + (int32_t)lo + (int32_t)(((hi - lo) * (uint32_t)rem) >> 7);
+    if (k >= 0) {
+        if (k >= 16) return 0x7fffffff;
+        return (int32_t)((uint32_t)m << k);
+    } else {
+        int s = -k;
+        if (s >= 16) return 0;
+        return (m + (1 << (s - 1))) >> s;
+    }
 }
 
-static inline float fast_silu(float x) { return x * fast_sigmoid(x); }
-static inline float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+static inline int32_t q_sigmoid(int32_t xq) {
+    if (xq >= 10 * 32768) return 32768;
+    if (xq <= -10 * 32768) return 0;
+    int32_t e = qexp_q15(-xq);
+    uint32_t denom = (uint32_t)(32768 + e);
+    return (int32_t)(0x40000000u / denom);
+}
 
-/* Per-token symmetric INT8 activation quantization */
-static float quantize_act_i8(const float *x, int n, int8_t *xq) {
-    float amax = 1e-8f;
+static inline int32_t q_silu(int32_t x) {
+    return (int32_t)(((int64_t)x * q_sigmoid(x) + 16384) >> 15);
+}
+
+/* 1 / sqrt(ss / (2^shift * 2^30)), returned in Q15. ss is the raw sum of
+   squared Q15 values (so ss/2^shift = mean * 2^30, and its square root is
+   sqrt(mean) * 2^15). The callers use n = 1, 16 or 64, so a shift avoids a
+   64-bit division. */
+static int32_t q_inv_sqrt(int64_t ss, int shift) {
+    uint64_t v = (uint64_t)ss >> shift;
+    if (v == 0) v = 1;
+    uint32_t sq = isqrt64(v);
+    if (sq == 0) return 0x7fffffff;
+    return (int32_t)(0x40000000u / sq);
+}
+
+/* Per-token symmetric INT8 activation quantization from Q15. */
+static int32_t quantize_act_i8(const int32_t *x, int n, int8_t *xq) {
+    int32_t amax = 1;
     for (int i = 0; i < n; i++) {
-        float a = x[i] < 0.0f ? -x[i] : x[i];
+        int32_t a = x[i] < 0 ? -x[i] : x[i];
         if (a > amax) amax = a;
     }
-    float scale = amax / 127.0f;
-    float inv_s = 127.0f / amax;
+    uint32_t inv = (uint32_t)((127u * 8388608u) / (uint32_t)amax);
     for (int i = 0; i < n; i++) {
-        float v = x[i] * inv_s;
-        int q = (int)(v >= 0.0f ? (v + 0.5f) : (v - 0.5f));
-        if (q > 127) q = 127;
-        if (q < -127) q = -127;
+        int32_t q;
+        if (inv == 0u) {
+            q = x[i] > 0 ? 127 : (x[i] < 0 ? -127 : 0);
+        } else {
+            int64_t v = (int64_t)x[i] * (int64_t)inv;
+            q = (int32_t)((v + 4194304) >> 23);
+            if (q > 127) q = 127;
+            if (q < -127) q = -127;
+        }
         xq[i] = (int8_t)q;
     }
-    return scale;
+    return amax;
 }
 
-/* Native W4A8 MXFP4 Matrix-Vector Multiply (pure integer inner loop!) */
-static void mxfp4_matvec(float *out, const float *x, int blk_off, int out_dim, int in_dim) {
+/* Native W4A8 MXFP4 Matrix-Vector Multiply, output Q15. */
+static void mxfp4_matvec(int32_t *out, const int32_t *x, int blk_off, int out_dim, int in_dim) {
     int8_t xq[CS_D_FF];
-    float x_scale = quantize_act_i8(x, in_dim, xq);
+    int32_t amax = quantize_act_i8(x, in_dim, xq);
+    /* S ~= amax * 32768 / 127, so acc * S >> (15 - k) is Q15 output. */
+    int64_t S = ((int64_t)amax * 66052 + 128) >> 8;
     int n_blks_per_row = in_dim >> 5;
 
     int blk = blk_off;
     for (int r = 0; r < out_dim; r++) {
-        float row_sum = 0.0f;
+        int64_t row_sum = 0;
         for (int b = 0; b < n_blks_per_row; b++, blk++) {
             const uint8_t *p = cs_mxfp4_nib + (blk << 4);
             const int8_t *xb = xq + (b << 5);
@@ -121,63 +218,134 @@ static void mxfp4_matvec(float *out, const float *x, int blk_off, int out_dim, i
                 acc += (int32_t)xb[k * 2]     * (int32_t)E2M1_X2[byte & 0x0Fu];
                 acc += (int32_t)xb[k * 2 + 1] * (int32_t)E2M1_X2[byte >> 4];
             }
-            row_sum += (float)acc * fast_exp2_i((int)cs_mxfp4_exp[blk] - 1);
+            int kexp = (int)cs_mxfp4_exp[blk] - 1;
+            int sh = 15 - kexp;
+            int64_t t = (int64_t)acc * S;
+            row_sum += (t + (1ll << (sh - 1))) >> sh;
         }
-        out[r] = row_sum * x_scale;
+        out[r] = (int32_t)row_sum;
     }
 }
 
-static void mxfp4_matvec_emb_proj_t(float *out, const float *x) {
+/* Final logits: same matvec but writes float logits directly. */
+static void mxfp4_logits(float *out, const int32_t *x, int blk_off, int out_dim, int in_dim) {
+    int8_t xq[CS_D_EMB];
+    int32_t amax = quantize_act_i8(x, in_dim, xq);
+    int64_t S = ((int64_t)amax * 66052 + 128) >> 8;
+    int n_blks_per_row = in_dim >> 5;
+
+    int blk = blk_off;
+    for (int r = 0; r < out_dim; r++) {
+        int64_t row_sum = 0;
+        for (int b = 0; b < n_blks_per_row; b++, blk++) {
+            const uint8_t *p = cs_mxfp4_nib + (blk << 4);
+            const int8_t *xb = xq + (b << 5);
+            int32_t acc = 0;
+            for (int k = 0; k < 16; k++) {
+                uint8_t byte = p[k];
+                acc += (int32_t)xb[k * 2]     * (int32_t)E2M1_X2[byte & 0x0Fu];
+                acc += (int32_t)xb[k * 2 + 1] * (int32_t)E2M1_X2[byte >> 4];
+            }
+            int kexp = (int)cs_mxfp4_exp[blk] - 1;
+            int sh = 15 - kexp;
+            int64_t t = (int64_t)acc * S;
+            row_sum += (t + (1ll << (sh - 1))) >> sh;
+        }
+        out[r] = q15_to_f32((int32_t)row_sum);
+    }
+}
+
+static void mxfp4_matvec_emb_proj_t(int32_t *out, const int32_t *x) {
     int8_t xq[CS_D_MODEL];
-    float x_scale = quantize_act_i8(x, CS_D_MODEL, xq);
-    for (int j = 0; j < CS_D_EMB; j++) out[j] = 0.0f;
+    int32_t amax = quantize_act_i8(x, CS_D_MODEL, xq);
+    int64_t S = ((int64_t)amax * 66052 + 128) >> 8;
+    int64_t acc[CS_D_EMB];
+    for (int j = 0; j < CS_D_EMB; j++) acc[j] = 0;
 
     for (int r = 0; r < CS_D_MODEL; r++) {
         int blk = BLK_EMB_PROJ + r;
-        float xr = (float)xq[r] * fast_exp2_i((int)cs_mxfp4_exp[blk] - 1);
+        int kexp = (int)cs_mxfp4_exp[blk] - 1;
+        int sh = 15 - kexp;
+        int64_t num = (int64_t)xq[r] * S;
+        int64_t xs = (num + (1ll << (sh - 1))) >> sh;
         const uint8_t *p = cs_mxfp4_nib + (blk << 4);
         for (int k = 0; k < 16; k++) {
             uint8_t byte = p[k];
-            out[k * 2]     += xr * (float)E2M1_X2[byte & 0x0Fu];
-            out[k * 2 + 1] += xr * (float)E2M1_X2[byte >> 4];
+            acc[k * 2]     += xs * (int64_t)E2M1_X2[byte & 0x0Fu];
+            acc[k * 2 + 1] += xs * (int64_t)E2M1_X2[byte >> 4];
         }
     }
-    for (int j = 0; j < CS_D_EMB; j++) out[j] *= x_scale;
+    for (int j = 0; j < CS_D_EMB; j++) out[j] = (int32_t)acc[j];
 }
 
-static void mxfp4_embed_lookup(float *out, int token_id) {
+static void mxfp4_embed_lookup(int32_t *out, int token_id) {
     if (token_id < 0 || token_id >= CS_VOCAB_SIZE) token_id = 0;
     int blk = BLK_EMB + token_id;
-    float sc = fast_exp2_i((int)cs_mxfp4_exp[blk] - 1);
+    int sh = 14 + (int)cs_mxfp4_exp[blk];
     const uint8_t *p = cs_mxfp4_nib + (blk << 4);
     for (int k = 0; k < 16; k++) {
         uint8_t byte = p[k];
-        out[k * 2]     = (float)E2M1_X2[byte & 0x0Fu] * sc;
-        out[k * 2 + 1] = (float)E2M1_X2[byte >> 4]    * sc;
+        int32_t a = (int32_t)E2M1_X2[byte & 0x0Fu];
+        int32_t b = (int32_t)E2M1_X2[byte >> 4];
+        if (sh >= 0) {
+            out[k * 2]     = a << sh;
+            out[k * 2 + 1] = b << sh;
+        } else {
+            out[k * 2]     = a >> -sh;
+            out[k * 2 + 1] = b >> -sh;
+        }
     }
 }
 
-static void fp16_linear(float *out, const float *x, int w_off, int b_off, int out_dim, int in_dim) {
+static void fp16_linear(int32_t *out, const int32_t *x, int w_off, int b_off, int out_dim, int in_dim) {
     for (int r = 0; r < out_dim; r++) {
-        float acc = fp16_to_f32(cs_fp16_params[b_off + r]);
+        int64_t acc = (int64_t)fp16_to_q15(cs_fp16_params[b_off + r]) << 15;
         const uint16_t *wr = cs_fp16_params + w_off + r * in_dim;
-        for (int c = 0; c < in_dim; c++) acc += fp16_to_f32(wr[c]) * x[c];
-        out[r] = acc;
+        for (int c = 0; c < in_dim; c++) acc += (int64_t)fp16_to_q15(wr[c]) * x[c];
+        out[r] = (int32_t)((acc + 16384) >> 15);
     }
 }
 
-static void rmsnorm_fp16(float *out, const float *x, int w_off, int n) {
-    float ss = 0.0f;
-    for (int i = 0; i < n; i++) ss += x[i] * x[i];
-    float inv_rms = 1.0f / sqrtf(ss / (float)n + 1e-6f);
-    for (int i = 0; i < n; i++) out[i] = x[i] * inv_rms * fp16_to_f32(cs_fp16_params[w_off + i]);
+static void rmsnorm_fp16(int32_t *out, const int32_t *x, int w_off, int n) {
+    int64_t ss = 0;
+    for (int i = 0; i < n; i++) ss += (int64_t)x[i] * x[i];
+    int32_t inv_rms = q_inv_sqrt(ss, n == 64 ? 6 : (n == 16 ? 4 : 0));
+    for (int i = 0; i < n; i++) {
+        int32_t w = fp16_to_q15(cs_fp16_params[w_off + i]);
+        out[i] = qmul(qmul(x[i], inv_rms), w);
+    }
 }
 
-static void l2_normalize(float *v, int n) {
-    float ss = 0.0f;
-    for (int i = 0; i < n; i++) ss += v[i] * v[i];
-    float inv = 1.0f / sqrtf(ss + 1e-12f);
-    for (int i = 0; i < n; i++) v[i] *= inv;
+static void l2_normalize(int32_t *v, int n) {
+    int64_t ss = 0;
+    for (int i = 0; i < n; i++) ss += (int64_t)v[i] * v[i];
+    int32_t inv = q_inv_sqrt(ss, 0);
+    for (int i = 0; i < n; i++) v[i] = qmul(v[i], inv);
+}
+
+/* Q15 int32 -> IEEE-754 FP16 bits (integer only). */
+static inline uint16_t q15_to_fp16(int32_t q) {
+    if (q == 0) return 0;
+    uint16_t sign = q < 0 ? 0x8000u : 0u;
+    uint32_t mag = q < 0 ? (uint32_t)(-(int64_t)q) : (uint32_t)q;
+    int bits = 32 - clz32(mag);
+    int exp = bits - 1;
+    if (exp <= 0) return (uint16_t)(sign | ((mag << 9) & 0x3ffu));
+    if (exp >= 31) return (uint16_t)(sign | 0x7bffu);
+    uint32_t mant;
+    if (bits <= 11) {
+        mant = (mag << (11 - bits)) & 0x3ffu;
+    } else {
+        int sh = bits - 11;
+        uint32_t sig = mag >> sh;
+        uint32_t rem = mag & ((1u << sh) - 1u);
+        uint32_t half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (sig & 1u) != 0u)) sig++;
+        if (sig == 2048u) { sig = 1024u; exp++; }
+        if (exp >= 31) return (uint16_t)(sign | 0x7bffu);
+        mant = sig & 0x3ffu;
+    }
+    return (uint16_t)(sign | ((uint16_t)exp << 10) | (uint16_t)mant);
 }
 
 static const int L_WQ[4] = { BLK_L0_WQ, BLK_L1_WQ, BLK_L2_WQ, BLK_L3_WQ };
@@ -201,7 +369,7 @@ static const int P_LOOPB[8] = { FP16_P0_LOOPB, FP16_P1_LOOPB, FP16_P2_LOOPB, FP1
 static const int P_ARESQ[8] = { FP16_P0_ARESQ, FP16_P1_ARESQ, FP16_P2_ARESQ, FP16_P3_ARESQ, FP16_P4_ARESQ, FP16_P5_ARESQ, FP16_P6_ARESQ, FP16_P7_ARESQ };
 static const int P_MHC[8]   = { FP16_P0_MHC,   FP16_P1_MHC,   FP16_P2_MHC,   FP16_P3_MHC,   FP16_P4_MHC,   FP16_P5_MHC,   FP16_P6_MHC,   FP16_P7_MHC   };
 
-void cs_init(CalcSeekState *st, float *kda_s_buf, uint32_t *gqa_kv_buf, int max_seq, uint32_t seed) {
+void cs_init(CalcSeekState *st, int32_t *kda_s_buf, uint32_t *gqa_kv_buf, int max_seq, uint32_t seed) {
     if (max_seq > CS_MAX_SEQ) max_seq = CS_MAX_SEQ;
     if (max_seq < 16) max_seq = 16;
     st->kda_s = kda_s_buf;
@@ -222,10 +390,10 @@ void cs_reset(CalcSeekState *st, uint32_t seed) {
 }
 
 void cs_step(CalcSeekState *st, int token_id) {
-    float e[CS_D_EMB];
-    float x[CS_D_MODEL];
-    float s0[CS_D_MODEL], s1[CS_D_MODEL];
-    float history[CS_N_LAYERS + 1][CS_D_MODEL];
+    int32_t e[CS_D_EMB];
+    int32_t x[CS_D_MODEL];
+    int32_t s0[CS_D_MODEL], s1[CS_D_MODEL];
+    int32_t history[CS_N_LAYERS + 1][CS_D_MODEL];
 
     mxfp4_embed_lookup(e, token_id);
     mxfp4_matvec(x, e, BLK_EMB_PROJ, CS_D_MODEL, CS_D_EMB);
@@ -236,7 +404,6 @@ void cs_step(CalcSeekState *st, int token_id) {
 
     int kda_idx = 0;
     int gqa_idx = 0;
-    const float inv_sqrt_d = 0.125f;
     const int kv_stride = CS_N_KV_HEADS * CS_D_HEAD; /* 32 */
     const int max_seq = st->max_seq;
 
@@ -245,72 +412,82 @@ void cs_step(CalcSeekState *st, int token_id) {
         int is_kda = (li < 3);
 
         /* 2a. mHC 2-stream mixing */
-        float p_mix = fast_sigmoid(fp16_to_f32(cs_fp16_params[P_MHC[pass] + 0]));
-        float in0 = fp16_to_f32(cs_fp16_params[P_MHC[pass] + 1]);
-        float in1 = fp16_to_f32(cs_fp16_params[P_MHC[pass] + 2]);
-        float max_in = in0 > in1 ? in0 : in1;
-        float e0 = expf(in0 - max_in), e1 = expf(in1 - max_in);
-        float w_in0 = e0 / (e0 + e1), w_in1 = e1 / (e0 + e1);
+        int32_t p_mix = q_sigmoid(fp16_to_q15(cs_fp16_params[P_MHC[pass] + 0]));
+        int32_t in0 = fp16_to_q15(cs_fp16_params[P_MHC[pass] + 1]);
+        int32_t in1 = fp16_to_q15(cs_fp16_params[P_MHC[pass] + 2]);
+        int32_t max_in = in0 > in1 ? in0 : in1;
+        int32_t e0 = qexp_q15(in0 - max_in);
+        int32_t e1 = qexp_q15(in1 - max_in);
+        int32_t sum_e = e0 + e1;
+        int32_t w_in0 = (e0 << 15) / sum_e;
+        int32_t w_in1 = (e1 << 15) / sum_e;
+        int32_t p_other = 32768 - p_mix;
 
-        float h_stream[CS_D_MODEL];
+        int32_t h_stream[CS_D_MODEL];
         for (int c = 0; c < CS_D_MODEL; c++) {
-            float ns0 = p_mix * s0[c] + (1.0f - p_mix) * s1[c];
-            float ns1 = (1.0f - p_mix) * s0[c] + p_mix * s1[c];
+            int32_t ns0 = (int32_t)(((int64_t)p_mix * s0[c] + (int64_t)p_other * s1[c] + 16384) >> 15);
+            int32_t ns1 = (int32_t)(((int64_t)p_other * s0[c] + (int64_t)p_mix * s1[c] + 16384) >> 15);
             s0[c] = ns0;
             s1[c] = ns1;
-            h_stream[c] = w_in0 * ns0 + w_in1 * ns1;
+            h_stream[c] = (int32_t)(((int64_t)w_in0 * ns0 + (int64_t)w_in1 * ns1 + 16384) >> 15);
         }
 
         /* 2b. AttnRes over depth history[0..pass] */
         int n_hist = pass + 1;
-        float ares_q[CS_D_MODEL];
-        for (int c = 0; c < CS_D_MODEL; c++) ares_q[c] = fp16_to_f32(cs_fp16_params[P_ARESQ[pass] + c]);
+        int32_t ares_q[CS_D_MODEL];
+        for (int c = 0; c < CS_D_MODEL; c++) ares_q[c] = fp16_to_q15(cs_fp16_params[P_ARESQ[pass] + c]);
 
-        float scores[CS_N_LAYERS + 1];
-        float max_sc = -1e30f;
+        int32_t scores[CS_N_LAYERS + 1];
+        int32_t max_sc = -0x7fffffff;
         for (int k = 0; k < n_hist; k++) {
-            float dot = 0.0f;
-            for (int c = 0; c < CS_D_MODEL; c++) dot += history[k][c] * ares_q[c];
-            scores[k] = dot * inv_sqrt_d;
-            if (scores[k] > max_sc) max_sc = scores[k];
+            int64_t dot = 0;
+            for (int c = 0; c < CS_D_MODEL; c++) dot += (int64_t)history[k][c] * ares_q[c];
+            int32_t sc = (int32_t)((dot + (1ll << 17)) >> 18); /* Q30 * 0.125 -> Q15 */
+            scores[k] = sc;
+            if (sc > max_sc) max_sc = sc;
         }
-        float sum_w = 0.0f;
+        int32_t sum_w = 0;
         for (int k = 0; k < n_hist; k++) {
-            scores[k] = expf(scores[k] - max_sc);
+            scores[k] = qexp_q15(scores[k] - max_sc);
             sum_w += scores[k];
         }
-        float inv_sw = 1.0f / sum_w;
+        int32_t inv_sw = (int32_t)(0x40000000u / (uint32_t)sum_w);
+        int32_t w_hist[CS_N_LAYERS + 1];
+        for (int k = 0; k < n_hist; k++) w_hist[k] = qmul(scores[k], inv_sw);
 
-        float h_in[CS_D_MODEL];
+        int32_t h_in[CS_D_MODEL];
         for (int c = 0; c < CS_D_MODEL; c++) {
-            float acc = 0.0f;
-            for (int k = 0; k < n_hist; k++) acc += (scores[k] * inv_sw) * history[k][c];
-            h_in[c] = 0.5f * h_stream[c] + 0.5f * acc + fp16_to_f32(cs_fp16_params[P_LOOPB[pass] + c]);
+            int64_t acc = 0;
+            for (int k = 0; k < n_hist; k++) acc += (int64_t)w_hist[k] * history[k][c];
+            int32_t acc_q = (int32_t)((acc + 16384) >> 15);
+            int32_t lb = fp16_to_q15(cs_fp16_params[P_LOOPB[pass] + c]);
+            h_in[c] = (int32_t)(((int64_t)h_stream[c] + acc_q + 1) >> 1) + lb;
         }
 
         /* 2c. Attention Sub-block */
-        float h_norm1[CS_D_MODEL];
+        int32_t h_norm1[CS_D_MODEL];
         rmsnorm_fp16(h_norm1, h_in, P_NORM1[pass], CS_D_MODEL);
-        float attn_out[CS_D_MODEL];
+        int32_t attn_out[CS_D_MODEL];
 
         if (is_kda) {
-            float h_conv[CS_D_MODEL];
+            int32_t h_conv[CS_D_MODEL];
             int cw = KDA_CONV_W[li];
             int cb = KDA_CONV_B[li];
             for (int c = 0; c < CS_D_MODEL; c++) {
-                float val = h_norm1[c]                  * fp16_to_f32(cs_fp16_params[cw + 0 * CS_D_MODEL + c])
-                          + st->kda_conv[kda_idx][0][c] * fp16_to_f32(cs_fp16_params[cw + 1 * CS_D_MODEL + c])
-                          + st->kda_conv[kda_idx][1][c] * fp16_to_f32(cs_fp16_params[cw + 2 * CS_D_MODEL + c])
-                          + st->kda_conv[kda_idx][2][c] * fp16_to_f32(cs_fp16_params[cw + 3 * CS_D_MODEL + c])
-                          + fp16_to_f32(cs_fp16_params[cb + c]);
-                h_conv[c] = fast_silu(val);
+                int64_t acc = (int64_t)fp16_to_q15(cs_fp16_params[cb + c]) << 15;
+                acc += (int64_t)h_norm1[c] * fp16_to_q15(cs_fp16_params[cw + 0 * CS_D_MODEL + c]);
+                acc += (int64_t)st->kda_conv[kda_idx][0][c] * fp16_to_q15(cs_fp16_params[cw + 1 * CS_D_MODEL + c]);
+                acc += (int64_t)st->kda_conv[kda_idx][1][c] * fp16_to_q15(cs_fp16_params[cw + 2 * CS_D_MODEL + c]);
+                acc += (int64_t)st->kda_conv[kda_idx][2][c] * fp16_to_q15(cs_fp16_params[cw + 3 * CS_D_MODEL + c]);
+                int32_t val = (int32_t)((acc + 16384) >> 15);
+                h_conv[c] = q_silu(val);
             }
             /* 32-bit safe ring shift */
             u32_copy(st->kda_conv[kda_idx][2], st->kda_conv[kda_idx][1], sizeof(h_norm1));
             u32_copy(st->kda_conv[kda_idx][1], st->kda_conv[kda_idx][0], sizeof(h_norm1));
             u32_copy(st->kda_conv[kda_idx][0], h_norm1, sizeof(h_norm1));
 
-            float q[CS_D_MODEL], k_kv[CS_N_KV_HEADS * CS_D_HEAD], v_kv[CS_N_KV_HEADS * CS_D_HEAD];
+            int32_t q[CS_D_MODEL], k_kv[CS_N_KV_HEADS * CS_D_HEAD], v_kv[CS_N_KV_HEADS * CS_D_HEAD];
             mxfp4_matvec(q,    h_conv,  L_WQ[li], CS_D_MODEL, CS_D_MODEL);
             mxfp4_matvec(k_kv, h_conv,  L_WK[li], kv_stride, CS_D_MODEL);
             mxfp4_matvec(v_kv, h_norm1, L_WV[li], kv_stride, CS_D_MODEL);
@@ -324,55 +501,62 @@ void cs_step(CalcSeekState *st, int token_id) {
                 l2_normalize(k_kv + kh * CS_D_HEAD, CS_D_HEAD);
             }
 
-            float abg[CS_N_Q_HEADS * 3];
+            int32_t abg[CS_N_Q_HEADS * 3];
             fp16_linear(abg, h_norm1, KDA_ABG_W[li], KDA_ABG_B[li], CS_N_Q_HEADS * 3, CS_D_MODEL);
 
-            float y_cat[CS_D_MODEL];
+            int32_t y_cat[CS_D_MODEL];
             for (int h = 0; h < CS_N_Q_HEADS; h++) {
                 int kh = h >> 1;
-                const float *qh = q + h * CS_D_HEAD;
-                const float *khv = k_kv + kh * CS_D_HEAD;
-                const float *vhv = v_kv + kh * CS_D_HEAD;
-                float alpha = fast_sigmoid(abg[h * 3 + 0]);
-                if (alpha < 1e-4f) alpha = 1e-4f;
-                float beta  = fast_sigmoid(abg[h * 3 + 1]);
-                float gate  = fast_sigmoid(abg[h * 3 + 2]);
+                const int32_t *qh = q + h * CS_D_HEAD;
+                const int32_t *khv = k_kv + kh * CS_D_HEAD;
+                const int32_t *vhv = v_kv + kh * CS_D_HEAD;
+                int32_t alpha = q_sigmoid(abg[h * 3 + 0]);
+                if (alpha < 3) alpha = 3;
+                int32_t beta  = q_sigmoid(abg[h * 3 + 1]);
+                int32_t gate  = q_sigmoid(abg[h * 3 + 2]);
 
-                float *S = st->kda_s + ((size_t)(kda_idx * CS_N_Q_HEADS + h) * CS_D_HEAD * CS_D_HEAD);
-                float pred[CS_D_HEAD];
-                for (int j = 0; j < CS_D_HEAD; j++) pred[j] = 0.0f;
-
-                for (int i = 0; i < CS_D_HEAD; i++) {
-                    float ki = khv[i];
-                    float *Si = S + i * CS_D_HEAD;
-                    for (int j = 0; j < CS_D_HEAD; j++) {
-                        float sij = Si[j] * alpha;
-                        Si[j] = sij;
-                        pred[j] += ki * sij;
-                    }
-                }
-                float delta_v[CS_D_HEAD];
-                for (int j = 0; j < CS_D_HEAD; j++) delta_v[j] = beta * (vhv[j] - pred[j]);
-
-                float o_h[CS_D_HEAD];
-                for (int j = 0; j < CS_D_HEAD; j++) o_h[j] = 0.0f;
+                int32_t *S = st->kda_s + ((size_t)(kda_idx * CS_N_Q_HEADS + h) * CS_D_HEAD * CS_D_HEAD);
+                int64_t pred_raw[CS_D_HEAD];
+                for (int j = 0; j < CS_D_HEAD; j++) pred_raw[j] = 0;
 
                 for (int i = 0; i < CS_D_HEAD; i++) {
-                    float ki = khv[i], qi = qh[i];
-                    float *Si = S + i * CS_D_HEAD;
+                    int32_t ki = khv[i];
+                    int32_t *Si = S + i * CS_D_HEAD;
                     for (int j = 0; j < CS_D_HEAD; j++) {
-                        float sij = Si[j] + ki * delta_v[j];
+                        int32_t sij = (int32_t)(((int64_t)Si[j] * alpha + 16384) >> 15);
                         Si[j] = sij;
-                        o_h[j] += qi * sij;
+                        pred_raw[j] += (int64_t)ki * sij;
                     }
                 }
-                for (int j = 0; j < CS_D_HEAD; j++) y_cat[h * CS_D_HEAD + j] = o_h[j] * gate;
+                int32_t delta_v[CS_D_HEAD];
+                for (int j = 0; j < CS_D_HEAD; j++) {
+                    int32_t pred = (int32_t)((pred_raw[j] + 16384) >> 15);
+                    int32_t dv = vhv[j] - pred;
+                    delta_v[j] = (int32_t)(((int64_t)beta * dv + 16384) >> 15);
+                }
+
+                int64_t o_raw[CS_D_HEAD];
+                for (int j = 0; j < CS_D_HEAD; j++) o_raw[j] = 0;
+
+                for (int i = 0; i < CS_D_HEAD; i++) {
+                    int32_t ki = khv[i], qi = qh[i];
+                    int32_t *Si = S + i * CS_D_HEAD;
+                    for (int j = 0; j < CS_D_HEAD; j++) {
+                        int32_t sij = Si[j] + (int32_t)(((int64_t)ki * delta_v[j] + 16384) >> 15);
+                        Si[j] = sij;
+                        o_raw[j] += (int64_t)qi * sij;
+                    }
+                }
+                for (int j = 0; j < CS_D_HEAD; j++) {
+                    int32_t oh = (int32_t)((o_raw[j] + 16384) >> 15);
+                    y_cat[h * CS_D_HEAD + j] = (int32_t)(((int64_t)oh * gate + 16384) >> 15);
+                }
             }
             mxfp4_matvec(attn_out, y_cat, L_WO[li], CS_D_MODEL, CS_D_MODEL);
             kda_idx++;
         } else {
             /* Gated GQA with 32-bit packed FP16 (K<<16 | V) cache */
-            float q[CS_D_MODEL], k_kv[CS_N_KV_HEADS * CS_D_HEAD], v_kv[CS_N_KV_HEADS * CS_D_HEAD];
+            int32_t q[CS_D_MODEL], k_kv[CS_N_KV_HEADS * CS_D_HEAD], v_kv[CS_N_KV_HEADS * CS_D_HEAD];
             mxfp4_matvec(q,    h_norm1, L_WQ[li], CS_D_MODEL, CS_D_MODEL);
             mxfp4_matvec(k_kv, h_norm1, L_WK[li], kv_stride, CS_D_MODEL);
             mxfp4_matvec(v_kv, h_norm1, L_WV[li], kv_stride, CS_D_MODEL);
@@ -388,90 +572,101 @@ void cs_step(CalcSeekState *st, int token_id) {
             int cur_pos = st->pos;
             if (cur_pos >= max_seq) {
                 cur_pos = max_seq - 1;
-                /* 32-bit safe forward shift */
                 u32_copy(layer_kv, layer_kv + kv_stride, (size_t)(max_seq - 1) * (size_t)kv_stride * sizeof(uint32_t));
             }
             uint32_t *dst_kv = layer_kv + (size_t)cur_pos * (size_t)kv_stride;
             for (int i = 0; i < kv_stride; i++) {
-                dst_kv[i] = ((uint32_t)f32_to_fp16(k_kv[i]) << 16) | (uint32_t)f32_to_fp16(v_kv[i]);
+                uint32_t kq = q15_to_fp16(k_kv[i]);
+                uint32_t vq = q15_to_fp16(v_kv[i]);
+                dst_kv[i] = (kq << 16) | vq;
             }
             int seq_len = cur_pos + 1;
 
-            float g_logits[CS_N_Q_HEADS];
+            int32_t g_logits[CS_N_Q_HEADS];
             fp16_linear(g_logits, h_norm1, FP16_L3_GATE_W, FP16_L3_GATE_B, CS_N_Q_HEADS, CS_D_MODEL);
 
-            float y_cat[CS_D_MODEL];
-            float attn_scores[CS_MAX_SEQ];
-            const float inv_sqrt_dh = 0.25f;
+            int32_t y_cat[CS_D_MODEL];
+            int32_t attn_scores[CS_MAX_SEQ];
 
             for (int h = 0; h < CS_N_Q_HEADS; h++) {
                 int kh = h >> 1;
-                const float *qh = q + h * CS_D_HEAD;
-                float max_a = -1e30f;
+                const int32_t *qh = q + h * CS_D_HEAD;
+                int32_t max_a = -0x7fffffff;
                 for (int t = 0; t < seq_len; t++) {
                     const uint32_t *kvt = layer_kv + (size_t)t * (size_t)kv_stride + kh * CS_D_HEAD;
-                    float dot = 0.0f;
+                    int64_t dot = 0;
                     for (int d = 0; d < CS_D_HEAD; d++) {
-                        dot += qh[d] * fp16_to_f32((uint16_t)(kvt[d] >> 16));
+                        int32_t kv = fp16_to_q15((uint16_t)(kvt[d] >> 16));
+                        dot += (int64_t)qh[d] * kv;
                     }
-                    float sc = dot * inv_sqrt_dh;
+                    int32_t sc = (int32_t)((dot + (1ll << 16)) >> 17); /* Q30 * 0.25 -> Q15 */
                     attn_scores[t] = sc;
                     if (sc > max_a) max_a = sc;
                 }
-                float sum_a = 0.0f;
+                int32_t sum_a = 0;
                 for (int t = 0; t < seq_len; t++) {
-                    attn_scores[t] = expf(attn_scores[t] - max_a);
+                    attn_scores[t] = qexp_q15(attn_scores[t] - max_a);
                     sum_a += attn_scores[t];
                 }
-                float inv_sa = 1.0f / sum_a;
-                float gate = fast_sigmoid(g_logits[h]);
+                int32_t inv_sa = (int32_t)(0x40000000u / (uint32_t)sum_a);
+                int32_t gate = q_sigmoid(g_logits[h]);
 
-                float *oh = y_cat + h * CS_D_HEAD;
-                for (int d = 0; d < CS_D_HEAD; d++) oh[d] = 0.0f;
+                int64_t oh_raw[CS_D_HEAD];
+                for (int d = 0; d < CS_D_HEAD; d++) oh_raw[d] = 0;
                 for (int t = 0; t < seq_len; t++) {
-                    float wt = attn_scores[t] * inv_sa;
+                    int32_t wt = qmul(attn_scores[t], inv_sa);
                     const uint32_t *kvt = layer_kv + (size_t)t * (size_t)kv_stride + kh * CS_D_HEAD;
                     for (int d = 0; d < CS_D_HEAD; d++) {
-                        oh[d] += wt * fp16_to_f32((uint16_t)(kvt[d] & 0xFFFFu));
+                        int32_t vv = fp16_to_q15((uint16_t)(kvt[d] & 0xFFFFu));
+                        oh_raw[d] += (int64_t)wt * vv;
                     }
                 }
-                for (int d = 0; d < CS_D_HEAD; d++) oh[d] *= gate;
+                for (int d = 0; d < CS_D_HEAD; d++) {
+                    int32_t oh = (int32_t)((oh_raw[d] + 16384) >> 15);
+                    y_cat[h * CS_D_HEAD + d] = (int32_t)(((int64_t)oh * gate + 16384) >> 15);
+                }
             }
             mxfp4_matvec(attn_out, y_cat, L_WO[li], CS_D_MODEL, CS_D_MODEL);
             gqa_idx++;
         }
 
         /* 2d. Clamped SwiGLU FFN */
-        float h_mid[CS_D_MODEL], h_norm2[CS_D_MODEL];
+        int32_t h_mid[CS_D_MODEL], h_norm2[CS_D_MODEL];
         for (int c = 0; c < CS_D_MODEL; c++) h_mid[c] = h_in[c] + attn_out[c];
         rmsnorm_fp16(h_norm2, h_mid, P_NORM2[pass], CS_D_MODEL);
 
-        float fg[CS_D_FF], fu[CS_D_FF], ffn_out[CS_D_MODEL];
+        int32_t fg[CS_D_FF], fu[CS_D_FF], ffn_out[CS_D_MODEL];
         mxfp4_matvec(fg, h_norm2, L_WG[li], CS_D_FF, CS_D_MODEL);
         mxfp4_matvec(fu, h_norm2, L_WU[li], CS_D_FF, CS_D_MODEL);
+        const int32_t clamp6 = 6 * 32768;
         for (int j = 0; j < CS_D_FF; j++) {
-            float g_c = fast_silu(clampf(fg[j], -6.0f, 6.0f));
-            float u_c = clampf(fu[j], -6.0f, 6.0f);
-            fg[j] = g_c * u_c;
+            int32_t g_in = fg[j];
+            int32_t u_in = fu[j];
+            if (g_in > clamp6) g_in = clamp6;
+            if (g_in < -clamp6) g_in = -clamp6;
+            if (u_in > clamp6) u_in = clamp6;
+            if (u_in < -clamp6) u_in = -clamp6;
+            int32_t g_c = q_silu(g_in);
+            fg[j] = (int32_t)(((int64_t)g_c * u_in + 16384) >> 15);
         }
         mxfp4_matvec(ffn_out, fg, L_WD[li], CS_D_MODEL, CS_D_FF);
 
         /* 2e. mHC Writeback */
-        float wout0 = fast_sigmoid(fp16_to_f32(cs_fp16_params[P_MHC[pass] + 3])) * 2.0f;
-        float wout1 = fast_sigmoid(fp16_to_f32(cs_fp16_params[P_MHC[pass] + 4])) * 2.0f;
+        int32_t wout0 = q_sigmoid(fp16_to_q15(cs_fp16_params[P_MHC[pass] + 3])) * 2;
+        int32_t wout1 = q_sigmoid(fp16_to_q15(cs_fp16_params[P_MHC[pass] + 4])) * 2;
         for (int c = 0; c < CS_D_MODEL; c++) {
-            float delta = attn_out[c] + ffn_out[c];
-            s0[c] += wout0 * delta;
-            s1[c] += wout1 * delta;
-            history[pass + 1][c] = 0.5f * (s0[c] + s1[c]);
+            int32_t delta = attn_out[c] + ffn_out[c];
+            s0[c] += (int32_t)(((int64_t)wout0 * delta + 16384) >> 15);
+            s1[c] += (int32_t)(((int64_t)wout1 * delta + 16384) >> 15);
+            history[pass + 1][c] = (s0[c] + s1[c] + 1) >> 1;
         }
     }
 
-    float out_vec[CS_D_MODEL], out_norm[CS_D_MODEL], h_emb[CS_D_EMB];
-    for (int c = 0; c < CS_D_MODEL; c++) out_vec[c] = 0.5f * (s0[c] + s1[c]);
+    int32_t out_vec[CS_D_MODEL], out_norm[CS_D_MODEL], h_emb[CS_D_EMB];
+    for (int c = 0; c < CS_D_MODEL; c++) out_vec[c] = (s0[c] + s1[c] + 1) >> 1;
     rmsnorm_fp16(out_norm, out_vec, FP16_FINAL_NORM, CS_D_MODEL);
     mxfp4_matvec_emb_proj_t(h_emb, out_norm);
-    mxfp4_matvec(st->logits, h_emb, BLK_EMB, CS_VOCAB_SIZE, CS_D_EMB);
+    mxfp4_logits(st->logits, h_emb, BLK_EMB, CS_VOCAB_SIZE, CS_D_EMB);
 
     if (st->pos < max_seq) st->pos++;
 }

@@ -19,7 +19,7 @@
 static uint32_t g_window;
 static sver_draw_list draw_list;
 static CalcSeekState g_st;
-static float g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
+static int32_t g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
 static uint32_t g_gqa_kv[2 * CS_MAX_SEQ * CS_N_KV_HEADS * CS_D_HEAD];
 static int g_greedy;
 static int g_pending_input;
