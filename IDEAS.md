@@ -72,3 +72,7 @@ turn.
   close event, so the kernel needs a way to stop the process and free its
   pages and windows. Also decide what counts as hung: a slow token step in
   USTM-1 is not the same as a loop that never yields.
+- (2026-12-28) USTM-1 Chat cancel key for plan step 15: pick one key (Esc is
+  the easy choice) to stop the current reply, keep the part already shown,
+  and let the user type a new message. Closing the window or `/quit` should
+  still exit.
