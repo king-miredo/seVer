@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use sver_vm::app::{APP_ID_MAX, PERMISSIONS_MAX, perm};
+use sver_vm::app::{APP_ID_MAX, PERMISSIONS_FILE, PERMISSIONS_MAX, perm};
 use sver_vm::syscall::ERR_DENIED;
 use sver_vm::{FileDecision, FileGuard};
 
@@ -26,6 +26,15 @@ pub const TRUSTED: [&[u8]; 8] = [
 /// True when `app_id` is a trusted stock app id.
 pub fn is_trusted(app_id: &[u8]) -> bool {
     TRUSTED.iter().any(|&id| id == app_id)
+}
+
+/// Root files that only trusted stock apps may read or write. Add future
+/// host-owned root files to this list.
+pub const SYSTEM_FILES: [&[u8]; 1] = [PERMISSIONS_FILE.as_bytes()];
+
+/// True when `path` names a system file at the volume root.
+pub fn is_system_file(path: &str) -> bool {
+    SYSTEM_FILES.iter().any(|&name| path.as_bytes() == name)
 }
 
 /// Capability names of `bits` for messages, joined with `, `.
@@ -51,7 +60,8 @@ pub fn file_names(bits: u32) -> String {
 ///
 /// Volume paths need `files`. The shared `host` folder needs `share`, and
 /// `host/apps` needs `share` and `install`. A write under `apps/` outside the
-/// app's own `apps/<id>/files/` folder needs `install` too.
+/// app's own `apps/<id>/files/` folder needs `install` too. System files are
+/// not handled here: only trusted apps may touch them.
 pub fn file_required(app_id: &[u8], write: bool, path: &str) -> u32 {
     let bytes = path.as_bytes();
     if bytes == b"host" || bytes.starts_with(b"host/") {
@@ -201,8 +211,11 @@ impl Permissions {
     }
 
     /// Check a path-based host file operation for an app. Returns 0 or
-    /// `ERR_DENIED`.
+    /// `ERR_DENIED`. A system file is denied for every untrusted app.
     pub fn check_file(&self, app_id: &[u8], write: bool, path: &str) -> u32 {
+        if is_system_file(path) && !is_trusted(app_id) {
+            return ERR_DENIED;
+        }
         let required = file_required(app_id, write, path);
         self.check(app_id, required)
     }
@@ -222,6 +235,9 @@ impl FileGuard for SharedPermissions {
     ) -> FileDecision {
         let mut permissions = self.0.borrow_mut();
         permissions.load(answers);
+        if is_system_file(path) && !is_trusted(app_id) {
+            return FileDecision::Deny;
+        }
         let required = file_required(app_id, write, path);
         if permissions.allows(app_id, required) {
             FileDecision::Allow
@@ -230,6 +246,10 @@ impl FileGuard for SharedPermissions {
         } else {
             FileDecision::Deny
         }
+    }
+
+    fn visible(&mut self, app_id: &[u8], path: &str) -> bool {
+        !is_system_file(path) || is_trusted(app_id)
     }
 }
 
@@ -378,6 +398,50 @@ mod tests {
             perm::SHARE | perm::INSTALL
         );
         assert_eq!(file_required(b"demo", false, "hostapps"), perm::FILES);
+    }
+
+    #[test]
+    fn system_files_are_for_trusted_apps_only() {
+        assert!(is_system_file("permissions"));
+        assert!(!is_system_file("permissions/notes.txt"));
+        assert!(!is_system_file("apps/permissions"));
+        assert!(!is_system_file("host/permissions"));
+        assert!(!is_system_file("notes.txt"));
+        let mut permissions = Permissions::new();
+        permissions.set_answer(b"demo", perm::ALL);
+        assert_eq!(
+            permissions.check_file(b"demo", false, "permissions"),
+            ERR_DENIED
+        );
+        assert_eq!(
+            permissions.check_file(b"demo", true, "permissions"),
+            ERR_DENIED
+        );
+        assert_eq!(permissions.check_file(b"settings", true, "permissions"), 0);
+        assert_eq!(permissions.check_file(b"demo", false, "notes.txt"), 0);
+
+        let mut guard = SharedPermissions(Rc::new(RefCell::new(Permissions::new())));
+        let all = b"demo=files,share,clipboard,network,sound,install\n";
+        // No prompt and no allow, even with every capability.
+        assert_eq!(
+            guard.check_file(b"demo", perm::FILES, false, "permissions", b""),
+            FileDecision::Deny
+        );
+        assert_eq!(
+            guard.check_file(b"demo", perm::ALL, true, "permissions", all),
+            FileDecision::Deny
+        );
+        assert_eq!(
+            guard.check_file(b"settings", perm::ALL, true, "permissions", b""),
+            FileDecision::Allow
+        );
+        assert_eq!(
+            guard.check_file(b"demo", perm::FILES, true, "notes.txt", b""),
+            FileDecision::Ask
+        );
+        assert!(!guard.visible(b"demo", "permissions"));
+        assert!(guard.visible(b"demo", "notes.txt"));
+        assert!(guard.visible(b"settings", "permissions"));
     }
 
     #[test]

@@ -542,7 +542,8 @@ manifest); it is
 at most 512 bytes. A new app holds no capability until the user allows it
 in the Allow/Deny prompt. The answers live in the `permissions` file at the
 volume root, one `<app-id>=<capabilities>` line per app; an empty list means
-denied. `#` comments and blank lines are allowed; unknown keys are
+denied. Only trusted stock apps can read or write this file; other apps get
+`ERR_DENIED`. `#` comments and blank lines are allowed; unknown keys are
 rejected. The source
 manifest lives in the app source folder and is copied on build and install.
 `sver app build` checks the icon and copies it into `dist/apps/<id>/`.

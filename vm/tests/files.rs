@@ -513,6 +513,67 @@ fn bridge_allows_checked_operations_when_the_guard_accepts() {
     assert_eq!(op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]), 0);
 }
 
+struct HidingGuard;
+
+impl FileGuard for HidingGuard {
+    fn check_file(
+        &mut self,
+        _app_id: &[u8],
+        _requested: u32,
+        _write: bool,
+        _path: &str,
+        _answers: &[u8],
+    ) -> FileDecision {
+        FileDecision::Allow
+    }
+
+    fn visible(&mut self, _app_id: &[u8], path: &str) -> bool {
+        path != "permissions"
+    }
+}
+
+#[test]
+fn bridge_hides_listed_entries_the_guard_does_not_show() {
+    let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
+    let mut files = FakeFiles::new();
+    files
+        .files
+        .insert("permissions".to_string(), b"demo=files\n".to_vec());
+    files
+        .files
+        .insert("notes.txt".to_string(), b"hello".to_vec());
+    bus.set_host_files(Box::new(files));
+    let path_addr = RAM_BASE + 0x1000;
+    let list_addr = RAM_BASE + 0x1800;
+    let table_addr = RAM_BASE + 0x2000;
+
+    ram(&mut bus, table_addr, &1u32.to_le_bytes());
+    let entry = table_addr + APP_TABLE_HEADER_BYTES;
+    ram(&mut bus, entry, &4u32.to_le_bytes());
+    ram(&mut bus, entry + 4, &4u32.to_le_bytes());
+    ram(&mut bus, entry + APP_ENTRY_ID_OFFSET, b"demo");
+    bus.write32(UI_APP_TABLE, table_addr).unwrap();
+    bus.set_file_guard(Box::new(HidingGuard));
+
+    // The kernel root list shows every entry.
+    let len = op(&mut bus, file::op::LIST, [path_addr, 0, list_addr, 256]);
+    let list = read_ram(&bus, list_addr, len as usize);
+    assert_eq!(
+        len,
+        (file::list_entry_bytes(11) + file::list_entry_bytes(9)) as u32
+    );
+    assert!(list.windows(11).any(|window| window == b"permissions"));
+    assert!(list.windows(9).any(|window| window == b"notes.txt"));
+
+    // An app list drops the hidden entry.
+    bus.write32(FILE_APP, 0).unwrap();
+    let len = op(&mut bus, file::op::LIST, [path_addr, 0, list_addr, 256]);
+    assert_eq!(len, file::list_entry_bytes(9) as u32);
+    let list = read_ram(&bus, list_addr, len as usize);
+    assert!(!(list.windows(11).any(|window| window == b"permissions")));
+    assert!(list.windows(9).any(|window| window == b"notes.txt"));
+}
+
 #[test]
 fn bridge_checks_paths_buffers_and_commands() {
     let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);

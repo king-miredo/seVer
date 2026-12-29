@@ -242,7 +242,11 @@ as the change that makes a note stale.
   the `FileGuard`). Trusted ids: balls, breakout, controls, editor, files,
   monitor, settings, shell. The write rule is `perm::file_required`: volume
   needs `files`, `host` needs `share`, `host/apps` needs `share|install`,
-  writes under `apps/` outside `apps/<id>/files/` need `install`. Answers
+  writes under `apps/` outside `apps/<id>/files/` need `install`. System
+  files (`SYSTEM_FILES`, today only `permissions`) are for trusted apps
+  only: `is_system_file(path) && !is_trusted(id)` gives `Deny` in
+  `SharedPermissions`, `ERR_DENIED` in `Permissions::check_file`, and
+  `FileGuard::visible` false hides them in bridge root lists. Answers
   come from the `permissions` file (`<id>=<list>` lines, empty = denied;
   `parse_answers` rejects bad files to no answers); `Permissions::load`
   skips parse when the bytes equal the last file and keeps prompt answers

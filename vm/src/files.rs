@@ -77,7 +77,8 @@ pub enum FileDecision {
 }
 
 /// Permission check for path-based host file operations. The host bridge
-/// calls it before an open, stat, list, create or delete operation.
+/// calls it before an open, stat, list, create or delete operation. It also
+/// calls [`FileGuard::visible`] for each entry in a directory list.
 pub trait FileGuard {
     /// Check a host file operation for the app with id `app_id` and requested
     /// capability bits `requested`. `write` is true for create, delete and
@@ -91,4 +92,9 @@ pub trait FileGuard {
         path: &str,
         answers: &[u8],
     ) -> FileDecision;
+    /// True when the app with id `app_id` may see `path` in a directory
+    /// list. The default shows every entry.
+    fn visible(&mut self, _app_id: &[u8], _path: &str) -> bool {
+        true
+    }
 }

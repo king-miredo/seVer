@@ -1368,13 +1368,26 @@ impl Bus {
                 if !self.gate_file(&path, false) {
                     return;
                 }
-                let entries = match self.files.as_mut().unwrap().list(&path) {
+                let mut entries = match self.files.as_mut().unwrap().list(&path) {
                     Ok(entries) => entries,
                     Err(error) => {
                         self.file_result = file_error(error);
                         return;
                     }
                 };
+                if self.file_app != NO_APP {
+                    let identity = self.app_identity(self.file_app);
+                    if let (Some((id, _)), Some(guard)) = (identity, self.file_guard.as_mut()) {
+                        entries.retain(|entry| {
+                            let full = if path.is_empty() {
+                                entry.name.clone()
+                            } else {
+                                format!("{path}/{}", entry.name)
+                            };
+                            guard.visible(&id, &full)
+                        });
+                    }
+                }
                 let bytes = encode_list(&entries);
                 if bytes.len() > out_len {
                     self.file_result = ERR_TOO_SMALL;
