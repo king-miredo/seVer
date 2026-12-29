@@ -209,7 +209,17 @@ fn stage_text_valid(offset: usize, len: usize) -> bool {
 /// Reset window state and tell the host where the rings are.
 pub fn init() {
     let table = unsafe { &mut *table() };
-    *table = Table::new();
+    for window in table.windows.iter_mut() {
+        window.open = false;
+        window.owner = 0;
+        window.handle = 0;
+        window.queue.head = 0;
+        window.queue.len = 0;
+    }
+    table.next_token = 1;
+    table.launches = [0; LAUNCH_QUEUE_LEN];
+    table.launch_head = 0;
+    table.launch_len = 0;
     unsafe {
         let request_header = REQUEST_RING.header.get() as *mut u32;
         for word in 0..RING_HEADER_WORDS {
