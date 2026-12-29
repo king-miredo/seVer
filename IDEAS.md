@@ -101,3 +101,6 @@ turn.
 - (2026-12-28) Build guest apps on mikuru and copy the image to the Pi 4, since
   Debian has no riscv32 GCC package. The Pi 4 runs are headless only (SDL
   dummy or a separate Xvfb), because the desktop belongs to the user.
+- (2026-12-28) Pi 4 baseline (headless, Pi OS 13): stock apps hold 60 fps at 4M;
+  USTM-1 takes about 5.2 s per token (12-token greedy reply in 63 s); display
+  scales fit as expected. Keep these numbers in `MEMORY.md` for step 19.

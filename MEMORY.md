@@ -41,13 +41,26 @@ as the change that makes a note stale.
   Apache-2.0 with OFL text for Unifont; no top-level `LICENSE` yet.
 - Pi 4 test-host setup (checked 2026-12-28): connect with
   `ssh llmagent@himari.local`; the password is in `../pwd` on mikuru (never
-  write it into the project). Rust is in `~/.cargo/bin`, which is not in the
-  non-interactive SSH `PATH`; add `PATH=$HOME/.cargo/bin:$PATH` for builds.
-  `libsdl3-dev` 3.2.10 and `xdotool` are installed. Debian has no riscv32 GCC
-  package, so build guest apps and images on mikuru (the dev host) and copy
-  them to the Pi. The Xorg desktop on `:10` belongs to the user and `llmagent`
-  has no access; run Pi checks with SDL dummy driver or a separate `Xvfb`
-  display.
+  write it into the project). The system is Raspberry Pi OS 13 (Debian 13
+  trixie), aarch64, 4 cores, 3.7 GiB RAM. Rust is in `~/.cargo/bin`, which is
+  not in the non-interactive SSH `PATH`; add `PATH=$HOME/.cargo/bin:$PATH` for
+  builds. `libsdl3-dev` 3.2.10, `xdotool`, `Xvfb`, `scrot` and `xwd` are
+  installed; `import`, `compare` and PIL are not. Debian has no riscv32 GCC
+  package, so build guest apps and images on mikuru (the dev host), then copy
+  `tmp/sver-all.img` and the kernel binary to the Pi with `scp`. Build
+  `sver-runner` on the Pi with cargo; the first build takes about 60 s. The
+  Xorg desktop on `:10` belongs to the user and `llmagent` has no access; run
+  Pi checks with the SDL dummy driver or a separate `Xvfb` display.
+- Pi 4 baseline (2026-12-28, headless; dummy driver for the budget check,
+  Xvfb for X11 checks): `scripts/budget-check.sh` passes at 4M; balls and
+  breakout show 279 frames, 16.66 ms mean, 60.0 fps; the other stock apps show
+  frames. `scripts/smoke-boot.sh` passes with the copied image and kernel.
+  USTM-1 Chat uncapped, greedy reply for `How are you doing today?` (12
+  tokens) took about 63 s, about 5.2 s per token (about 0.19 tokens/s;
+  mikuru is about 0.7 s per token). Display fit with a 640x360 guest: on a
+  640x360 host screen the scale is 1 for 1, 2 and 3 (window 640x360); on
+  1920x1080 the window is 640x360, 1280x720 and 1920x1080 for 1, 2 and 3; on
+  1920x1200 it is 640x360, 1280x720 and 1920x1080 centered for 1, 2 and 3.
 
 ## Checks
 

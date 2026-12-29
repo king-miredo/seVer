@@ -86,9 +86,9 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 - [x] Performance measurement tooling: `--stats`, `--stats-file`, `--time-limit` and `--warmup`.
 - [ ] Run in Raspberry Pi OS desktop on a Pi Zero; this waits until the user connects the board.
-- [ ] Run on a Pi 4 (Raspberry Pi OS desktop) as the easier slower host for performance analysis.
-- [ ] Test at 1x, 2x and 3x on 640x360, 1920x1080 and 1920x1200.
-- [ ] Use the tooling on the Pi to find what to optimize before tuning.
+- [x] Run on a Pi 4 (Raspberry Pi OS 13) as the easier slower host for performance analysis. Headless over SSH with Xvfb and the SDL dummy driver; the user's desktop was not used. The runner and kernel build on the Pi; the image (with the C apps) is built on mikuru and copied.
+- [x] Test at 1x, 2x and 3x on 640x360, 1920x1080 and 1920x1200. On the Pi 4: 640x360 fits only at 1x; 1920x1080 and 1920x1200 fit 1x, 2x and 3x (1920x1080 centered on 1920x1200).
+- [x] Use the tooling on the Pi to find what to optimize before tuning. Stock apps hold 60 fps at 4M; USTM-1 runs at about 5.2 s per token (about 0.19 tokens/s) on the Pi 4, against 0.7 s on mikuru. Numbers are in `MEMORY.md`.
 
 ### 10. Later
 
