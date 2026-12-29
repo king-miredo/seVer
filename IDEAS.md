@@ -89,3 +89,6 @@ turn.
 - (2026-12-28) A small script to copy the tracked tree to the Pi 4 and build
   `sver` there (or cross-build for the Pi), so performance runs need one
   command and no manual copy step.
+- (2026-12-28) Record the Pi 4 test-host setup in `MEMORY.md`: SSH target,
+  needed apt packages (`libsdl3-dev`), `~/.cargo/bin` on PATH, and that the
+  Xorg desktop belongs to user `pi` while tests connect as `llmagent`.
