@@ -5,6 +5,8 @@ use crate::mmu::{self, Access, Fault, Leaf};
 
 /// Number of 4 KiB page table entries in the software TLB.
 const TLB4K_ENTRIES: usize = 64;
+/// Number of entries in the instruction cache.
+const ICACHE_ENTRIES: usize = 256;
 /// Number of 4 MiB superpage entries in the software TLB.
 const TLB4M_ENTRIES: usize = 16;
 
@@ -14,6 +16,17 @@ const PTE_W: u8 = 1 << 2;
 const PTE_X: u8 = 1 << 3;
 const PTE_U: u8 = 1 << 4;
 const PTE_D: u8 = 1 << 7;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CachedInsn {
+    valid: bool,
+    /// The fetch ran in user mode. A fetch is allowed for exactly one
+    /// privilege class: user pages for user mode, supervisor pages for
+    /// supervisor mode.
+    user: bool,
+    pc: u32,
+    insn: u32,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct TlbEntry {
@@ -203,6 +216,7 @@ pub struct Cpu {
     csrs: Csrs,
     tlb4k: [TlbEntry; TLB4K_ENTRIES],
     tlb4m: [TlbEntry; TLB4M_ENTRIES],
+    icache: [CachedInsn; ICACHE_ENTRIES],
 }
 
 impl Cpu {
@@ -215,6 +229,7 @@ impl Cpu {
             csrs: Csrs::default(),
             tlb4k: [TlbEntry::default(); TLB4K_ENTRIES],
             tlb4m: [TlbEntry::default(); TLB4M_ENTRIES],
+            icache: [CachedInsn::default(); ICACHE_ENTRIES],
         }
     }
 
@@ -222,6 +237,11 @@ impl Cpu {
     fn flush_tlb(&mut self) {
         self.tlb4k = [TlbEntry::default(); TLB4K_ENTRIES];
         self.tlb4m = [TlbEntry::default(); TLB4M_ENTRIES];
+    }
+
+    /// Drop every cached instruction. `fence.i` flushes.
+    fn flush_icache(&mut self) {
+        self.icache = [CachedInsn::default(); ICACHE_ENTRIES];
     }
 
     fn tlb4k_index(va: u32) -> usize {
@@ -312,6 +332,7 @@ impl Cpu {
     ///
     /// Supervisor interrupts are gated by `sstatus.SIE` in supervisor mode.
     /// In user mode they are always enabled, as on real RISC-V.
+    #[inline]
     pub fn pending_interrupt(&self, bus: &Bus) -> Option<u32> {
         let enabled = self.privilege == Privilege::User || self.csrs.sstatus & SSTATUS_SIE != 0;
         if !enabled {
@@ -404,6 +425,7 @@ impl Cpu {
             csr::SATP => {
                 self.csrs.satp = value;
                 self.flush_tlb();
+                self.flush_icache();
             }
             _ => return false,
         }
@@ -419,18 +441,35 @@ impl Cpu {
         if pc & 3 != 0 {
             return Err(Exception::new(cause::INSTRUCTION_ADDRESS_MISALIGNED, pc));
         }
-        let pa = self.translate(
-            bus,
-            pc,
-            4,
-            Access::Fetch,
-            None,
-            cause::INSTRUCTION_PAGE_FAULT,
-            cause::INSTRUCTION_ACCESS_FAULT,
-        )?;
-        let insn = bus
-            .read32(pa)
-            .map_err(|_| Exception::new(cause::INSTRUCTION_ACCESS_FAULT, pc))?;
+        // The cache is valid until `satp` changes, `sfence.vma` or `fence.i`,
+        // which flush it with the TLB. W^X stops user code pages from
+        // changing while they run.
+        let index = ((pc >> 2) as usize) & (ICACHE_ENTRIES - 1);
+        let cached = self.icache[index];
+        let in_user = self.privilege == Privilege::User;
+        let insn = if cached.valid && cached.pc == pc && cached.user == in_user {
+            cached.insn
+        } else {
+            let pa = self.translate(
+                bus,
+                pc,
+                4,
+                Access::Fetch,
+                None,
+                cause::INSTRUCTION_PAGE_FAULT,
+                cause::INSTRUCTION_ACCESS_FAULT,
+            )?;
+            let insn = bus
+                .read32(pa)
+                .map_err(|_| Exception::new(cause::INSTRUCTION_ACCESS_FAULT, pc))?;
+            self.icache[index] = CachedInsn {
+                valid: true,
+                user: in_user,
+                pc,
+                insn,
+            };
+            insn
+        };
 
         let opcode = insn & 0x7f;
         let rd = ((insn >> 7) & 0x1f) as usize;
@@ -557,12 +596,13 @@ impl Cpu {
                 };
                 self.set_reg(rd, value);
             }
-            // MISC-MEM: FENCE and FENCE.I are no-ops on a single-core interpreter.
-            0x0f => {
-                if funct3 != 0 && funct3 != 1 {
-                    return Err(illegal());
-                }
-            }
+            // MISC-MEM: FENCE is a no-op on a single-core interpreter.
+            // FENCE.I drops the instruction cache.
+            0x0f => match funct3 {
+                0 => {}
+                1 => self.flush_icache(),
+                _ => return Err(illegal()),
+            },
             // SYSTEM
             0x73 => match funct3 {
                 0 => match insn {
@@ -611,6 +651,7 @@ impl Cpu {
                             return Err(illegal());
                         }
                         self.flush_tlb();
+                        self.flush_icache();
                     }
                     _ => return Err(illegal()),
                 },
@@ -653,6 +694,7 @@ impl Cpu {
     }
 
     /// Translate an access and report failures as an `Exception`.
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     fn translate(
         &mut self,
@@ -692,6 +734,7 @@ impl Cpu {
         }
     }
 
+    #[inline]
     fn load(&mut self, bus: &mut Bus, va: u32, len: usize) -> Result<u32, Exception> {
         let pa = self.translate(
             bus,
@@ -711,6 +754,7 @@ impl Cpu {
         result.map_err(|_| Exception::new(cause::LOAD_ACCESS_FAULT, va))
     }
 
+    #[inline]
     fn store(&mut self, bus: &mut Bus, va: u32, len: usize, value: u32) -> Result<(), Exception> {
         let pa = self.translate(
             bus,

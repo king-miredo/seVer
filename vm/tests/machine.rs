@@ -1231,6 +1231,33 @@ fn tlb_flushes_on_sfence_and_satp_write() {
 }
 
 #[test]
+fn fence_i_drops_cached_instructions() {
+    // Run one NOP, patch it to `addi x5, x5, 7`, run fence.i and run it again.
+    const FENCE_I: u32 = 0x0000_100f;
+    let new_insn = i_type(7, 5, 0, 5, ADDI);
+    let mut program = Vec::new();
+    program.extend(li(1, RAM_BASE + 28)); // target NOP at word 7
+    program.extend(li(2, new_insn));
+    program.push(i_type(1, 0, 0, 3, ADDI)); // x3 = 1
+    program.push(i_type(2, 0, 0, 4, ADDI)); // x4 = 2
+    program.push(i_type(0, 0, 0, 10, ADDI)); // x10 = 0
+    assert_eq!(program.len(), 7);
+    program.push(NOP); // 7: target
+    program.push(i_type(1, 10, 0, 10, ADDI)); // 8: x10 += 1
+    program.push(b_type(12, 3, 10, 1, BRANCH)); // 9: skip patch on pass 2
+    program.push(s_type(0, 2, 1, 2, STORE)); // 10: patch the NOP
+    program.push(FENCE_I); // 11
+    program.push(b_type(-20, 4, 10, 1, BRANCH)); // 12: loop until pass 2
+    program.extend(li(6, 0x1000_0000));
+    program.push(s_type(4, 0, 6, 2, STORE)); // halt, code 0
+    let mut machine = Machine::new(64 * 1024);
+    machine.load_flat(&image(&program)).unwrap();
+    let result = machine.run(1000).unwrap();
+    assert_eq!(result, RunResult::Halted { code: 0, steps: 20 });
+    assert_eq!(machine.cpu.reg(5), 7);
+}
+
+#[test]
 fn invalid_page_tables_fault() {
     let expected_pc = RAM_BASE + 4 * 4;
     let make = |prepare: &dyn Fn(&mut Machine)| -> Machine {
