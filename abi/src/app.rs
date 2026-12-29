@@ -27,6 +27,55 @@ pub const ICON_BYTES: usize = 136;
 /// Header of an app icon: magic `SVI1`, version 1, flags 0, 16x16 pixels.
 pub const ICON_HEADER: [u8; 8] = *b"SVI1\x01\x00\x10\x10";
 
+/// Capability names and bits. The manifest `perm` key lists names separated
+/// by commas with no spaces. An empty value means no capabilities.
+pub mod perm {
+    /// Read and write volume files, not the shared folder.
+    pub const FILES: u32 = 1 << 0;
+    /// Read and write the shared `host` folder and see `host/` in file dialogs.
+    pub const SHARE: u32 = 1 << 1;
+    /// Read and write the host clipboard, including text control copy and paste.
+    pub const CLIPBOARD: u32 = 1 << 2;
+    /// Host network bridge when it exists.
+    pub const NETWORK: u32 = 1 << 3;
+    /// Play sound when it exists.
+    pub const SOUND: u32 = 1 << 4;
+    /// Every capability bit.
+    pub const ALL: u32 = FILES | SHARE | CLIPBOARD | NETWORK | SOUND;
+    /// Number of capability names.
+    pub const COUNT: usize = 5;
+    /// Capability names in bit order.
+    pub const NAMES: [&[u8]; COUNT] = [b"files", b"share", b"clipboard", b"network", b"sound"];
+
+    /// Parse a manifest `perm` value. Returns `None` for an unknown name,
+    /// an empty item or a space. An empty value gives `0` (no capabilities).
+    pub fn parse(bytes: &[u8]) -> Option<u32> {
+        if bytes.is_empty() {
+            return Some(0);
+        }
+        let mut bits = 0u32;
+        for name in bytes.split(|&byte| byte == b',') {
+            let mut found = None;
+            for (index, &known) in NAMES.iter().enumerate() {
+                if name == known {
+                    found = Some(1 << index);
+                    break;
+                }
+            }
+            match found {
+                Some(bit) => bits |= bit,
+                None => return None,
+            }
+        }
+        Some(bits)
+    }
+
+    /// True when every set bit is a known capability.
+    pub fn valid(bits: u32) -> bool {
+        bits & !ALL == 0
+    }
+}
+
 /// True when `bytes` is a valid 16x16 4-bit app icon file. Each pixel byte
 /// holds two pixels: the high nibble is the left pixel, and values 0 to 15
 /// are gray ramp levels.
@@ -61,5 +110,33 @@ mod tests {
         assert!(!valid_icon(&[0u8; ICON_BYTES]));
         icon[8] = 0xff;
         assert!(valid_icon(&icon));
+    }
+
+    #[test]
+    fn perm_parse_reads_names_and_rejects_bad_input() {
+        use super::perm;
+        assert_eq!(perm::parse(b""), Some(0));
+        assert_eq!(perm::parse(b"files"), Some(perm::FILES));
+        assert_eq!(
+            perm::parse(b"files,clipboard"),
+            Some(perm::FILES | perm::CLIPBOARD)
+        );
+        assert_eq!(
+            perm::parse(b"share,sound,network"),
+            Some(perm::SHARE | perm::SOUND | perm::NETWORK)
+        );
+        assert_eq!(perm::parse(b"files,files"), Some(perm::FILES));
+        assert_eq!(
+            perm::parse(b"files,clipboard,network,sound,share"),
+            Some(perm::ALL)
+        );
+        assert_eq!(perm::parse(b"bogus"), None);
+        assert_eq!(perm::parse(b"files,bogus"), None);
+        assert_eq!(perm::parse(b"files,"), None);
+        assert_eq!(perm::parse(b",files"), None);
+        assert_eq!(perm::parse(b"files, clipboard"), None);
+        assert_eq!(perm::parse(b"Files"), None);
+        assert!(perm::valid(perm::ALL));
+        assert!(!perm::valid(1 << 31));
     }
 }

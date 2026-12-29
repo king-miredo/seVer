@@ -104,3 +104,7 @@ turn.
 - (2026-12-28) Pi 4 baseline (headless, Pi OS 13): stock apps hold 60 fps at 4M;
   USTM-1 takes about 5.2 s per token (12-token greedy reply in 63 s); display
   scales fit as expected. Keep these numbers in `MEMORY.md` for step 19.
+- (2026-12-28) Plan step 9 (capabilities) first unit: make `perm` a real
+  manifest key and let the app table carry each app's requested capabilities,
+  before any check refuses a call. This keeps the ABI and example changes small
+  and testable.

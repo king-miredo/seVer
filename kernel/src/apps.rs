@@ -59,6 +59,7 @@ struct TableEntry {
     id: [u8; APP_ENTRY_ID_MAX],
     name: [u8; APP_ENTRY_NAME_MAX],
     pad: u8,
+    perm: u32,
 }
 
 impl TableEntry {
@@ -69,6 +70,7 @@ impl TableEntry {
             id: [0; APP_ENTRY_ID_MAX],
             name: [0; APP_ENTRY_NAME_MAX],
             pad: 0,
+            perm: 0,
         }
     }
 }
@@ -206,6 +208,7 @@ struct Manifest {
     name_len: usize,
     entry: [u8; FILE_PATH_MAX],
     entry_len: usize,
+    perm: u32,
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
@@ -214,11 +217,13 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
         name_len: 0,
         entry: [0; FILE_PATH_MAX],
         entry_len: 0,
+        perm: 0,
     };
     let mut have_name = false;
     let mut have_entry = false;
     let mut have_category = false;
     let mut have_icon = false;
+    let mut have_perm = false;
     for raw_line in bytes.split(|&byte| byte == b'\n') {
         let line = trim(raw_line);
         if line.is_empty() || line[0] == b'#' {
@@ -258,6 +263,15 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, AppError> {
                 return Err(AppError::BadCommand);
             }
             have_icon = true;
+        } else if key == &b"perm"[..] {
+            if have_perm {
+                return Err(AppError::BadCommand);
+            }
+            match sver_abi::app::perm::parse(value) {
+                Some(bits) => manifest.perm = bits,
+                None => return Err(AppError::BadCommand),
+            }
+            have_perm = true;
         } else {
             return Err(AppError::BadCommand);
         }
@@ -709,6 +723,7 @@ pub fn load_app_list() {
                 entry.id[..name_len].copy_from_slice(&id[..name_len]);
                 entry.name[..manifest.name_len]
                     .copy_from_slice(&manifest.name[..manifest.name_len]);
+                entry.perm = manifest.perm;
                 table.count += 1;
             }
         }

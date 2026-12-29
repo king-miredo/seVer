@@ -63,6 +63,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String, Option<String>), Str
     let text = core::str::from_utf8(bytes).map_err(|_| "manifest is not UTF-8".to_string())?;
     let mut have_name = false;
     let mut have_category = false;
+    let mut have_perm = false;
     let mut entry = None;
     let mut icon = None;
     for raw in text.split('\n') {
@@ -99,6 +100,12 @@ fn parse_manifest(bytes: &[u8]) -> Result<(Vec<u8>, String, Option<String>), Str
                     return Err("manifest icon is invalid or repeated".to_string());
                 }
                 icon = Some(value.to_string());
+            }
+            "perm" => {
+                if have_perm || sver_vm::app::perm::parse(value.as_bytes()).is_none() {
+                    return Err("manifest perm is invalid or repeated".to_string());
+                }
+                have_perm = true;
             }
             _ => return Err(format!("unknown manifest key: {key}")),
         }
@@ -607,6 +614,15 @@ mod tests {
         assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=dir/icon.svi\n").is_err());
         assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=..\n").is_err());
         assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nicon=icon.svi\nicon=other\n").is_err());
+    }
+
+    #[test]
+    fn manifest_accepts_one_perm_list() {
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nperm=files,clipboard\n").is_ok());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nperm=\n").is_ok());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nperm=bogus\n").is_err());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nperm=files, share\n").is_err());
+        assert!(parse_manifest(b"name=Demo\nentry=demo.elf\nperm=files\nperm=sound\n").is_err());
     }
 
     fn make_built_app_with_icon(

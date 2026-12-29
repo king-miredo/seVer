@@ -264,14 +264,17 @@ pub mod system_event {
 /// App table layout. The kernel publishes it at `UI_APP_TABLE`. The table is
 /// `[count, 0, 0, 0]` followed by `count` entries. An entry is
 /// `[id_len, name_len, id bytes (APP_ENTRY_ID_MAX), name bytes
-/// (APP_ENTRY_NAME_MAX), zero pad]`, `APP_ENTRY_BYTES` in total.
+/// (APP_ENTRY_NAME_MAX), zero pad, perm bits]`, `APP_ENTRY_BYTES` in total.
+/// `perm` holds the capabilities the app asks for (see `sver_abi::app::perm`),
+/// or 0 when the manifest has no `perm` key.
 pub const APP_TABLE_MAX: usize = 64;
 pub const APP_ENTRY_ID_MAX: usize = 64;
 pub const APP_ENTRY_NAME_MAX: usize = 31;
 pub const APP_TABLE_HEADER_BYTES: u32 = 4;
 pub const APP_ENTRY_ID_OFFSET: u32 = 8;
 pub const APP_ENTRY_NAME_OFFSET: u32 = 72;
-pub const APP_ENTRY_BYTES: u32 = 104;
+pub const APP_ENTRY_PERM_OFFSET: u32 = 104;
+pub const APP_ENTRY_BYTES: u32 = 108;
 
 /// Byte offset of app table entry `index` from the table start.
 pub const fn app_table_entry_offset(index: u32) -> u32 {
@@ -575,8 +578,9 @@ mod tests {
         );
         assert_eq!(
             APP_ENTRY_NAME_OFFSET + APP_ENTRY_NAME_MAX as u32 + 1,
-            APP_ENTRY_BYTES
+            APP_ENTRY_PERM_OFFSET
         );
+        assert_eq!(APP_ENTRY_PERM_OFFSET + 4, APP_ENTRY_BYTES);
         assert_eq!(APP_ENTRY_BYTES % 4, 0);
         assert_eq!(
             app_table_entry_offset(1),

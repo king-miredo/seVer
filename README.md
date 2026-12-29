@@ -534,9 +534,12 @@ mkdir -p /tmp/sver-share
 Each installed app is a folder under `<volume>/apps/<id>/` with a `manifest`
 and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes),
 `entry=...` (the binary file name), optional `category=...` (`game`, `tool`,
-`system` or `media`; other values count as `other`) and optional `icon=...`
-(the name of a 16x16 SVI1 icon file, 136 bytes); it is at most 512 bytes. `#`
-comments and blank lines are allowed; unknown keys are rejected. The source
+`system` or `media`; other values count as `other`), optional `icon=...`
+(the name of a 16x16 SVI1 icon file, 136 bytes) and optional `perm=...`
+(comma-separated capabilities from `files`, `share`, `clipboard`, `network`,
+`sound`; empty asks for none and an unknown name rejects the manifest); it is
+at most 512 bytes. `#` comments and blank lines are allowed; unknown keys are
+rejected. The source
 manifest lives in the app source folder and is copied on build and install.
 `sver app build` checks the icon and copies it into `dist/apps/<id>/`.
 
