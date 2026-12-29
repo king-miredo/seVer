@@ -106,6 +106,7 @@ impl Ram {
         self.size
     }
 
+    #[inline]
     fn read8(&self, offset: usize) -> u8 {
         let page = offset / RAM_PAGE_SIZE;
         match &self.pages[page] {
@@ -114,23 +115,33 @@ impl Ram {
         }
     }
 
+    #[inline]
     fn write8(&mut self, offset: usize, value: u8) {
         let page = offset / RAM_PAGE_SIZE;
         let data = self.pages[page].get_or_insert_with(|| Box::new([0; RAM_PAGE_SIZE]));
         data[offset % RAM_PAGE_SIZE] = value;
     }
 
+    #[inline]
     fn read(&self, offset: usize, len: usize) -> u32 {
         let page = offset / RAM_PAGE_SIZE;
         let in_page = offset % RAM_PAGE_SIZE;
         if in_page + len <= RAM_PAGE_SIZE {
-            return match &self.pages[page] {
-                Some(data) => {
-                    let mut bytes = [0u8; 4];
-                    bytes[..len].copy_from_slice(&data[in_page..in_page + len]);
-                    u32::from_le_bytes(bytes)
+            let Some(data) = &self.pages[page] else {
+                return 0;
+            };
+            let bytes = &data[in_page..];
+            return match len {
+                1 => u32::from(bytes[0]),
+                2 => u32::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+                4 => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                _ => {
+                    let mut value = 0u32;
+                    for (i, byte) in bytes[..len].iter().enumerate() {
+                        value |= u32::from(*byte) << (8 * i);
+                    }
+                    value
                 }
-                None => 0,
             };
         }
         let mut value = 0u32;
@@ -140,6 +151,7 @@ impl Ram {
         value
     }
 
+    #[inline]
     fn write(&mut self, offset: usize, bytes: &[u8]) {
         let page = offset / RAM_PAGE_SIZE;
         let in_page = offset % RAM_PAGE_SIZE;
@@ -812,26 +824,36 @@ impl Bus {
     }
 
     /// Read a 32-bit word from RAM only. Page table walks use this.
+    #[inline]
     pub fn read_ram32(&self, addr: u32) -> Result<u32, BusError> {
         let offset = self.ram_offset(addr, 4)?;
         Ok(self.ram.read(offset, 4))
     }
 
     /// Write a 32-bit word to RAM only. Page table walks use this.
+    #[inline]
     pub fn write_ram32(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
         let offset = self.ram_offset(addr, 4)?;
         self.ram.write(offset, &value.to_le_bytes());
         Ok(())
     }
 
-    fn ram_offset(&self, addr: u32, len: usize) -> Result<usize, BusError> {
+    /// RAM offset for an access, or `None` when the address is not RAM. The
+    /// caller handles devices and errors on the cold path.
+    #[inline]
+    fn ram_fast(&self, addr: u32, len: usize) -> Option<usize> {
         if addr < RAM_BASE {
-            return Err(BusError::OutOfRange { addr });
+            return None;
         }
         let offset = (addr - RAM_BASE) as usize;
-        match offset.checked_add(len) {
-            Some(end) if end <= self.ram.len() => Ok(offset),
-            _ => Err(BusError::OutOfRange { addr }),
+        (offset <= self.ram.len().saturating_sub(len)).then_some(offset)
+    }
+
+    #[inline]
+    fn ram_offset(&self, addr: u32, len: usize) -> Result<usize, BusError> {
+        match self.ram_fast(addr, len) {
+            Some(offset) => Ok(offset),
+            None => Err(BusError::OutOfRange { addr }),
         }
     }
 
@@ -905,34 +927,59 @@ impl Bus {
         addr == CONSOLE_ADDR || addr == HALT_ADDR || Self::in_any_device_regs(addr)
     }
 
+    #[inline]
     pub fn read8(&self, addr: u32) -> Result<u8, BusError> {
+        if let Some(offset) = self.ram_fast(addr, 1) {
+            return Ok(self.ram.read8(offset));
+        }
+        self.read8_slow(addr)
+    }
+
+    #[cold]
+    fn read8_slow(&self, addr: u32) -> Result<u8, BusError> {
         match addr {
             CONSOLE_ADDR => Ok(0),
             HALT_ADDR => Err(BusError::BadAccess { addr }),
             _ if Self::in_any_device_regs(addr) => Err(BusError::BadAccess { addr }),
-            _ => {
-                if let Some(offset) = self.fb_offset(addr, 1) {
-                    return Ok(self.display.frame()[offset]);
-                }
-                let offset = self.ram_offset(addr, 1)?;
-                Ok(self.ram.read8(offset))
-            }
+            _ => match self.fb_offset(addr, 1) {
+                Some(offset) => Ok(self.display.frame()[offset]),
+                None => Err(BusError::OutOfRange { addr }),
+            },
         }
     }
 
+    #[inline]
     pub fn read16(&self, addr: u32) -> Result<u16, BusError> {
+        if let Some(offset) = self.ram_fast(addr, 2) {
+            return Ok(self.ram.read(offset, 2) as u16);
+        }
+        self.read16_slow(addr)
+    }
+
+    #[cold]
+    fn read16_slow(&self, addr: u32) -> Result<u16, BusError> {
         if Self::is_device(addr) {
             return Err(BusError::BadAccess { addr });
         }
-        if let Some(offset) = self.fb_offset(addr, 2) {
-            let frame = self.display.frame();
-            return Ok(u16::from_le_bytes([frame[offset], frame[offset + 1]]));
+        match self.fb_offset(addr, 2) {
+            Some(offset) => {
+                let frame = self.display.frame();
+                Ok(u16::from_le_bytes([frame[offset], frame[offset + 1]]))
+            }
+            None => Err(BusError::OutOfRange { addr }),
         }
-        let offset = self.ram_offset(addr, 2)?;
-        Ok(self.ram.read(offset, 2) as u16)
     }
 
+    #[inline]
     pub fn read32(&self, addr: u32) -> Result<u32, BusError> {
+        if let Some(offset) = self.ram_fast(addr, 4) {
+            return Ok(self.ram.read(offset, 4));
+        }
+        self.read32_slow(addr)
+    }
+
+    #[cold]
+    fn read32_slow(&self, addr: u32) -> Result<u32, BusError> {
         match addr {
             CONSOLE_ADDR => Err(BusError::BadAccess { addr }),
             HALT_ADDR | DISPLAY_PRESENT | DRAW_GO | SURFACE_CMD => Ok(0),
@@ -1005,13 +1052,22 @@ impl Bus {
                         frame[offset + 3],
                     ]));
                 }
-                let offset = self.ram_offset(addr, 4)?;
-                Ok(self.ram.read(offset, 4))
+                Err(BusError::OutOfRange { addr })
             }
         }
     }
 
+    #[inline]
     pub fn write8(&mut self, addr: u32, value: u8) -> Result<(), BusError> {
+        if let Some(offset) = self.ram_fast(addr, 1) {
+            self.ram.write8(offset, value);
+            return Ok(());
+        }
+        self.write8_slow(addr, value)
+    }
+
+    #[cold]
+    fn write8_slow(&mut self, addr: u32, value: u8) -> Result<(), BusError> {
         match addr {
             CONSOLE_ADDR => {
                 self.console.put_byte(value);
@@ -1019,33 +1075,51 @@ impl Bus {
             }
             HALT_ADDR => Err(BusError::BadAccess { addr }),
             _ if Self::in_any_device_regs(addr) => Err(BusError::BadAccess { addr }),
-            _ => {
-                if let Some(offset) = self.fb_offset(addr, 1) {
+            _ => match self.fb_offset(addr, 1) {
+                Some(offset) => {
                     self.display.frame_mut()[offset] = value;
-                    return Ok(());
+                    Ok(())
                 }
-                let offset = self.ram_offset(addr, 1)?;
-                self.ram.write8(offset, value);
-                Ok(())
-            }
+                None => Err(BusError::OutOfRange { addr }),
+            },
         }
     }
 
+    #[inline]
     pub fn write16(&mut self, addr: u32, value: u16) -> Result<(), BusError> {
+        if let Some(offset) = self.ram_fast(addr, 2) {
+            self.ram.write(offset, &value.to_le_bytes());
+            return Ok(());
+        }
+        self.write16_slow(addr, value)
+    }
+
+    #[cold]
+    fn write16_slow(&mut self, addr: u32, value: u16) -> Result<(), BusError> {
         if Self::is_device(addr) {
             return Err(BusError::BadAccess { addr });
         }
         let bytes = value.to_le_bytes();
-        if let Some(offset) = self.fb_offset(addr, 2) {
-            self.display.frame_mut()[offset..offset + 2].copy_from_slice(&bytes);
-            return Ok(());
+        match self.fb_offset(addr, 2) {
+            Some(offset) => {
+                self.display.frame_mut()[offset..offset + 2].copy_from_slice(&bytes);
+                Ok(())
+            }
+            None => Err(BusError::OutOfRange { addr }),
         }
-        let offset = self.ram_offset(addr, 2)?;
-        self.ram.write(offset, &bytes);
-        Ok(())
     }
 
+    #[inline]
     pub fn write32(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
+        if let Some(offset) = self.ram_fast(addr, 4) {
+            self.ram.write(offset, &value.to_le_bytes());
+            return Ok(());
+        }
+        self.write32_slow(addr, value)
+    }
+
+    #[cold]
+    fn write32_slow(&mut self, addr: u32, value: u32) -> Result<(), BusError> {
         match addr {
             CONSOLE_ADDR => Err(BusError::BadAccess { addr }),
             RAM_SIZE_ADDR => Err(BusError::BadAccess { addr }),
@@ -1227,13 +1301,13 @@ impl Bus {
             _ if Self::in_host_regs(addr) => Err(BusError::BadAccess { addr }),
             _ => {
                 let bytes = value.to_le_bytes();
-                if let Some(offset) = self.fb_offset(addr, 4) {
-                    self.display.frame_mut()[offset..offset + 4].copy_from_slice(&bytes);
-                    return Ok(());
+                match self.fb_offset(addr, 4) {
+                    Some(offset) => {
+                        self.display.frame_mut()[offset..offset + 4].copy_from_slice(&bytes);
+                        Ok(())
+                    }
+                    None => Err(BusError::OutOfRange { addr }),
                 }
-                let offset = self.ram_offset(addr, 4)?;
-                self.ram.write(offset, &bytes);
-                Ok(())
             }
         }
     }

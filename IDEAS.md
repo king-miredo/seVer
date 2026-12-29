@@ -119,3 +119,6 @@ turn.
 - (2026-12-28) Show the shared-page count and lazy-page count in Resource Monitor and `info_text`, so users can see the memory saved.
 - (2026-12-28) Grow the user area past 256 KiB with page tables allocated on demand, after the fixed 256 KiB model is proven.
 - (2026-12-28) Turn the test assembler and ELF builder in `runner/tests/common/` into a small dev crate or tool for crafting guest test apps.
+- (2026-12-29) Dynarec host scope: a dynarec needs three code generators to cover x86_64, aarch64 (Pi 4) and ARMv6 (Pi Zero). Cranelift covers x86_64 and aarch64 only; DynASM covers x86_64, aarch64 and arm32. Decide the host scope (for example x86_64 only at first, interpreter on ARM) before any backend work, and keep the memory-access checks and traps in shared Rust helpers.
+- (2026-12-28) Speed pass measurement base: add a tiny set of guest microbenchmarks (ALU loop, load/store loop, branch loop, soft-float, syscall loop) that print instructions/s with `--stats`, so each interpreter change can be compared on a fixed workload, plus the USTM-1 tokens/s check on the dev host and Pi 4.
+- (2026-12-28) Try a workspace release profile for the host binary (`lto = "thin"`, `codegen-units = 1`) and measure the change on the microbenchmarks and USTM-1 before deeper interpreter or JIT work; it costs no guest behavior change.
