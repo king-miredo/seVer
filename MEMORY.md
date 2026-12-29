@@ -151,9 +151,18 @@ as the change that makes a note stale.
   (no Xvfb), 5 s per app, `--warmup 0.5` for Balls and Breakout.
 - `--clockspeed` pacing and 60 fps mean a budget of about 66.7k guest
   instructions per frame at 4M instructions per second.
-- A true busy loop ran at about 46-47M guest instructions per second. Balls
-  and Breakout are paced by clockspeed and `wfi`. Kernel work is over half of
-  the guest work per frame. Host present cost dominates `fb`.
+- A true busy loop ran at about 46-47M guest instructions per second before
+  the interpreter speed pass. Balls and Breakout are paced by clockspeed and
+  `wfi`. Kernel work is over half of the guest work per frame. Host present
+  cost dominates `fb`.
+- Speed pass measurements (2026-12-28, dev host, dummy display, 3 s runs):
+  `tmp/busy.bin` is a bare RV32IM loop and `tmp/busy_user.bin` is the same
+  loop in user mode through Sv32 with two 4 KiB pages. Before the pass they
+  ran at about 34M and 20M guest instructions/s. After the RAM-first bus,
+  TLB, PC instruction cache and thin step loop they run at about 101M and
+  89M instructions/s. The workspace release profile with `lto = "thin"` and
+  `codegen-units = 1` measured 5-8% slower on both loops and was dropped.
+  USTM-1 token speed was not re-measured after the pass.
 
 ## Code facts that are easy to get wrong
 
