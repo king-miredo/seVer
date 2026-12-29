@@ -23,10 +23,12 @@ data, and the model state is about 64 KiB.
 
 - Type a message in the terminal line and press Enter to get a reply.
 - `/reset` clears the conversation.
-- `/greedy` toggles greedy decoding (deterministic).
+- `/greedy` toggles greedy decoding.
 - `/quit` exits. Closing the window also exits.
+- Esc stops the current reply. The text already shown stays.
 
-The window updates when the reply is complete. One token takes about 0.7
-seconds in the VM, so a reply can take several seconds. seVer shows kernel app
-windows only when the guest sleeps, so the reply does not stream on screen
-while the model runs.
+The intro text says what USTM-1 is and lists the commands. Tokens stream into
+the terminal as the model makes them. A strip at the bottom of the window
+shows a moving block and `Generating - Esc stops` while a reply runs; the
+strip is empty when idle. The app checks window events between tokens, so
+Close and Esc act between tokens. One token takes about 0.7 seconds in the VM.

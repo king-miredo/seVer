@@ -76,3 +76,10 @@ turn.
   the easy choice) to stop the current reply, keep the part already shown,
   and let the user type a new message. Closing the window or `/quit` should
   still exit.
+- (2026-12-28) Terminal output only appends, so USTM-1 Chat draws its busy mark
+  in a strip at the bottom of the window. If more apps need a working mark,
+  decide whether the terminal control gets a busy flag or a replace-last-line
+  call.
+- (2026-12-28) Esc during prompt processing leaves the model state with part
+  of the user message. Decide whether that cancel point should clear the
+  conversation, or keep it and accept the partial prompt.

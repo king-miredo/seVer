@@ -84,8 +84,11 @@ as the change that makes a note stale.
   `StepLimit`, `Idle`). `UiService::service` requests the next frame itself when
   the screen changes. Host input is fed before the UI service pass, so a drag
   marks the screen dirty and shows at the next frame deadline even while an app
-  spins. USTM-1 Chat still does not poll events between tokens (plan step 15),
-  so Close and cancel wait until its current work finishes.
+  spins. USTM-1 Chat polls window events between tokens and prompt steps:
+  Close exits, Esc stops a reply, and a line submitted during a reply stays
+  pending in the terminal until the reply ends. Terminal output only appends,
+  so the busy mark is drawn in a strip at the bottom of the window surface;
+  the terminal control sits above it.
 - `scripts/spin-check.sh` is the busy-guest redraw check: it builds a spinning
   test app (`tmp/spin-app`), boots it with Editor in `tmp/spin-vol`, drags the
   Editor title bar with `xdotool` on `${SVER_DISPLAY:-:97}` and fails unless
@@ -100,6 +103,9 @@ as the change that makes a note stale.
 - `DISPLAY=:0` is set in the environment, but `:99` has a long-running
   `Xvfb :99 -screen 0 1024x768x24` server. Use `DISPLAY=:99` for a headless
   1024x768 screen, or start a separate server (for example `:92`) for tests.
+- The host SDL window title is always `seVer`; guest window titles are drawn
+  inside it. `xdotool search --name "<guest title>"` finds nothing; search for
+  `seVer`, then map guest coordinates through host origin (192,204) at 1x.
 - `wayland` can get in the way: run with `env -u WAYLAND_DISPLAY DISPLAY=:99`.
 - Start Xvfb and the runner with `process_type: BACKGROUND`; plain `&`
   processes die when the tool command ends.
