@@ -65,3 +65,10 @@ turn.
 - (2026-12-28) Extend `scripts/spin-check.sh` with a busy app that keeps
   drawing new content, to check frames advance and not only that a host drag
   is shown.
+- (2026-12-28) Hung-app handler: seVer notices when an app does not answer a
+  close event in time and asks the user whether to kill it. For example, a
+  guest that stays busy for a long time should not block the close action.
+- (2026-12-28) Decide how a hung app gets killed. A stuck app cannot read its
+  close event, so the kernel needs a way to stop the process and free its
+  pages and windows. Also decide what counts as hung: a slow token step in
+  USTM-1 is not the same as a loop that never yields.
