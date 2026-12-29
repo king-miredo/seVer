@@ -35,10 +35,19 @@ as the change that makes a note stale.
 - Plan order agreed 2026-12-27, with steps 14-19 added 2026-12-28, is in
   `ROADMAP.md` "Agreed plan order". Priority order agreed 2026-12-28: steps
   14, 15, 9, 10, 16, 17/18, 11-13, 19; step 7 stays deferred.
-- Pi Zero runs wait until the user connects the board. A Pi 4 (Raspberry Pi OS
-  desktop) is the easier slower host for performance analysis in the meantime.
-  Launcher key is F1. Releases use Apache-2.0 with OFL text for Unifont; no
-  top-level `LICENSE` yet.
+- Pi Zero runs wait until the user connects the board. A Pi 4 (himari.local,
+  Debian 13 trixie, aarch64, 4 cores, 3.7 GiB RAM) is the easier slower host
+  for performance analysis in the meantime. Launcher key is F1. Releases use
+  Apache-2.0 with OFL text for Unifont; no top-level `LICENSE` yet.
+- Pi 4 test-host setup (checked 2026-12-28): connect with
+  `ssh llmagent@himari.local`; the password is in `../pwd` on mikuru (never
+  write it into the project). Rust is in `~/.cargo/bin`, which is not in the
+  non-interactive SSH `PATH`; add `PATH=$HOME/.cargo/bin:$PATH` for builds.
+  `libsdl3-dev` 3.2.10 and `xdotool` are installed. Debian has no riscv32 GCC
+  package, so build guest apps and images on mikuru (the dev host) and copy
+  them to the Pi. The Xorg desktop on `:10` belongs to the user and `llmagent`
+  has no access; run Pi checks with SDL dummy driver or a separate `Xvfb`
+  display.
 
 ## Checks
 

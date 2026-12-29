@@ -98,3 +98,6 @@ turn.
   on the Pi should use a separate `Xvfb` display (or use SDL dummy driver).
   The C cross compiler `riscv32-linux-gnu-gcc` is still missing on the Pi, so
   `scripts/build-all-image.sh` skips the USTM-1 Chat C app there.
+- (2026-12-28) Build guest apps on mikuru and copy the image to the Pi 4, since
+  Debian has no riscv32 GCC package. The Pi 4 runs are headless only (SDL
+  dummy or a separate Xvfb), because the desktop belongs to the user.
