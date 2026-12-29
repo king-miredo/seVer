@@ -235,6 +235,11 @@ impl Asm {
         self.ecall();
     }
 
+    /// Emit a raw instruction word.
+    fn raw(&mut self, word: u32) {
+        self.words.push(word);
+    }
+
     /// Infinite `jal x0, 0`.
     fn spin(&mut self) {
         self.words.push(0x0000_006f);
@@ -465,6 +470,53 @@ fn bad_pointer_app() -> Vec<u8> {
     asm.finish()
 }
 
+fn bad_instruction_app(marker: &str) -> Vec<u8> {
+    let mut asm = Asm::new();
+    asm.print(marker);
+    asm.raw(0x0000_0000);
+    asm.spin();
+    asm.finish()
+}
+
+fn bad_load_app(marker: &str) -> Vec<u8> {
+    let mut asm = Asm::new();
+    asm.print(marker);
+    asm.lw_abs(10, BAD_HIGH);
+    asm.exit(1);
+    asm.spin();
+    asm.finish()
+}
+
+fn waiter_app(child_id: &str, fault_code: u32) -> Vec<u8> {
+    let mut asm = Asm::new();
+    asm.print("waiter: start\n");
+    let id = asm.text(child_id);
+    asm.li_target(10, Target::Str(id));
+    asm.li(11, child_id.len() as u32);
+    asm.li(12, 0);
+    asm.li(13, 0);
+    asm.li(17, APP_LAUNCH);
+    asm.ecall();
+    asm.expect(0, "fail");
+    asm.li(10, DATA_BASE);
+    asm.li(11, 4);
+    asm.li(17, APP_WAIT);
+    asm.ecall();
+    asm.expect(fault_code, "fail");
+    asm.lw_abs(28, DATA_BASE);
+    asm.bne(28, 0, "have_pid");
+    asm.j("fail");
+    asm.label("have_pid");
+    asm.print("waiter: ok\n");
+    asm.exit(0);
+    asm.spin();
+    asm.label("fail");
+    asm.print("waiter: FAIL\n");
+    asm.exit(1);
+    asm.spin();
+    asm.finish()
+}
+
 /// Build a valid ELF app that prints `marker` and exits with code 0.
 fn child_app(marker: &str) -> Vec<u8> {
     let mut asm = Asm::new();
@@ -646,6 +698,74 @@ fn bad_manifests_and_elf_files_are_skipped_or_refused() {
         "loader reported a failure: {log}"
     );
     assert!(log.contains("child: ok"), "child did not run: {log}");
+    assert!(log.contains("alive: ok"), "alive app did not run: {log}");
+    assert!(!log.contains("kernel: panic"), "kernel panicked: {log}");
+    assert!(!log.contains("kernel: trap"), "kernel hit a trap: {log}");
+}
+
+#[test]
+fn illegal_instructions_and_bad_accesses_kill_only_the_app() {
+    let volume = temp_volume("faults");
+    install_app(
+        &volume,
+        "bad-insn",
+        &app_manifest("Bad Insn"),
+        &bad_instruction_app("bad-insn: start\n"),
+    );
+    install_app(
+        &volume,
+        "bad-load",
+        &app_manifest("Bad Load"),
+        &bad_load_app("bad-load: start\n"),
+    );
+    install_app(
+        &volume,
+        "fault-child",
+        &app_manifest("Fault Child"),
+        &bad_instruction_app("fault-child: start\n"),
+    );
+    install_app(
+        &volume,
+        "waiter",
+        &app_manifest("Waiter"),
+        &waiter_app("fault-child", 0xffff_ff00),
+    );
+    install_app(
+        &volume,
+        "alive",
+        &app_manifest("Alive"),
+        &alive_app("alive: ok\n"),
+    );
+    boot(&volume, &["bad-insn", "bad-load", "waiter", "alive"]);
+
+    let (status, log) = run_kernel(&volume, 1.5);
+    assert!(status.success(), "sver failed: {log}");
+    assert!(log.contains("kernel: boot"), "no boot line: {log}");
+    assert!(
+        log.contains("bad-insn: start"),
+        "bad-insn did not start: {log}"
+    );
+    assert!(
+        log.contains("bad-load: start"),
+        "bad-load did not start: {log}"
+    );
+    assert!(
+        log.contains("fault-child: start"),
+        "fault-child did not start: {log}"
+    );
+    assert!(
+        log.matches("kernel: app killed:").count() >= 3,
+        "expected three killed apps: {log}"
+    );
+    assert!(log.contains("waiter: start"), "waiter did not start: {log}");
+    assert!(
+        log.contains("waiter: ok"),
+        "waiter did not get the fault exit code: {log}"
+    );
+    assert!(
+        !log.contains("waiter: FAIL"),
+        "waiter reported a failure: {log}"
+    );
     assert!(log.contains("alive: ok"), "alive app did not run: {log}");
     assert!(!log.contains("kernel: panic"), "kernel panicked: {log}");
     assert!(!log.contains("kernel: trap"), "kernel hit a trap: {log}");

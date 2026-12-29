@@ -110,3 +110,7 @@ turn.
   and testable.
 - (2026-12-28) Settings Apps page: add a "Revoke all" button or a trusted-app toggle, and let a denied app ask again after a settings change instead of keeping the stored Deny forever.
 - (2026-12-28) Host list controls send `WINDOW_EVENT_SELECT` only when the selected row changes. Decide whether a click on the already selected row should send `SELECT` too, or add a `control_list_select` call so apps can set the first selection themselves.
+- (2026-12-28) Kernel "app killed" message: show a small notice in the task bar or a system dialog with the app name and cause, not only the console line.
+- (2026-12-28) Put the fault exit code (`0xFFFF_FF00`) in `sver-abi` and the C headers as `EXIT_FAULT`, so C apps can test for it without hardcoding the number.
+- (2026-12-28) Reuse the handcrafted RV32I assembler and ELF builder from `runner/tests/bad_input.rs` for a small fuzz pass over draw lists, syscall arguments and ELF headers.
+- (2026-12-28) Draw `COPY` allows screen handle 0 as a source; decide whether apps may copy the visible screen or only their own windows.

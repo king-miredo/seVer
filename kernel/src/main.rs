@@ -539,6 +539,12 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
         handle_syscall(frame);
         return;
     }
+    // A trap from user mode kills only that process. An interrupt or a trap
+    // from supervisor mode is a kernel fault.
+    if scause & (1 << 31) == 0 && !read_sstatus_spp() {
+        handle_user_trap(frame, scause);
+        return;
+    }
 
     console::write_str("kernel: trap scause=0x");
     write_hex(scause);
@@ -548,6 +554,47 @@ extern "C" fn trap_handler(frame: *mut TrapFrame) {
     write_hex(read_stval());
     console::write_str("\n");
     halt(1);
+}
+
+/// Mark a process exited and release its resources. `child_exited` reports
+/// the exit code to the parent, if any.
+fn terminate_process(state: &mut State, current: usize, code: u32) {
+    let parent_id = state.processes[current].parent_id;
+    let pid = state.processes[current].id;
+    state.processes[current].active = false;
+    state.processes[current].waiting = false;
+    state.processes[current].wait_child = false;
+    state.processes[current].wait_deadline = 0;
+    mem::free_user_pages(&mut state.processes[current].user_pages);
+    files::close_owned_by(current);
+    window::close_owned_by(current);
+    settings::cancel_preview(state);
+    apps::child_exited(parent_id, pid, code);
+}
+
+/// Exit code reported by `app_wait` when a process was killed by a trap.
+const FAULT_EXIT_CODE: u32 = 0xffff_ff00;
+
+/// Kill the current process after a user-mode trap, then switch to the next
+/// runnable process or enter the idle loop. Other apps keep running.
+fn handle_user_trap(frame: *mut TrapFrame, scause: u32) {
+    console::write_str("kernel: app killed: scause=0x");
+    write_hex(scause);
+    console::write_str(" sepc=0x");
+    write_hex(read_sepc());
+    console::write_str(" stval=0x");
+    write_hex(read_stval());
+    console::write_str("\n");
+    let state = unsafe { &mut *STATE.0.get() };
+    let current = state.current;
+    if !state.processes[current].active {
+        enter_idle();
+    }
+    terminate_process(state, current, FAULT_EXIT_CODE);
+    match next_runnable(state, current) {
+        Some(next) => switch_to(state, frame, next),
+        None => enter_idle(),
+    }
 }
 
 fn handle_timer(frame: *mut TrapFrame) {
@@ -639,17 +686,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
             return;
         }
         EXIT => {
-            let parent_id = state.processes[current].parent_id;
-            let pid = state.processes[current].id;
-            state.processes[current].active = false;
-            state.processes[current].waiting = false;
-            state.processes[current].wait_child = false;
-            state.processes[current].wait_deadline = 0;
-            mem::free_user_pages(&mut state.processes[current].user_pages);
-            files::close_owned_by(current);
-            window::close_owned_by(current);
-            settings::cancel_preview(state);
-            apps::child_exited(parent_id, pid, arg0);
+            terminate_process(state, current, arg0);
             match next_runnable(state, current) {
                 Some(next) => switch_to(state, frame, next),
                 None => enter_idle(),
@@ -1234,6 +1271,16 @@ fn read_stval() -> u32 {
         asm!("csrr {value}, stval", value = out(reg) value, options(nomem, nostack));
     }
     value
+}
+
+/// True when `sstatus.SPP` is set (the trap came from supervisor mode).
+fn read_sstatus_spp() -> bool {
+    let mut value: u32;
+    unsafe {
+        asm!("csrr {value}, sstatus", value = out(reg) value, options(nomem, nostack));
+    }
+    value &= 1 << 8;
+    value != 0
 }
 
 fn read_csr_sie() -> u32 {

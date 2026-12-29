@@ -10,16 +10,18 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 
 ## Current status (2026-12-28)
 
-- Runner, VM, kernel and apps work. Tests: 120 runner, 31 ABI, VM and SDK
-  suites pass. The desktop has windows, a task bar, controls, dialogs, the
-  F1 launcher and the `seVer` menu.
+- Runner, VM, kernel and apps work. Tests: 136 runner, 3 bad-input kernel
+  integration, 32 ABI, 9 VM, 7 file and 51 machine suites pass. The desktop
+  has windows, a task bar, controls, dialogs, the F1 launcher and the `seVer`
+  menu.
 - Milestone 11 (usability plan) items 1-7 and 9 are done. Plan steps 1 (F1
   launcher key), 2 (docs trim), 3 (process and window slots), 4 (controls), 5
   (terminal control and focus fixes), 6 (bitmap themes), 8 (Settings pages),
   14 (host redraw) and 15 (USTM-1 Chat polish) are done. Plan step 7 (window
-  menu and zoom) is deferred. The priority order agreed 2026-12-28 now starts
-  at plan step 9 (capabilities), then step 10 (bad-input pass), step 16 (user
-  memory), steps 17/18 (C runtime and RVC), steps 11-13, and step 19 (speed).
+  menu and zoom) is deferred. The priority order agreed 2026-12-28 is at
+  step 16 (user memory) now: plan steps 9 (capabilities) and 10 (bad-input
+  pass) are done, then steps 17/18 (C runtime and RVC), steps 11-13, and
+  step 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -128,7 +130,7 @@ change.
 - [ ] 7. Milestone 11 item 8: window menu and per-window zoom.
 - [x] 8. Milestone 11 item 9: Settings pages. One `settings` app with page buttons for Display, Desktop & Theme, Apps and About; shared Preview/Keep/Revert/Reset with 10-second revert; theme list from `themes/`; `theme_set` (50) and `theme_preview` (51) carry the theme folder id; Apps page read-only; `sver.version` info name; About facts; `CONTROL_MAX` raised to 64 controls per window. Small ABI addition (theme id in the two theme calls and in `request::SET_THEME`, new info name); C headers and the `theme-app` C example updated. Verified by runner and ABI tests, kernel, app and C builds, image build and Xvfb runs.
 - [x] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission. Six capabilities (`files`, `share`, `clipboard`, `network`, `sound`, `install`), trusted stock ids, host checks for clipboard and path operations, `permissions` answers file, modal Allow/Deny prompt (UI request, clipboard shortcuts, file operations), and the Settings Apps page with Allow/Deny. No ABI change in the last unit; earlier unit added app table perm word, `FILE_APP` and C header updates. Verified by tests, builds, image build and Xvfb runs.
-- [ ] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app.
+- [x] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app. Draw-list and COPY source surface checks, kernel tests in `runner/tests/bad_input.rs` that boot the real kernel with crafted apps for bad pointers, bad manifests, bad ELF files, illegal instructions and bad accesses, and a kernel trap path that kills only the faulting app (exit code `0xFFFF_FF00`). Verified by VM and integration tests, kernel and runner builds, the image build and a smoke boot.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after the first sll hello-window program.
 - [ ] 12. Network bridge, then the OpenAI-compatible LLM client app.
 - [ ] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Large; not in the current milestone.
@@ -155,4 +157,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: step 10 (bad-input tests), then step 16 (user memory), steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: step 16 (user memory), then steps 17/18, steps 11-13 and step 19. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

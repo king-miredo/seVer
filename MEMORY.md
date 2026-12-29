@@ -271,7 +271,13 @@ as the change that makes a note stale.
   denied). Kernel `clip_set`/`clip_get` pass the caller's process slot in
   the request header, so header app word 7 is the calling app (not slot 0). File dialog hides `host` without `share` and `host/apps` without
   `install`; New folder checks the write rule.
--   Bad manifests and ELF files: kernel `read_manifest` and `load_elf_stream`
+-   User faults: `trap_handler` sends timer (`scause` 0x80000005) and user ecall
+  to their handlers. A synch exception with `sstatus.SPP == 0` kills the
+  current process: `terminate_process` is shared with `EXIT`, the parent
+  gets `FAULT_EXIT_CODE` 0xFFFF_FF00, and the kernel prints
+  `kernel: app killed: scause=... sepc=... stval=...`. A supervisor trap or
+  non-timer interrupt still prints `kernel: trap ...` and halts (1).
+- Bad manifests and ELF files: kernel `read_manifest` and `load_elf_stream`
   reject bad input with `AppError::BadCommand` before any process slot is
   made active; `load_app_list` skips bad manifest folders. The bad-ELF
   integration test mutates a valid ELF (header, phdr, flags, entry, ranges)
