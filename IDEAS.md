@@ -92,3 +92,9 @@ turn.
 - (2026-12-28) Record the Pi 4 test-host setup in `MEMORY.md`: SSH target,
   needed apt packages (`libsdl3-dev`), `~/.cargo/bin` on PATH, and that the
   Xorg desktop belongs to user `pi` while tests connect as `llmagent`.
+- (2026-12-28) Pi 4 after `libsdl3-dev` install: SDL3 3.2.10 headers and library
+  work with `cc` and the dummy video driver. `xdotool` is present now too.
+  The Xorg display on `:10` still needs auth for user `pi`, so headless runs
+  on the Pi should use a separate `Xvfb` display (or use SDL dummy driver).
+  The C cross compiler `riscv32-linux-gnu-gcc` is still missing on the Pi, so
+  `scripts/build-all-image.sh` skips the USTM-1 Chat C app there.
