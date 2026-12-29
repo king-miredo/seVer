@@ -17,7 +17,7 @@ pub use bus::{
     Bus, BusError, Console, DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_WIDTH, Display, DisplayMode,
 };
 pub use cpu::{Cpu, Privilege, Trap, cause};
-pub use files::{DirEntry, FileError, FileGuard, FileKind, FileStat, HostFiles};
+pub use files::{DirEntry, FileDecision, FileError, FileGuard, FileKind, FileStat, HostFiles};
 pub use font::{glyph_cells, text_cells};
 pub use machine::{DebugEvent, LoadError, Machine, RunResult};
 pub use sver_abi::{

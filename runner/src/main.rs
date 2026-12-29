@@ -813,6 +813,69 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
         if total_steps >= config.max_steps {
             return Err(format!("step limit reached after {total_steps} steps"));
         }
+        // A host file operation that waits for a permission answer freezes
+        // the guest until the user chooses Allow or Deny.
+        if machine.bus.file_ask().is_some() {
+            if !ui.has_perm_prompt() {
+                match ui.take_perm_answer() {
+                    Some(allow) => {
+                        if allow {
+                            machine.bus.retry_file_op();
+                        } else {
+                            machine.bus.deny_file_op();
+                        }
+                    }
+                    None => {
+                        if let Some((app_id, requested)) = machine.bus.file_ask() {
+                            ui.open_perm_prompt(&app_id, requested, 0);
+                        }
+                    }
+                }
+            }
+            if machine.bus.file_ask().is_some() {
+                if !poll_window(&mut window, &mut machine, &mut ui) {
+                    return Ok(0);
+                }
+                let (seconds, offset_minutes) = clock::now();
+                let minute = ui::local_minute(seconds, offset_minutes);
+                machine.bus.set_wall_time(seconds, offset_minutes);
+                machine.bus.set_monotonic_millis(clock::monotonic_millis());
+                let _ = ui.service(&mut machine.bus, minute);
+                if ui.take_exit_request() {
+                    return Ok(0);
+                }
+                ui.render_if_dirty(&mut machine.bus, minute);
+                show_due_frame(
+                    &mut window,
+                    &mut pixels,
+                    &mut machine.bus,
+                    &mut ui,
+                    config.fullscreen,
+                    minute,
+                    stats,
+                )?;
+                let frame_wait = ui.frame_wait(Instant::now());
+                let mut timeout = idle_wait(
+                    clock::monotonic_millis(),
+                    0,
+                    time_until_next_minute(),
+                    frame_wait,
+                );
+                if let Some(deadline) = deadline {
+                    timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                }
+                match window.as_mut() {
+                    Some(win) => {
+                        win.wait_event(timeout);
+                        if !win.is_open() {
+                            return Ok(0);
+                        }
+                    }
+                    None => std::thread::sleep(timeout),
+                }
+            }
+            continue;
+        }
         if let Some(rate) = config.clockspeed {
             if let Some(wait) = clock_wait(rate, pace_steps, pace_start.elapsed()) {
                 std::thread::sleep(wait);

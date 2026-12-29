@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use sver_abi::syscall::{
 use sver_abi::ui::{
     APP_ENTRY_ID_OFFSET, APP_ENTRY_PERM_OFFSET, APP_TABLE_HEADER_BYTES, NO_APP, UI_APP_TABLE,
 };
-use sver_vm::{Bus, DirEntry, FileError, FileGuard, FileKind, FileStat, HostFiles};
+use sver_vm::{Bus, DirEntry, FileDecision, FileError, FileGuard, FileKind, FileStat, HostFiles};
 
 const RAM_SIZE: usize = 64 * 1024;
 
@@ -271,15 +271,32 @@ fn bridge_runs_file_operations_in_guest_memory() {
 
 struct RecordingGuard {
     deny: bool,
+    ask: Rc<Cell<bool>>,
     calls: Rc<RefCell<Vec<(Vec<u8>, u32, bool, String)>>>,
 }
 
 impl FileGuard for RecordingGuard {
-    fn check_file(&mut self, app_id: &[u8], requested: u32, write: bool, path: &str) -> u32 {
-        self.calls
-            .borrow_mut()
-            .push((app_id.to_vec(), requested, write, path.to_string()));
-        if self.deny { ERR_DENIED } else { 0 }
+    fn check_file(
+        &mut self,
+        app_id: &[u8],
+        requested: u32,
+        write: bool,
+        path: &str,
+        answers: &[u8],
+    ) -> FileDecision {
+        self.calls.borrow_mut().push((
+            app_id.to_vec(),
+            requested,
+            write,
+            format!("{path} [{}]", String::from_utf8_lossy(answers)),
+        ));
+        if self.deny {
+            FileDecision::Deny
+        } else if self.ask.get() {
+            FileDecision::Ask
+        } else {
+            FileDecision::Allow
+        }
     }
 }
 
@@ -303,6 +320,7 @@ fn bridge_checks_file_operations_for_the_app_in_file_app() {
     let calls = Rc::new(RefCell::new(Vec::new()));
     bus.set_file_guard(Box::new(RecordingGuard {
         deny: true,
+        ask: Rc::new(Cell::new(false)),
         calls: Rc::clone(&calls),
     }));
 
@@ -365,15 +383,15 @@ fn bridge_checks_file_operations_for_the_app_in_file_app() {
         assert_eq!(calls.len(), 6);
         assert_eq!(
             calls[0],
-            (b"demo".to_vec(), 5, false, "note.txt".to_string())
+            (b"demo".to_vec(), 5, false, "note.txt []".to_string())
         );
         assert_eq!(
             calls[1],
-            (b"demo".to_vec(), 5, true, "note.txt".to_string())
+            (b"demo".to_vec(), 5, true, "note.txt []".to_string())
         );
         assert_eq!(
             calls[4],
-            (b"demo".to_vec(), 5, true, "note.txt".to_string())
+            (b"demo".to_vec(), 5, true, "note.txt []".to_string())
         );
     }
 
@@ -402,6 +420,68 @@ fn bridge_checks_file_operations_for_the_app_in_file_app() {
 }
 
 #[test]
+fn bridge_waits_for_answers_on_ask_and_runs_the_operation_again() {
+    let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
+    bus.set_host_files(Box::new(FakeFiles::new()));
+    let path_addr = RAM_BASE + 0x1000;
+    let table_addr = RAM_BASE + 0x2000;
+    ram(&mut bus, path_addr, b"note.txt");
+    assert_eq!(op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]), 0);
+
+    ram(&mut bus, table_addr, &1u32.to_le_bytes());
+    let entry = table_addr + APP_TABLE_HEADER_BYTES;
+    ram(&mut bus, entry, &4u32.to_le_bytes());
+    ram(&mut bus, entry + 4, &4u32.to_le_bytes());
+    ram(&mut bus, entry + APP_ENTRY_ID_OFFSET, b"demo");
+    ram(&mut bus, entry + APP_ENTRY_PERM_OFFSET, &4u32.to_le_bytes());
+    bus.write32(UI_APP_TABLE, table_addr).unwrap();
+    let ask = Rc::new(Cell::new(true));
+    bus.set_file_guard(Box::new(RecordingGuard {
+        deny: false,
+        ask: Rc::clone(&ask),
+        calls: Rc::new(RefCell::new(Vec::new())),
+    }));
+    bus.write32(FILE_APP, 0).unwrap();
+
+    // The operation waits and stores the app id and requested bits.
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        0
+    );
+    assert_eq!(bus.file_ask(), Some((b"demo".to_vec(), 4)));
+    assert_eq!(bus.read32(FILE_RESULT).unwrap(), 0);
+
+    // Retry runs the same operation again, now allowed.
+    ask.set(false);
+    bus.retry_file_op();
+    assert_eq!(bus.file_ask(), None);
+    assert_eq!(bus.read32(FILE_RESULT).unwrap(), 1);
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+
+    // Deny refuses the operation without running it.
+    ask.set(true);
+    assert_eq!(op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]), 0);
+    assert_eq!(bus.file_ask(), Some((b"demo".to_vec(), 4)));
+    bus.deny_file_op();
+    assert_eq!(bus.file_ask(), None);
+    assert_eq!(bus.read32(FILE_RESULT).unwrap(), ERR_DENIED);
+    ask.set(false);
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        1
+    );
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+}
+
+#[test]
 fn bridge_allows_checked_operations_when_the_guard_accepts() {
     let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
     bus.set_host_files(Box::new(FakeFiles::new()));
@@ -416,6 +496,7 @@ fn bridge_allows_checked_operations_when_the_guard_accepts() {
     bus.write32(UI_APP_TABLE, table_addr).unwrap();
     bus.set_file_guard(Box::new(RecordingGuard {
         deny: false,
+        ask: Rc::new(Cell::new(false)),
         calls: Rc::new(RefCell::new(Vec::new())),
     }));
     bus.write32(FILE_APP, 0).unwrap();

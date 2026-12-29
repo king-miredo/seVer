@@ -7,9 +7,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use sver_vm::FileGuard;
-use sver_vm::app::perm;
+use sver_vm::app::{APP_ID_MAX, PERMISSIONS_MAX, perm};
 use sver_vm::syscall::ERR_DENIED;
+use sver_vm::{FileDecision, FileGuard};
 
 /// Stock app ids that hold every capability with no answer needed.
 pub const TRUSTED: [&[u8]; 8] = [
@@ -26,6 +26,25 @@ pub const TRUSTED: [&[u8]; 8] = [
 /// True when `app_id` is a trusted stock app id.
 pub fn is_trusted(app_id: &[u8]) -> bool {
     TRUSTED.iter().any(|&id| id == app_id)
+}
+
+/// Capability names of `bits` for messages, joined with `, `.
+pub fn names(bits: u32) -> String {
+    let mut out = String::new();
+    for (index, &name) in perm::NAMES.iter().enumerate() {
+        if bits & (1 << index) != 0 {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(&String::from_utf8_lossy(name));
+        }
+    }
+    out
+}
+
+/// Capability names of `bits` in `permissions` file format (no spaces).
+pub fn file_names(bits: u32) -> String {
+    names(bits).replace(", ", ",")
 }
 
 /// Capabilities a host file operation needs for `app_id`.
@@ -55,17 +74,75 @@ pub fn file_required(app_id: &[u8], write: bool, path: &str) -> u32 {
     required
 }
 
+/// Parse the `permissions` answers file. One line per app:
+/// `<app-id>=<comma list>`. Blank lines are ignored. A bad file gives no
+/// answers.
+pub fn parse_answers(bytes: &[u8]) -> HashMap<Vec<u8>, u32> {
+    let mut answers = HashMap::new();
+    if bytes.len() > PERMISSIONS_MAX {
+        return answers;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return answers;
+    };
+    for raw in text.split('\n') {
+        let line = raw.trim_matches(|c| c == ' ' || c == '\t' || c == '\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((id, value)) = line.split_once('=') else {
+            return HashMap::new();
+        };
+        let id = id.trim_matches(|c| c == ' ' || c == '\t');
+        let value = value.trim_matches(|c| c == ' ' || c == '\t');
+        let id_bytes = id.as_bytes();
+        if id_bytes.is_empty()
+            || id_bytes.len() > APP_ID_MAX
+            || id_bytes == b"."
+            || id_bytes == b".."
+            || id_bytes.contains(&b'/')
+            || id_bytes.contains(&0)
+        {
+            return HashMap::new();
+        }
+        let Some(bits) = perm::parse(value.as_bytes()) else {
+            return HashMap::new();
+        };
+        if answers.contains_key(id_bytes) {
+            return HashMap::new();
+        }
+        answers.insert(id_bytes.to_vec(), bits);
+    }
+    answers
+}
+
 /// Capability answers for apps and the checks built on them.
 pub struct Permissions {
-    /// Stored answers from the `permissions` file: app id -> granted bits.
+    /// Stored answers: app id -> granted bits. An entry with 0 bits is a
+    /// stored Deny.
     answers: HashMap<Vec<u8>, u32>,
+    /// Last `permissions` file bytes passed to `load`.
+    last_file: Option<Vec<u8>>,
 }
 
 impl Permissions {
     pub fn new() -> Self {
         Self {
             answers: HashMap::new(),
+            last_file: None,
         }
+    }
+
+    /// Take the current `permissions` file bytes. When they differ from the
+    /// last bytes, replace the answers with the parsed file. A missing or bad
+    /// file gives no answers. Equal bytes keep in-memory answers, so a prompt
+    /// answer still works when the volume cannot be written.
+    pub fn load(&mut self, bytes: &[u8]) {
+        if self.last_file.as_deref() == Some(bytes) {
+            return;
+        }
+        self.last_file = Some(bytes.to_vec());
+        self.answers = parse_answers(bytes);
     }
 
     /// Capabilities an app holds: trusted ids hold all, others their answer.
@@ -81,6 +158,32 @@ impl Permissions {
     /// dropped.
     pub fn set_answer(&mut self, app_id: &[u8], bits: u32) {
         self.answers.insert(app_id.to_vec(), bits & perm::ALL);
+    }
+
+    /// True when the app has a stored Allow or Deny answer.
+    pub fn has_answer(&self, app_id: &[u8]) -> bool {
+        self.answers.contains_key(app_id)
+    }
+
+    /// True when a protected call by an untrusted app must ask the user
+    /// first: the app has no answer yet and asks for at least one capability.
+    pub fn needs_prompt(&self, app_id: &[u8], requested: u32) -> bool {
+        !is_trusted(app_id) && requested != 0 && !self.answers.contains_key(app_id)
+    }
+
+    /// File contents with every stored answer, sorted by app id. A stored
+    /// empty list writes `id=` and means denied.
+    pub fn file_text(&self) -> Vec<u8> {
+        let mut ids: Vec<&Vec<u8>> = self.answers.keys().collect();
+        ids.sort();
+        let mut out = String::new();
+        for id in ids {
+            out.push_str(&String::from_utf8_lossy(id));
+            out.push('=');
+            out.push_str(&file_names(self.answers[id]));
+            out.push('\n');
+        }
+        out.into_bytes()
     }
 
     /// True when the app holds every bit in `required`.
@@ -109,8 +212,24 @@ impl Permissions {
 pub struct SharedPermissions(pub Rc<RefCell<Permissions>>);
 
 impl FileGuard for SharedPermissions {
-    fn check_file(&mut self, app_id: &[u8], _requested: u32, write: bool, path: &str) -> u32 {
-        self.0.borrow().check_file(app_id, write, path)
+    fn check_file(
+        &mut self,
+        app_id: &[u8],
+        requested: u32,
+        write: bool,
+        path: &str,
+        answers: &[u8],
+    ) -> FileDecision {
+        let mut permissions = self.0.borrow_mut();
+        permissions.load(answers);
+        let required = file_required(app_id, write, path);
+        if permissions.allows(app_id, required) {
+            FileDecision::Allow
+        } else if permissions.needs_prompt(app_id, requested & required) {
+            FileDecision::Ask
+        } else {
+            FileDecision::Deny
+        }
     }
 }
 
@@ -126,6 +245,7 @@ mod tests {
             assert_eq!(permissions.granted(id), perm::ALL);
             assert_eq!(permissions.check(id, perm::CLIPBOARD), 0);
             assert_eq!(permissions.check(id, perm::INSTALL), 0);
+            assert!(!permissions.needs_prompt(id, perm::CLIPBOARD));
         }
         assert!(!is_trusted(b"demo"));
     }
@@ -144,8 +264,79 @@ mod tests {
         assert_eq!(permissions.check(b"demo", perm::FILES), 0);
         assert_eq!(permissions.check(b"demo", perm::CLIPBOARD), 0);
         assert_eq!(permissions.check(b"demo", perm::SHARE), ERR_DENIED);
+        assert!(permissions.has_answer(b"demo"));
         permissions.set_answer(b"demo", 0);
         assert_eq!(permissions.granted(b"demo"), 0);
+        assert!(permissions.has_answer(b"demo"));
+    }
+
+    #[test]
+    fn prompt_is_needed_only_for_untrusted_apps_without_answers() {
+        let mut permissions = Permissions::new();
+        assert!(permissions.needs_prompt(b"demo", perm::CLIPBOARD));
+        assert!(!permissions.needs_prompt(b"demo", 0));
+        assert!(permissions.needs_prompt(b"demo", perm::FILES | perm::SHARE));
+        permissions.set_answer(b"demo", 0);
+        assert!(!permissions.needs_prompt(b"demo", perm::CLIPBOARD));
+        permissions.set_answer(b"other", perm::SHARE);
+        assert!(permissions.needs_prompt(b"demo2", perm::FILES));
+        assert!(!permissions.needs_prompt(b"other", perm::SHARE));
+        assert!(permissions.needs_prompt(b"empty", 0) == false);
+    }
+
+    #[test]
+    fn answers_file_parses_and_rejects_bad_input() {
+        let answers = parse_answers(b"demo=files,clipboard\nother=\n\n");
+        assert_eq!(answers.len(), 2);
+        assert_eq!(
+            answers.get(&b"demo".to_vec()),
+            Some(&(perm::FILES | perm::CLIPBOARD))
+        );
+        assert_eq!(answers.get(&b"other".to_vec()), Some(&0));
+        assert!(parse_answers(b"demo=bogus\n").is_empty());
+        assert!(parse_answers(b"demo\n").is_empty());
+        assert!(parse_answers(b"demo=files\ndemo=sound\n").is_empty());
+        assert!(parse_answers(b"=files\n").is_empty());
+        assert!(parse_answers(b"dir/demo=files\n").is_empty());
+        assert!(parse_answers(b"..=files\n").is_empty());
+        assert!(parse_answers(b"demo=files, share\n").is_empty());
+        let long = format!("demo={}\n", "files,".repeat(PERMISSIONS_MAX / 6 + 1));
+        assert!(parse_answers(long.as_bytes()).is_empty());
+        assert_eq!(parse_answers(b"").len(), 0);
+    }
+
+    #[test]
+    fn load_reads_each_file_version_once_and_formats_answers() {
+        let mut permissions = Permissions::new();
+        permissions.load(b"demo=files\n");
+        assert!(permissions.allows(b"demo", perm::FILES));
+        permissions.set_answer(b"demo", perm::FILES | perm::SHARE);
+        // The same file bytes keep the in-memory answer.
+        permissions.load(b"demo=files\n");
+        assert!(permissions.allows(b"demo", perm::SHARE));
+        // New bytes replace the answers.
+        permissions.load(b"demo=files\nother=sound\n");
+        assert!(!permissions.allows(b"demo", perm::SHARE));
+        assert!(permissions.allows(b"other", perm::SOUND));
+        permissions.set_answer(b"denied", 0);
+        assert_eq!(
+            String::from_utf8(permissions.file_text()).unwrap(),
+            "demo=files\ndenied=\nother=sound\n"
+        );
+        permissions.load(b"bad\n");
+        assert!(!permissions.allows(b"demo", perm::FILES));
+        assert!(!permissions.has_answer(b"denied"));
+    }
+
+    #[test]
+    fn names_join_and_round_trip_through_the_file_format() {
+        assert_eq!(names(0), "");
+        assert_eq!(names(perm::FILES | perm::CLIPBOARD), "files, clipboard");
+        assert_eq!(file_names(perm::FILES | perm::CLIPBOARD), "files,clipboard");
+        assert_eq!(
+            perm::parse(file_names(perm::ALL).as_bytes()),
+            Some(perm::ALL)
+        );
     }
 
     #[test]

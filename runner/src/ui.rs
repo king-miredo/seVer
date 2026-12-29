@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::perm::Permissions;
 use crate::theme::{CloseArt, FrameArt, MANIFEST_MAX, MAX_IMAGE_BYTES, SviImage, parse_manifest};
-use sver_vm::app::perm;
+use sver_vm::app::{PERMISSIONS_FILE, PERMISSIONS_MAX, perm};
 use sver_vm::clip;
 use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
 use sver_vm::file::FILE_PATH_MAX;
@@ -748,18 +748,30 @@ struct Menu {
     submenu_parent: Option<usize>,
 }
 
-/// A host dialog that does not belong to a window: About or Quit confirm.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A host dialog that does not belong to a window: About, Quit confirm or a
+/// permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoticeKind {
     About,
     QuitConfirm,
+    Permission,
 }
 
 #[derive(Clone, Copy)]
 struct Notice {
     kind: NoticeKind,
-    /// Focused button index: 0 is OK or Yes, 1 is No.
+    /// Focused button index: 0 is OK, Yes or Allow, 1 is No or Deny.
     focus: usize,
+}
+
+/// A permission prompt that waits for Allow or Deny.
+struct PendingPerm {
+    app_id: Vec<u8>,
+    app_name: String,
+    /// Capability bits the manifest asks for.
+    requested: u32,
+    /// Key event to replay after Allow (a clipboard shortcut), or 0.
+    replay_key: u32,
 }
 
 /// Open launcher overlay with its filter text and selection.
@@ -999,6 +1011,10 @@ pub struct UiService {
     clipboard: Option<Box<dyn HostClipboard>>,
     /// Capability answers shared with the VM file bridge.
     permissions: Rc<RefCell<Permissions>>,
+    /// Open permission prompt, if any.
+    pending_perm: Option<PendingPerm>,
+    /// Answer of the last finished permission prompt.
+    perm_answered: Option<bool>,
     next_z: u32,
     /// Next cascade position for a new window.
     cascade_x: i32,
@@ -1700,6 +1716,8 @@ impl UiService {
             text_drag_control: 0,
             clipboard: None,
             permissions: Rc::new(RefCell::new(Permissions::new())),
+            pending_perm: None,
+            perm_answered: None,
             next_z: 0,
             cascade_x: CASCADE_X,
             cascade_y: CASCADE_Y,
@@ -1864,6 +1882,126 @@ impl UiService {
         Rc::clone(&self.permissions)
     }
 
+    /// True while the modal permission prompt is open.
+    pub fn has_perm_prompt(&self) -> bool {
+        self.pending_perm.is_some()
+    }
+
+    /// Take the answer of the last finished permission prompt, if any.
+    pub fn take_perm_answer(&mut self) -> Option<bool> {
+        self.perm_answered.take()
+    }
+
+    /// Open the modal Allow/Deny prompt for an app. Does nothing when another
+    /// notice is open or the app asks for no capability.
+    pub fn open_perm_prompt(&mut self, app_id: &[u8], requested: u32, replay_key: u32) {
+        if self.notice.is_some() || self.pending_perm.is_some() || requested & perm::ALL == 0 {
+            return;
+        }
+        let app_name = self
+            .apps
+            .iter()
+            .find(|app| app.id == app_id)
+            .map(|app| String::from_utf8_lossy(&app.name).into_owned())
+            .unwrap_or_else(|| String::from_utf8_lossy(app_id).into_owned());
+        self.pending_perm = Some(PendingPerm {
+            app_id: app_id.to_vec(),
+            app_name,
+            requested: requested & perm::ALL,
+            replay_key,
+        });
+        self.perm_answered = None;
+        self.notice = Some(Notice {
+            kind: NoticeKind::Permission,
+            focus: 1,
+        });
+        self.dirty = true;
+        self.request_frame();
+    }
+
+    /// True when the open notice is a permission prompt.
+    fn perm_prompt_open(&self) -> bool {
+        self.pending_perm.is_some()
+            && matches!(
+                self.notice,
+                Some(Notice {
+                    kind: NoticeKind::Permission,
+                    ..
+                })
+            )
+    }
+
+    /// Open the prompt for app table index `app_index` when the app has no
+    /// answer yet and its manifest asks for `needed`. Returns true when it
+    /// opened.
+    fn prompt_for_app(&mut self, app_index: u32, needed: u32, replay_key: u32) -> bool {
+        if self.notice.is_some() || self.pending_perm.is_some() || app_index == NO_APP {
+            return false;
+        }
+        let Some(app) = self.apps.get(app_index as usize) else {
+            return false;
+        };
+        if app.perm & needed == 0 || !self.permissions.borrow().needs_prompt(&app.id, app.perm) {
+            return false;
+        }
+        let id = app.id.clone();
+        self.open_perm_prompt(&id, app.perm, replay_key);
+        self.pending_perm.is_some()
+    }
+
+    /// True when the app that owns window `handle` holds the clipboard
+    /// capability. Otherwise, when the app has no answer yet, open the prompt
+    /// and replay `key_event` after Allow. Returns false when the clipboard
+    /// action must not run now.
+    fn clipboard_allowed_for(&mut self, handle: u32, key_event: u32) -> bool {
+        if self.window_allows(handle, perm::CLIPBOARD) {
+            return true;
+        }
+        let Some(index) = self.find_window(handle) else {
+            return false;
+        };
+        let app_index = self.windows[index].app_index;
+        self.prompt_for_app(app_index, perm::CLIPBOARD, key_event);
+        false
+    }
+
+    /// Answer the open permission prompt: store the answer in memory and in
+    /// the `permissions` file, replay the saved key after Allow and close the
+    /// prompt.
+    fn resolve_perm_prompt(&mut self, bus: &mut Bus, allow: bool) {
+        if !self.perm_prompt_open() {
+            return;
+        }
+        let Some(pending) = self.pending_perm.take() else {
+            return;
+        };
+        let bits = if allow {
+            pending.requested & perm::ALL
+        } else {
+            0
+        };
+        self.permissions
+            .borrow_mut()
+            .set_answer(&pending.app_id, bits);
+        let text = self.permissions.borrow().file_text();
+        let _ = bus.ui_write(PERMISSIONS_FILE, &text);
+        if allow && pending.replay_key != 0 {
+            bus.push_key_event(pending.replay_key);
+        }
+        self.notice = None;
+        self.perm_answered = Some(allow);
+        self.dirty = true;
+        self.request_frame();
+    }
+
+    /// Take the current `permissions` file bytes into the shared answers.
+    fn sync_permissions(&mut self, bus: &mut Bus) {
+        let bytes = bus
+            .ui_read(PERMISSIONS_FILE, PERMISSIONS_MAX)
+            .unwrap_or_default();
+        self.permissions.borrow_mut().load(&bytes);
+    }
+
     /// True when the app at table index `app_index` holds capability `bit`.
     /// Requests without an app table entry (`NO_APP` or an unknown index)
     /// pass; the kernel and bare programs have no app identity.
@@ -1962,6 +2100,7 @@ impl UiService {
             self.dirty = true;
             show = true;
         }
+        self.sync_permissions(bus);
         self.drain_requests(bus, request_addr, event_addr);
         self.poll_quit(Instant::now());
         self.refresh_app_table(bus);
@@ -2113,11 +2252,23 @@ impl UiService {
         let mut read = ram_read(bus, request_addr + (RING_READ as u32) * 4);
         let write = ram_read(bus, request_addr + (RING_WRITE as u32) * 4);
         while read != write {
+            if self.perm_prompt_open() {
+                return;
+            }
             let slot = read % REQUEST_SLOTS as u32;
             let slot_addr = request_addr + request_slot_offset(slot);
             let mut words = [0u32; REQUEST_WORDS];
             for (index, word) in words.iter_mut().enumerate() {
                 *word = ram_read(bus, slot_addr + (index as u32) * 4);
+            }
+            // A protected clipboard call from an app with no answer asks the
+            // user first. The request stays in the ring and retries after the
+            // answer.
+            if matches!(words[0], request::CLIP_SET | request::CLIP_GET)
+                && !self.app_allows(words[REQUEST_APP_WORD], perm::CLIPBOARD)
+                && self.prompt_for_app(words[REQUEST_APP_WORD], perm::CLIPBOARD, 0)
+            {
+                return;
             }
             let reply = self.handle_request(bus, event_addr, &words);
             let header = request_addr;
@@ -3429,15 +3580,15 @@ impl UiService {
                 return true;
             }
             if key == b'c' as u32 {
-                self.text_field_copy(index, slot);
+                self.text_field_copy(index, slot, event);
                 return true;
             }
             if key == b'x' as u32 {
-                self.text_field_cut(index, slot, bus, event_addr);
+                self.text_field_cut(index, slot, event, bus, event_addr);
                 return true;
             }
             if key == b'v' as u32 {
-                self.text_field_paste(index, slot, bus, event_addr);
+                self.text_field_paste(index, slot, event, bus, event_addr);
                 return true;
             }
             return false;
@@ -3611,8 +3762,8 @@ impl UiService {
         true
     }
 
-    fn text_field_copy(&mut self, index: usize, slot: usize) {
-        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+    fn text_field_copy(&mut self, index: usize, slot: usize, event: u32) {
+        if !self.clipboard_allowed_for(self.windows[index].handle, event) {
             return;
         }
         let text = {
@@ -3630,9 +3781,16 @@ impl UiService {
         }
     }
 
-    fn text_field_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
+    fn text_field_cut(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
         let handle = self.windows[index].handle;
-        if !self.window_allows(handle, perm::CLIPBOARD) {
+        if !self.clipboard_allowed_for(handle, event) {
             return;
         }
         let id = self.windows[index].controls[slot].id;
@@ -3665,8 +3823,15 @@ impl UiService {
         push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
     }
 
-    fn text_field_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
-        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+    fn text_field_paste(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        if !self.clipboard_allowed_for(self.windows[index].handle, event) {
             return;
         }
         let Some(raw) = self.clipboard_get().ok() else {
@@ -3749,18 +3914,18 @@ impl UiService {
                 return true;
             }
             if key == b'c' as u32 {
-                self.text_area_copy(index, slot);
+                self.text_area_copy(index, slot, event);
                 return true;
             }
             if key == b'x' as u32 {
                 if !read_only {
-                    self.text_area_cut(index, slot, bus, event_addr);
+                    self.text_area_cut(index, slot, event, bus, event_addr);
                 }
                 return true;
             }
             if key == b'v' as u32 {
                 if !read_only {
-                    self.text_area_paste(index, slot, bus, event_addr);
+                    self.text_area_paste(index, slot, event, bus, event_addr);
                 }
                 return true;
             }
@@ -3974,7 +4139,6 @@ impl UiService {
         let character = event_character(event);
         let code = event_code(event);
         let handle = self.windows[index].handle;
-        let can_clipboard = self.window_allows(handle, perm::CLIPBOARD);
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
         let cols = text_area_cols(self.windows[index].controls[slot].w);
@@ -4002,7 +4166,7 @@ impl UiService {
                 return true;
             }
             if key == b'c' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(handle, event) {
                     return true;
                 }
                 let text = {
@@ -4021,7 +4185,7 @@ impl UiService {
                 return true;
             }
             if key == b'x' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(handle, event) {
                     return true;
                 }
                 let out_len = self.terminals[pos].output.len();
@@ -4053,7 +4217,7 @@ impl UiService {
                 return true;
             }
             if key == b'v' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(handle, event) {
                     return true;
                 }
                 let Some(raw) = self.clipboard_get().ok() else {
@@ -4249,9 +4413,9 @@ impl UiService {
         }
     }
 
-    fn text_area_copy(&mut self, index: usize, slot: usize) {
+    fn text_area_copy(&mut self, index: usize, slot: usize, event: u32) {
         let handle = self.windows[index].handle;
-        if !self.window_allows(handle, perm::CLIPBOARD) {
+        if !self.clipboard_allowed_for(handle, event) {
             return;
         }
         let id = self.windows[index].controls[slot].id;
@@ -4272,9 +4436,16 @@ impl UiService {
         }
     }
 
-    fn text_area_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
+    fn text_area_cut(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
         let handle = self.windows[index].handle;
-        if !self.window_allows(handle, perm::CLIPBOARD) {
+        if !self.clipboard_allowed_for(handle, event) {
             return;
         }
         let id = self.windows[index].controls[slot].id;
@@ -4306,8 +4477,15 @@ impl UiService {
         push_event(bus, event_addr, handle, [WINDOW_EVENT_CHANGE, id, len, 0]);
     }
 
-    fn text_area_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
-        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+    fn text_area_paste(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) {
+        if !self.clipboard_allowed_for(self.windows[index].handle, event) {
             return;
         }
         let Some(raw) = self.clipboard_get().ok() else {
@@ -6010,15 +6188,13 @@ impl UiService {
             } else {
                 character
             };
-            let can_clipboard =
-                self.window_allows(self.file_dialogs[index].window, perm::CLIPBOARD);
             if key == b'a' as u32 {
                 let dialog = &mut self.file_dialogs[index];
                 dialog.anchor = 0;
                 dialog.caret = dialog.name.len();
                 self.dirty = true;
             } else if key == b'c' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(self.file_dialogs[index].window, event) {
                     return true;
                 }
                 let text = {
@@ -6034,7 +6210,7 @@ impl UiService {
                     self.clipboard_set(&text);
                 }
             } else if key == b'x' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(self.file_dialogs[index].window, event) {
                     return true;
                 }
                 let text = {
@@ -6058,7 +6234,7 @@ impl UiService {
                     }
                 }
             } else if key == b'v' as u32 {
-                if !can_clipboard {
+                if !self.clipboard_allowed_for(self.file_dialogs[index].window, event) {
                     return true;
                 }
                 if let Some(raw) = self.clipboard_get().ok() {
@@ -7185,6 +7361,9 @@ impl UiService {
 
     /// Toggle the launcher overlay. It starts with an empty filter.
     pub fn toggle_launcher(&mut self) {
+        if self.pending_perm.is_some() {
+            return;
+        }
         if self.launcher.is_some() {
             self.launcher = None;
         } else {
@@ -7265,6 +7444,8 @@ impl UiService {
         self.menu = None;
         self.launcher = None;
         self.notice = None;
+        self.pending_perm = None;
+        self.perm_answered = None;
         self.exit_requested = true;
         self.quit_deadline = None;
         self.dirty = true;
@@ -7288,7 +7469,7 @@ impl UiService {
         let (x, y, w, h) = self.notice_rect();
         let labels: &[&[u8]] = match notice.kind {
             NoticeKind::About => &[b"OK"],
-            NoticeKind::QuitConfirm => &[b"Yes", b"No"],
+            NoticeKind::QuitConfirm | NoticeKind::Permission => &[b"Allow", b"Deny"],
         };
         let count = labels.len() as u32;
         let gap = 8u32;
@@ -7337,6 +7518,11 @@ impl UiService {
                     _ => {}
                 }
             }
+            NoticeKind::Permission => match self.notice_button_at(mx, my) {
+                Some(0) => self.resolve_perm_prompt(bus, true),
+                Some(1) => self.resolve_perm_prompt(bus, false),
+                _ => {}
+            },
         }
     }
 
@@ -7359,6 +7545,7 @@ impl UiService {
                     self.dirty = true;
                 }
             }
+            NoticeKind::Permission => self.resolve_perm_prompt(bus, notice.focus == 0),
         }
     }
 
@@ -7373,12 +7560,18 @@ impl UiService {
         let code = event_code(event);
         let character = event_character(event);
         if code == key_code::ESCAPE {
-            self.notice = None;
-            self.dirty = true;
+            if notice.kind == NoticeKind::Permission {
+                self.resolve_perm_prompt(bus, false);
+            } else {
+                self.notice = None;
+                self.dirty = true;
+            }
             return true;
         }
-        if notice.kind == NoticeKind::QuitConfirm
-            && (code == key_code::LEFT || code == key_code::RIGHT || code == key_code::TAB)
+        if matches!(
+            notice.kind,
+            NoticeKind::QuitConfirm | NoticeKind::Permission
+        ) && (code == key_code::LEFT || code == key_code::RIGHT || code == key_code::TAB)
         {
             if let Some(notice) = self.notice.as_mut() {
                 notice.focus = 1 - notice.focus.min(1);
@@ -8041,6 +8234,21 @@ impl UiService {
         }
     }
 
+    /// Message text of the open permission prompt.
+    fn perm_prompt_message(&self) -> Vec<u8> {
+        let Some(pending) = &self.pending_perm else {
+            return Vec::new();
+        };
+        format!(
+            "{}
+{} asks for:\n{}\nAllow or deny?",
+            pending.app_name,
+            String::from_utf8_lossy(&pending.app_id),
+            crate::perm::names(pending.requested)
+        )
+        .into_bytes()
+    }
+
     fn draw_notice(&self, list: &mut List) {
         let Some(notice) = &self.notice else {
             return;
@@ -8048,7 +8256,7 @@ impl UiService {
         let (x, y, w, h) = self.notice_rect();
         list.fill(x, y, w, h, draw::gray(0));
         list.fill(x + 1, y + 1, w - 2, h - 2, draw::gray(15));
-        let (title, message): (&[u8], &[u8]) = match notice.kind {
+        let (title, message): (&[u8], Vec<u8>) = match notice.kind {
             NoticeKind::About => (
                 b"About seVer",
                 concat!(
@@ -8056,12 +8264,14 @@ impl UiService {
                     env!("CARGO_PKG_VERSION"),
                     "\nA small RISC-V desktop."
                 )
-                .as_bytes(),
+                .as_bytes()
+                .to_vec(),
             ),
             NoticeKind::QuitConfirm => (
                 b"Quit seVer",
-                b"Quit seVer? Apps with unsaved work may ask to save.",
+                b"Quit seVer? Apps with unsaved work may ask to save.".to_vec(),
             ),
+            NoticeKind::Permission => (b"Permission request", self.perm_prompt_message()),
         };
         list.text(x + NOTICE_PAD as i32, y + 8, draw::gray(0), title);
         let max_cells = (w.saturating_sub(2 * NOTICE_PAD) / 8) as usize;
@@ -8076,6 +8286,7 @@ impl UiService {
         let labels: &[&[u8]] = match notice.kind {
             NoticeKind::About => &[b"OK"],
             NoticeKind::QuitConfirm => &[b"Yes", b"No"],
+            NoticeKind::Permission => &[b"Allow", b"Deny"],
         };
         for (index, (bx, by, bw, bh)) in self.notice_button_rects().into_iter().enumerate() {
             let focused = notice.focus == index;
@@ -15385,11 +15596,26 @@ mod tests {
         (machine, request_addr, event_addr, stage_addr, table_addr)
     }
 
+    fn click_notice_button(
+        machine: &mut sver_vm::Machine,
+        ui: &mut UiService,
+        event_addr: u32,
+        button: usize,
+    ) {
+        let (x, y, w, h) = ui.notice_button_rects()[button];
+        ui.handle_notice_click(
+            x + (w / 2) as i32,
+            y + (h / 2) as i32,
+            &mut machine.bus,
+            event_addr,
+        );
+    }
+
     #[test]
-    fn clipboard_requests_need_the_clipboard_capability() {
+    fn clipboard_request_prompts_then_runs_after_allow() {
         use std::cell::RefCell;
         use std::rc::Rc;
-        let (mut machine, request_addr, _event_addr, stage_addr, _table_addr) =
+        let (mut machine, request_addr, event_addr, stage_addr, _table_addr) =
             demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=clipboard\n");
         let mut ui = UiService::new();
         ui.theme.border_w = 1;
@@ -15407,50 +15633,115 @@ mod tests {
         set[REQUEST_HEADER_WORDS] = stage_addr;
         write_request(&mut machine, request_addr, 0, &set);
         let _ = ui.service(&mut machine.bus, 0);
-        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        // The call waits and the Allow/Deny prompt is open.
+        assert!(ui.has_perm_prompt());
+        assert_eq!(ui.notice.unwrap().kind, NoticeKind::Permission);
+        assert_eq!(ui.notice.unwrap().focus, 1);
+        assert_eq!(reply_value(&machine, request_addr), 0);
         assert_eq!(*clip.borrow(), "");
 
-        let mut get = [0u32; REQUEST_WORDS];
-        get[0] = request::CLIP_GET;
-        get[3] = 8;
-        get[REQUEST_APP_WORD] = 0;
-        get[REQUEST_HEADER_WORDS] = stage_addr;
-        write_request(&mut machine, request_addr, 1, &get);
-        let _ = ui.service(&mut machine.bus, 0);
-        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
-
-        // Kernel calls (NO_APP) pass.
-        set[REQUEST_APP_WORD] = NO_APP;
-        write_request(&mut machine, request_addr, 2, &set);
+        click_notice_button(&mut machine, &mut ui, event_addr, 0);
+        assert!(!ui.has_perm_prompt());
+        assert!(ui.take_perm_answer() == Some(true));
+        assert!(ui.permissions().borrow().allows(b"demo", perm::CLIPBOARD));
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 1);
         assert_eq!(*clip.borrow(), "hello");
 
-        // An answer applies to the next call.
-        ui.permissions()
-            .borrow_mut()
-            .set_answer(b"demo", perm::CLIPBOARD);
+        // A later call uses the stored answer without a prompt.
         write_stage_text(&mut machine, stage_addr, b"world");
-        set[REQUEST_APP_WORD] = 0;
-        write_request(&mut machine, request_addr, 3, &set);
+        write_request(&mut machine, request_addr, 1, &set);
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 1);
         assert_eq!(*clip.borrow(), "world");
-
-        // Revoking applies to the next call.
-        ui.permissions().borrow_mut().set_answer(b"demo", 0);
-        write_request(&mut machine, request_addr, 4, &set);
-        let _ = ui.service(&mut machine.bus, 0);
-        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
-        assert_eq!(*clip.borrow(), "world");
+        assert!(!ui.has_perm_prompt());
     }
 
     #[test]
-    fn text_field_clipboard_shortcuts_need_the_clipboard_capability() {
+    fn clipboard_request_prompt_deny_is_stored_and_returns_denied() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (mut machine, request_addr, event_addr, stage_addr, _table_addr) =
+            demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=clipboard\n");
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+        let _ = ui.service(&mut machine.bus, 0);
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set = [0u32; REQUEST_WORDS];
+        set[0] = request::CLIP_SET;
+        set[3] = 5;
+        set[REQUEST_APP_WORD] = 0;
+        set[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 0, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(ui.has_perm_prompt());
+
+        click_notice_button(&mut machine, &mut ui, event_addr, 1);
+        assert_eq!(ui.take_perm_answer(), Some(false));
+        assert!(ui.permissions().borrow().has_answer(b"demo"));
+        assert!(!ui.permissions().borrow().allows(b"demo", perm::CLIPBOARD));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert_eq!(*clip.borrow(), "");
+
+        // The stored Deny answers later calls without a prompt.
+        write_request(&mut machine, request_addr, 1, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert!(!ui.has_perm_prompt());
+    }
+
+    #[test]
+    fn clipboard_call_without_perm_is_denied_without_prompt() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (mut machine, request_addr, _event_addr, stage_addr, _table_addr) =
+            demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=files\n");
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+        let _ = ui.service(&mut machine.bus, 0);
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set = [0u32; REQUEST_WORDS];
+        set[0] = request::CLIP_SET;
+        set[3] = 5;
+        set[REQUEST_APP_WORD] = 0;
+        set[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 0, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(!ui.has_perm_prompt());
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert_eq!(*clip.borrow(), "");
+
+        // Kernel calls (NO_APP) pass.
+        set[REQUEST_APP_WORD] = NO_APP;
+        write_request(&mut machine, request_addr, 1, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        assert_eq!(*clip.borrow(), "hello");
+
+        // No requested bits means no prompt even for a new app.
+        ui.permissions().borrow_mut().set_answer(b"demo", 0);
+        write_stage_text(&mut machine, stage_addr, b"world");
+        set[REQUEST_APP_WORD] = 0;
+        write_request(&mut machine, request_addr, 2, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(!ui.has_perm_prompt());
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert_eq!(*clip.borrow(), "hello");
+    }
+
+    #[test]
+    fn text_field_clipboard_shortcut_prompts_and_replays_after_allow() {
         use std::cell::RefCell;
         use std::rc::Rc;
         use sver_vm::input::{key_event, key_flag, mouse_button};
-        let (mut machine, request_addr, _event_addr, stage_addr, _table_addr) =
+        let (mut machine, request_addr, event_addr, stage_addr, _table_addr) =
             demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=clipboard\n");
         let mut ui = UiService::new();
         ui.theme.border_w = 1;
@@ -15506,22 +15797,19 @@ mod tests {
             key_event(b'a' as u32, 0, key_flag::CTRL),
         );
 
-        // A new app has no clipboard capability yet.
+        // The first copy from a new app opens the prompt and copies nothing.
         push_key(
             &mut machine,
             &mut ui,
             key_event(b'c' as u32, 0, key_flag::CTRL),
         );
+        assert!(ui.has_perm_prompt());
         assert_eq!(*clip.borrow(), "");
 
-        ui.permissions()
-            .borrow_mut()
-            .set_answer(b"demo", perm::CLIPBOARD);
-        push_key(
-            &mut machine,
-            &mut ui,
-            key_event(b'c' as u32, 0, key_flag::CTRL),
-        );
+        // Allow stores the answer and replays the key event.
+        click_notice_button(&mut machine, &mut ui, event_addr, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert!(!ui.has_perm_prompt());
         assert_eq!(*clip.borrow(), "hello");
     }
 

@@ -242,9 +242,19 @@ as the change that makes a note stale.
   the `FileGuard`). Trusted ids: balls, breakout, controls, editor, files,
   monitor, settings, shell. The write rule is `perm::file_required`: volume
   needs `files`, `host` needs `share`, `host/apps` needs `share|install`,
-  writes under `apps/` outside `apps/<id>/files/` need `install`. No answers
-  or Allow/Deny prompt yet: untrusted apps get 0 capabilities and
-  `ERR_DENIED` (plan step 9 unit C). UI requests carry the app index in
+  writes under `apps/` outside `apps/<id>/files/` need `install`. Answers
+  come from the `permissions` file (`<id>=<list>` lines, empty = denied;
+  `parse_answers` rejects bad files to no answers); `Permissions::load`
+  skips parse when the bytes equal the last file and keeps prompt answers
+  when the write fails. `needs_prompt` is true for an untrusted app with no
+  answer and requested bits. The host shows the modal Permission notice
+  (`NoticeKind::Permission`, default focus Deny, Esc = Deny); Allow stores
+  all requested bits and replays a saved shortcut key, then the call runs
+  again (UI request stays in the ring; file bridge uses `file_ask`,
+  `retry_file_op`/`deny_file_op` and `main.rs` waits without stepping). A
+  prompt opens only when the manifest `perm` includes the needed bit.
+  `Permissions::sync_permissions` runs at each `service()`. UI requests
+  carry the app index in
   header word 7 for every request (`REQUEST_APP_WORD`); `NO_APP` or an
   unknown index passes. Clipboard checks are in `CLIP_SET`/`CLIP_GET` and
   the text control/file dialog copy, cut and paste paths (no-op when

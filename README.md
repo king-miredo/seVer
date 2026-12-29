@@ -539,7 +539,10 @@ and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes),
 (comma-separated capabilities from `files`, `share`, `install`, `clipboard`,
 `network`, `sound`; empty asks for none and an unknown name rejects the
 manifest); it is
-at most 512 bytes. `#` comments and blank lines are allowed; unknown keys are
+at most 512 bytes. A new app holds no capability until the user allows it
+in the Allow/Deny prompt. The answers live in the `permissions` file at the
+volume root, one `<app-id>=<capabilities>` line per app; an empty list means
+denied. `#` comments and blank lines are allowed; unknown keys are
 rejected. The source
 manifest lives in the app source folder and is copied on build and install.
 `sver app build` checks the icon and copies it into `dist/apps/<id>/`.

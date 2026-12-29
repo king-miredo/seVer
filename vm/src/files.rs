@@ -65,12 +65,30 @@ pub trait HostFiles {
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, FileError>;
 }
 
+/// Result of a host file guard check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDecision {
+    /// The operation may run.
+    Allow,
+    /// The app does not hold the needed capability; the result is `ERR_DENIED`.
+    Deny,
+    /// The host must ask the user first, then retry or deny the operation.
+    Ask,
+}
+
 /// Permission check for path-based host file operations. The host bridge
 /// calls it before an open, stat, list, create or delete operation.
 pub trait FileGuard {
-    /// Check a host file operation for the app in the app table at
-    /// `app_index` with id `app_id` and requested capability bits
-    /// `requested`. `write` is true for create, delete and open for writing.
-    /// Returns 0 to allow, or an `ERR_*` value to refuse the operation.
-    fn check_file(&mut self, app_id: &[u8], requested: u32, write: bool, path: &str) -> u32;
+    /// Check a host file operation for the app with id `app_id` and requested
+    /// capability bits `requested`. `write` is true for create, delete and
+    /// open for writing. `answers` holds the current `permissions` file bytes
+    /// (empty when the file is missing or bad).
+    fn check_file(
+        &mut self,
+        app_id: &[u8],
+        requested: u32,
+        write: bool,
+        path: &str,
+        answers: &[u8],
+    ) -> FileDecision;
 }

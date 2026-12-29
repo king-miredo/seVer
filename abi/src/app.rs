@@ -8,6 +8,10 @@
 pub const APP_FOLDER: &[u8] = b"apps";
 /// Manifest file name inside an app folder.
 pub const MANIFEST_NAME: &[u8] = b"manifest";
+/// Permissions answers file at the volume root.
+pub const PERMISSIONS_FILE: &str = "permissions";
+/// Largest permissions answers file accepted, in bytes.
+pub const PERMISSIONS_MAX: usize = 4096;
 /// Boot file name at the volume root. Lines list app ids to start at boot.
 pub const BOOT_FILE: &[u8] = b"boot";
 /// Largest boot file accepted, in bytes.
@@ -101,6 +105,8 @@ mod tests {
     fn app_limits_fit_the_file_path_limit() {
         assert_eq!(APP_FOLDER, b"apps");
         assert_eq!(MANIFEST_NAME, b"manifest");
+        assert_eq!(PERMISSIONS_FILE, "permissions");
+        assert_eq!(PERMISSIONS_MAX, 4096);
         assert_eq!(BOOT_FILE, b"boot");
         assert_eq!(BOOT_MAX, 512);
         assert_eq!(APP_ID_MAX, 64);

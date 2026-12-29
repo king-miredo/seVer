@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 
+use sver_abi::app::{PERMISSIONS_FILE, PERMISSIONS_MAX};
 use sver_abi::display::{color_byte_offset, color_stride, gray_byte_offset, gray_stride};
 use sver_abi::draw::{
     DRAW_GO, DRAW_LIST_ADDR, DRAW_LIST_LEN, DRAW_REGS_END, DRAW_STATUS, MAX_LIST_LEN, NO_SURFACE,
@@ -33,7 +34,7 @@ use sver_abi::{
 };
 
 use crate::engine::DrawEngine;
-use crate::files::{DirEntry, FileError, FileGuard, FileKind, FileStat, HostFiles};
+use crate::files::{DirEntry, FileDecision, FileError, FileGuard, FileKind, FileStat, HostFiles};
 
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
@@ -440,6 +441,9 @@ pub struct Bus {
     files: Option<Box<dyn HostFiles>>,
     file_guard: Option<Box<dyn FileGuard>>,
     file_app: u32,
+    /// App id and requested bits of a path operation that waits for the
+    /// user's permission answer.
+    file_ask: Option<(Vec<u8>, u32)>,
     file_op: u32,
     file_args: [u32; 4],
     file_result: u32,
@@ -502,6 +506,7 @@ impl Bus {
             files: None,
             file_guard: None,
             file_app: NO_APP,
+            file_ask: None,
             file_op: 0,
             file_args: [0; 4],
             file_result: 0,
@@ -648,6 +653,47 @@ impl Bus {
             Some(files) => files.mkdir(path),
             None => Err(FileError::Io),
         }
+    }
+
+    /// Write a whole volume file for the host UI service, creating or
+    /// truncating it first.
+    pub fn ui_write(&mut self, path: &str, data: &[u8]) -> Result<(), FileError> {
+        let files = self.files.as_mut().ok_or(FileError::Io)?;
+        files.create(path)?;
+        let handle = files.open(path, true)?;
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let end = (offset + 4096).min(data.len());
+            match files.write(handle, &data[offset..end]) {
+                Ok(count) if count > 0 => offset += count,
+                Ok(_) => {
+                    let _ = files.close(handle);
+                    return Err(FileError::Io);
+                }
+                Err(error) => {
+                    let _ = files.close(handle);
+                    return Err(error);
+                }
+            }
+        }
+        files.close(handle)
+    }
+
+    /// True while a path operation waits for a permission answer.
+    pub fn file_ask(&self) -> Option<(Vec<u8>, u32)> {
+        self.file_ask.clone()
+    }
+
+    /// Run the pending path operation again after the user allowed it.
+    pub fn retry_file_op(&mut self) {
+        self.file_ask = None;
+        self.run_file_op();
+    }
+
+    /// Refuse the pending path operation after the user denied it.
+    pub fn deny_file_op(&mut self) {
+        self.file_ask = None;
+        self.file_result = sver_abi::syscall::ERR_DENIED;
     }
 
     /// Read a whole volume file for the host UI service, up to `max` bytes.
@@ -1217,9 +1263,7 @@ impl Bus {
                         return;
                     }
                 };
-                let denied = self.check_file_access(&path, write);
-                if denied != 0 {
-                    self.file_result = denied;
+                if !self.gate_file(&path, write) {
                     return;
                 }
                 self.file_result = match self.files.as_mut().unwrap().open(&path, write) {
@@ -1292,9 +1336,7 @@ impl Bus {
                     self.file_result = ERR_BAD_BUFFER;
                     return;
                 }
-                let denied = self.check_file_access(&path, false);
-                if denied != 0 {
-                    self.file_result = denied;
+                if !self.gate_file(&path, false) {
                     return;
                 }
                 let stat = match self.files.as_mut().unwrap().stat(&path) {
@@ -1323,9 +1365,7 @@ impl Bus {
                     self.file_result = ERR_BAD_COMMAND;
                     return;
                 }
-                let denied = self.check_file_access(&path, false);
-                if denied != 0 {
-                    self.file_result = denied;
+                if !self.gate_file(&path, false) {
                     return;
                 }
                 let entries = match self.files.as_mut().unwrap().list(&path) {
@@ -1353,9 +1393,7 @@ impl Bus {
                         return;
                     }
                 };
-                let denied = self.check_file_access(&path, true);
-                if denied != 0 {
-                    self.file_result = denied;
+                if !self.gate_file(&path, true) {
                     return;
                 }
                 self.file_result = match self.files.as_mut().unwrap().create(&path) {
@@ -1371,9 +1409,7 @@ impl Bus {
                         return;
                     }
                 };
-                let denied = self.check_file_access(&path, true);
-                if denied != 0 {
-                    self.file_result = denied;
+                if !self.gate_file(&path, true) {
                     return;
                 }
                 self.file_result = match self.files.as_mut().unwrap().delete(&path) {
@@ -1407,19 +1443,40 @@ impl Bus {
         Some((id, requested))
     }
 
-    /// Check a path-based file operation against the app in `FILE_APP`.
-    /// Returns 0 to allow, or an `ERR_*` code.
-    fn check_file_access(&mut self, path: &str, write: bool) -> u32 {
+    /// Check a path-based file operation against the app in `FILE_APP` with
+    /// the current `permissions` file bytes. Stores the app id and requested
+    /// bits when the user must answer first.
+    fn check_file_access(&mut self, path: &str, write: bool) -> FileDecision {
         let app_index = self.file_app;
         if app_index == NO_APP || self.file_guard.is_none() {
-            return 0;
+            return FileDecision::Allow;
         }
         let Some((id, requested)) = self.app_identity(app_index) else {
-            return 0;
+            return FileDecision::Allow;
         };
-        match self.file_guard.as_mut() {
-            Some(guard) => guard.check_file(&id, requested, write, path),
-            None => 0,
+        let answers = self
+            .ui_read(PERMISSIONS_FILE, PERMISSIONS_MAX)
+            .unwrap_or_default();
+        let decision = match self.file_guard.as_mut() {
+            Some(guard) => guard.check_file(&id, requested, write, path, &answers),
+            None => FileDecision::Allow,
+        };
+        if decision == FileDecision::Ask {
+            self.file_ask = Some((id, requested));
+        }
+        decision
+    }
+
+    /// Check a path operation. On deny it sets `ERR_DENIED`; on ask it leaves
+    /// `file_result` for the retry or deny call. Returns true to run the op.
+    fn gate_file(&mut self, path: &str, write: bool) -> bool {
+        match self.check_file_access(path, write) {
+            FileDecision::Allow => true,
+            FileDecision::Deny => {
+                self.file_result = sver_abi::syscall::ERR_DENIED;
+                false
+            }
+            FileDecision::Ask => false,
         }
     }
 
