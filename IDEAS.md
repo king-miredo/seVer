@@ -125,3 +125,10 @@ turn.
 - (2026-12-28) Decoded instruction cache: the PC cache stores raw instruction words. A cache of decoded fields or whole basic blocks could cut decode cost further, especially after RVC adds 16-bit instructions and more decode cases.
 - (2026-12-28) Fast inner run loop: move the halted, frame, UI and timer checks off the per-step path with a step countdown to `mtimecmp` and flags set only by the cold device path, so a normal step does only fetch, execute, tick and step-limit check.
 - (2026-12-28) RVC and the caches: the PC instruction cache and TLB must handle 2-byte instructions, 2-byte pc alignment and fetch of a 32-bit instruction across a page boundary; fence.i and the page-crossing case need tests in the same unit.
+- (2026-12-28) USTM-1 fixed-point pass: the upstream calculator port says about
+  85% of its time is software float (expf, sqrtf, rmsnorm, KDA state, GQA
+  softmax). seVer's RV32IM guest also has no FPU and uses `softfloat.c`, so
+  the same applies here and may gain more. Replace `expf` with an integer LUT
+  or Q15 approximation, replace `sqrtf` Newton steps with an integer inverse
+  sqrt, and keep `kda_s` and the KDA updates in Q15 fixed point. Check the
+  48-token greedy output against the current build after the change.

@@ -462,10 +462,11 @@ so it stays unusable. C apps that use `float` need their own soft-float routines
 as `programs/c/ustm-chat/softfloat.c` does.
 
 `programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
-model in a terminal window. It needs the 256 KiB user area because its weights
-and state do not fit in 128 KiB. `scripts/build-all-image.sh` builds it with
-`make` when the RISC-V cross compiler is installed; without the compiler the
-script skips C apps and still makes the image. See
+model in a terminal window. `programs/c/ustm-chat-fp/` is a copy for the
+fixed-point speed experiment. Both need the 256 KiB user area because their
+weights and state do not fit in 128 KiB. `scripts/build-all-image.sh` builds
+both with `make` when the RISC-V cross compiler is installed; without the
+compiler the script skips C apps and still makes the image. See
 `programs/c/ustm-chat/README.md` for controls and speed.
 
 ## Build and test

@@ -33,7 +33,8 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
   `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
   matching the reference. It needed a 256 KiB user area (64 pages) and a small
-  C soft-float library (`softfloat.c`).
+  C soft-float library (`softfloat.c`). `programs/c/ustm-chat-fp/` is a copy
+  for the fixed-point speed experiment; `build-all-image.sh` installs both.
 - Milestones 1-6 are done. Sound is not started. Pi Zero runs wait until the
   user connects the board; a Pi 4 is the easier slower test host for
   performance analysis in the meantime.

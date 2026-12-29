@@ -1,0 +1,4 @@
+name=USTM-1 Chat FP
+entry=ustm.elf
+category=tool
+perm=clipboard
