@@ -40,12 +40,22 @@ pub mod perm {
     pub const NETWORK: u32 = 1 << 3;
     /// Play sound when it exists.
     pub const SOUND: u32 = 1 << 4;
+    /// Write under `apps/` outside the app's own `apps/<id>/files/` folder,
+    /// and access `host/apps` together with `share`.
+    pub const INSTALL: u32 = 1 << 5;
     /// Every capability bit.
-    pub const ALL: u32 = FILES | SHARE | CLIPBOARD | NETWORK | SOUND;
+    pub const ALL: u32 = FILES | SHARE | CLIPBOARD | NETWORK | SOUND | INSTALL;
     /// Number of capability names.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
     /// Capability names in bit order.
-    pub const NAMES: [&[u8]; COUNT] = [b"files", b"share", b"clipboard", b"network", b"sound"];
+    pub const NAMES: [&[u8]; COUNT] = [
+        b"files",
+        b"share",
+        b"clipboard",
+        b"network",
+        b"sound",
+        b"install",
+    ];
 
     /// Parse a manifest `perm` value. Returns `None` for an unknown name,
     /// an empty item or a space. An empty value gives `0` (no capabilities).
@@ -127,9 +137,11 @@ mod tests {
         );
         assert_eq!(perm::parse(b"files,files"), Some(perm::FILES));
         assert_eq!(
-            perm::parse(b"files,clipboard,network,sound,share"),
+            perm::parse(b"files,share,clipboard,network,sound,install"),
             Some(perm::ALL)
         );
+        assert_eq!(perm::parse(b"install"), Some(perm::INSTALL));
+        assert_eq!(perm::ALL, 0x3f);
         assert_eq!(perm::parse(b"bogus"), None);
         assert_eq!(perm::parse(b"files,bogus"), None);
         assert_eq!(perm::parse(b"files,"), None);

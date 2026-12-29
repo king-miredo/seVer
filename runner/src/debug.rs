@@ -198,8 +198,11 @@ fn parse_u32(text: &str) -> Result<u32, String> {
 }
 
 impl Monitor {
-    fn new(machine: Machine, config: &Config) -> Self {
+    fn new(mut machine: Machine, config: &Config) -> Self {
         let mut ui = UiService::new();
+        machine
+            .bus
+            .set_file_guard(Box::new(crate::perm::SharedPermissions(ui.permissions())));
         ui.set_start_apps(config.run_apps.clone());
         Self {
             machine,

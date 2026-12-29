@@ -227,10 +227,32 @@ as the change that makes a note stale.
   frame. Kernel-app UI wakes do not show a frame; the idle loop does. Ask
   before changing a window opened by mouse motion: an event wakes
   `wait_event_timeout` early and the app draws at once (by design).
-- The host file bridge is MMIO at `0x1000_0500` and has no process or app
-  identity today. The planned `FILE_APP` register goes at `0x1000_0520`.
-- `MANIFEST_MAX` is 512 bytes. The kernel app table entry is 104 bytes;
-  `UI_APP_TABLE` points to it in guest RAM and the host reads it.
+- The host file bridge is MMIO at `0x1000_0500`. `FILE_APP` at `0x1000_0520`
+  holds the app table index for file operations (kernel code writes
+  `ui::NO_APP`). Kernel `files.rs` sets it in every `bridge()` call; the
+  `kernel_*` helpers use `NO_APP`, the user syscalls use
+  `apps::app_index_for_process(owner)`. `run_file_op` checks OPEN (by mode),
+  STAT, LIST, CREATE and DELETE; READ, WRITE and CLOSE use no path check.
+  `Bus::set_file_guard(Box<dyn FileGuard>)` installs the check; without a
+  guard all file operations pass. `app_identity` reads the app id and perm
+  word from the app table through `ui_app_table`, so the app table must be
+  filled before checks can refuse.
+- App capability checks live in `runner/src/perm.rs` (`Permissions`, shared
+  with `UiService` through `Rc<RefCell<Permissions>>`; `SharedPermissions` is
+  the `FileGuard`). Trusted ids: balls, breakout, controls, editor, files,
+  monitor, settings, shell. The write rule is `perm::file_required`: volume
+  needs `files`, `host` needs `share`, `host/apps` needs `share|install`,
+  writes under `apps/` outside `apps/<id>/files/` need `install`. No answers
+  or Allow/Deny prompt yet: untrusted apps get 0 capabilities and
+  `ERR_DENIED` (plan step 9 unit C). UI requests carry the app index in
+  header word 7 for every request (`REQUEST_APP_WORD`); `NO_APP` or an
+  unknown index passes. Clipboard checks are in `CLIP_SET`/`CLIP_GET` and
+  the text control/file dialog copy, cut and paste paths (no-op when
+  denied). File dialog hides `host` without `share` and `host/apps` without
+  `install`; New folder checks the write rule.
+- `MANIFEST_MAX` is 512 bytes. The kernel app table entry is 108 bytes
+  (`[id_len, name_len, id, name, pad, perm]`); `UI_APP_TABLE` points to it in
+  guest RAM and the host reads it.
 - Manifest `category`/`icon` are parsed by kernel `apps::parse_manifest` and
   host `app.rs::parse_manifest` (same rules). The kernel does not store them;
   the app table stays `[id, name]`. Host `refresh_app_table` reads the

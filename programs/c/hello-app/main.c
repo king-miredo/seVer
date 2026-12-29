@@ -118,13 +118,32 @@ int main(void) {
                 char line[128];
                 uint32_t len = sver_terminal_read(window, LOG_ID, line, (uint32_t)sizeof(line));
                 if (!sver_is_error(len)) {
-                    sver_str text;
-                    text.ptr = line;
-                    text.len = len;
-                    (void)sver_terminal_write(window, LOG_ID, sver_cstr("echo: "));
-                    (void)sver_terminal_write(window, LOG_ID, text);
-                    (void)sver_terminal_write(window, LOG_ID, sver_cstr("\n"));
-                    changed = 1;
+                    if (len == 4u && line[0] == 'c' && line[1] == 'l' && line[2] == 'i' &&
+                        line[3] == 'p') {
+                        /* The `clip` line shows the clipboard or a denied call. */
+                        char clip[128];
+                        uint32_t got = sver_clip_get(clip, (uint32_t)sizeof(clip));
+                        if (got == SVER_ERR_DENIED) {
+                            (void)sver_terminal_write(
+                                window, LOG_ID, sver_cstr("clipboard denied\n"));
+                        } else if (!sver_is_error(got)) {
+                            sver_str text;
+                            text.ptr = clip;
+                            text.len = got;
+                            (void)sver_terminal_write(window, LOG_ID, sver_cstr("clip: "));
+                            (void)sver_terminal_write(window, LOG_ID, text);
+                            (void)sver_terminal_write(window, LOG_ID, sver_cstr("\n"));
+                        }
+                        changed = 1;
+                    } else {
+                        sver_str text;
+                        text.ptr = line;
+                        text.len = len;
+                        (void)sver_terminal_write(window, LOG_ID, sver_cstr("echo: "));
+                        (void)sver_terminal_write(window, LOG_ID, text);
+                        (void)sver_terminal_write(window, LOG_ID, sver_cstr("\n"));
+                        changed = 1;
+                    }
                 }
             }
         }

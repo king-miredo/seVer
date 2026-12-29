@@ -6,9 +6,13 @@
 //! window events into the guest's event ring. The guest kernel keeps only the
 //! app-facing syscalls and ownership checks.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::perm::Permissions;
 use crate::theme::{CloseArt, FrameArt, MANIFEST_MAX, MAX_IMAGE_BYTES, SviImage, parse_manifest};
+use sver_vm::app::perm;
 use sver_vm::clip;
 use sver_vm::draw::{self, LIST_MAGIC, LIST_VERSION, NO_SURFACE, SCREEN_SURFACE, op};
 use sver_vm::file::FILE_PATH_MAX;
@@ -17,11 +21,12 @@ use sver_vm::input::{event_character, event_code, event_flags, key_code, key_fla
 use sver_vm::settings::Theme as AbiTheme;
 use sver_vm::syscall::{
     DIALOG_ALERT, DIALOG_BUTTON_CANCEL, DIALOG_BUTTON_NO, DIALOG_BUTTON_OK, DIALOG_BUTTON_YES,
-    DIALOG_CONFIRM, DIALOG_GRAY_PICKER, DIALOG_RGB_PICKER, ERR_BAD_COMMAND, ERR_BAD_WINDOW, ERR_IO,
-    ERR_NO_SPACE, ERR_NOT_FOUND, ERR_TOO_SMALL, FILE_DIALOG_OPEN, FILE_DIALOG_SAVE,
-    WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG,
-    WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE,
-    WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT,
+    DIALOG_CONFIRM, DIALOG_GRAY_PICKER, DIALOG_RGB_PICKER, ERR_BAD_COMMAND, ERR_BAD_WINDOW,
+    ERR_DENIED, ERR_IO, ERR_NO_SPACE, ERR_NOT_FOUND, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
+    FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG,
+    WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
+    WINDOW_EVENT_SELECT,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
@@ -29,12 +34,12 @@ use sver_vm::ui::{
     CONTROL_SET_PARENT_WORD, CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
     DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
     LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
-    MENUBAR_TITLE_MAX, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
-    RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, SET_THEME_ID_WORD,
-    TERMINAL_HISTORY_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX, TEXT_AREA_TEXT_MAX, UI_APP_TABLE,
-    UI_EVENT_RING, UI_REQUEST_RING, anchor, app_table_entry_offset, control_flag, control_kind,
-    event_slot_offset, request, request_slot_offset, system_event, terminal_mode, text_mode,
-    window_resize,
+    MENUBAR_TITLE_MAX, NO_APP, REQUEST_APP_WORD, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
+    REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
+    SET_THEME_ID_WORD, TERMINAL_HISTORY_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
+    TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING, UI_REQUEST_RING, anchor,
+    app_table_entry_offset, control_flag, control_kind, event_slot_offset, request,
+    request_slot_offset, system_event, terminal_mode, text_mode, window_resize,
 };
 use sver_vm::{Bus, FileKind, HOST_DISPLAY_HEIGHT, HOST_DISPLAY_WIDTH};
 
@@ -700,6 +705,8 @@ struct AppEntry {
     name: Vec<u8>,
     category: u8,
     icon: Option<Vec<u8>>,
+    /// Capability bits the manifest asks for.
+    perm: u32,
 }
 
 /// Action from a host menu item.
@@ -990,6 +997,8 @@ pub struct UiService {
     text_drag: u32,
     text_drag_control: u32,
     clipboard: Option<Box<dyn HostClipboard>>,
+    /// Capability answers shared with the VM file bridge.
+    permissions: Rc<RefCell<Permissions>>,
     next_z: u32,
     /// Next cascade position for a new window.
     cascade_x: i32,
@@ -1690,6 +1699,7 @@ impl UiService {
             text_drag: 0,
             text_drag_control: 0,
             clipboard: None,
+            permissions: Rc::new(RefCell::new(Permissions::new())),
             next_z: 0,
             cascade_x: CASCADE_X,
             cascade_y: CASCADE_Y,
@@ -1849,6 +1859,48 @@ impl UiService {
         self.clipboard = Some(clipboard);
     }
 
+    /// Permission table shared with the VM file bridge.
+    pub fn permissions(&self) -> Rc<RefCell<Permissions>> {
+        Rc::clone(&self.permissions)
+    }
+
+    /// True when the app at table index `app_index` holds capability `bit`.
+    /// Requests without an app table entry (`NO_APP` or an unknown index)
+    /// pass; the kernel and bare programs have no app identity.
+    fn app_allows(&self, app_index: u32, bit: u32) -> bool {
+        if app_index == NO_APP {
+            return true;
+        }
+        match self.apps.get(app_index as usize) {
+            Some(app) => self.permissions.borrow().allows(&app.id, bit),
+            None => true,
+        }
+    }
+
+    /// True when the app that owns window `handle` holds capability `bit`.
+    fn window_allows(&self, handle: u32, bit: u32) -> bool {
+        match self.find_window(handle) {
+            Some(index) => self.app_allows(self.windows[index].app_index, bit),
+            None => true,
+        }
+    }
+
+    /// True when the app that owns window `handle` may write volume path
+    /// `path`.
+    fn window_allows_write(&self, handle: u32, path: &str) -> bool {
+        let Some(index) = self.find_window(handle) else {
+            return true;
+        };
+        let app_index = self.windows[index].app_index;
+        if app_index == NO_APP {
+            return true;
+        }
+        match self.apps.get(app_index as usize) {
+            Some(app) => self.permissions.borrow().check_file(&app.id, true, path) == 0,
+            None => true,
+        }
+    }
+
     fn clipboard_get(&mut self) -> Result<String, ()> {
         match self.clipboard.as_mut() {
             Some(clipboard) => clipboard.get_text(),
@@ -1962,12 +2014,13 @@ impl UiService {
             ram_read_bytes(bus, base + APP_ENTRY_ID_OFFSET, &mut id);
             let mut name = vec![0u8; name_len];
             ram_read_bytes(bus, base + APP_ENTRY_NAME_OFFSET, &mut name);
-            let (category, icon) = self.read_app_meta(bus, &id);
+            let (category, icon, perm_bits) = self.read_app_meta(bus, &id);
             apps.push(AppEntry {
                 id,
                 name,
                 category,
                 icon,
+                perm: perm_bits,
             });
         }
         self.apps = apps;
@@ -1977,15 +2030,16 @@ impl UiService {
         self.present_requested = true;
     }
 
-    /// Read the `category` and `icon` keys of an app manifest, and the icon
-    /// file when it is valid. A missing or bad manifest or icon gives `other`
-    /// and no icon.
-    fn read_app_meta(&self, bus: &mut Bus, id: &[u8]) -> (u8, Option<Vec<u8>>) {
+    /// Read the `category`, `icon` and `perm` keys of an app manifest, and the
+    /// icon file when it is valid. A missing or bad manifest or icon gives
+    /// `other`, no icon and no requested capabilities.
+    fn read_app_meta(&self, bus: &mut Bus, id: &[u8]) -> (u8, Option<Vec<u8>>, u32) {
         let Ok(id_text) = std::str::from_utf8(id) else {
-            return (CATEGORY_OTHER, None);
+            return (CATEGORY_OTHER, None, 0);
         };
         let mut category = CATEGORY_OTHER;
         let mut icon_name: Option<String> = None;
+        let mut perm_bits = 0u32;
         let manifest_path = format!("apps/{id_text}/manifest");
         if let Ok(bytes) = bus.ui_read(&manifest_path, sver_vm::app::MANIFEST_MAX) {
             if let Ok(text) = std::str::from_utf8(&bytes) {
@@ -2003,6 +2057,8 @@ impl UiService {
                         category = category_from_name(value.as_bytes());
                     } else if key == "icon" && valid_icon_name(value) {
                         icon_name = Some(value.to_string());
+                    } else if key == "perm" {
+                        perm_bits = perm::parse(value.as_bytes()).unwrap_or(0);
                     }
                 }
             }
@@ -2017,7 +2073,7 @@ impl UiService {
                     data
                 })
         });
-        (category, icon)
+        (category, icon, perm_bits)
     }
 
     /// Find an app by exact id, then by id or display name without case.
@@ -2936,6 +2992,12 @@ impl UiService {
                 Reply { token: 0, value }
             }
             request::CLIP_SET => {
+                if !self.app_allows(words[REQUEST_APP_WORD], perm::CLIPBOARD) {
+                    return Reply {
+                        token: 0,
+                        value: ERR_DENIED,
+                    };
+                }
                 let len = words[3] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
                 let value = if len <= clip::TEXT_MAX {
@@ -2959,6 +3021,12 @@ impl UiService {
                 Reply { token: 0, value }
             }
             request::CLIP_GET => {
+                if !self.app_allows(words[REQUEST_APP_WORD], perm::CLIPBOARD) {
+                    return Reply {
+                        token: 0,
+                        value: ERR_DENIED,
+                    };
+                }
                 let capacity = words[3] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
                 let value = if capacity <= clip::TEXT_MAX {
@@ -3544,6 +3612,9 @@ impl UiService {
     }
 
     fn text_field_copy(&mut self, index: usize, slot: usize) {
+        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+            return;
+        }
         let text = {
             let control = &self.windows[index].controls[slot];
             let value = &control.value[..control.value_len];
@@ -3561,6 +3632,9 @@ impl UiService {
 
     fn text_field_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let handle = self.windows[index].handle;
+        if !self.window_allows(handle, perm::CLIPBOARD) {
+            return;
+        }
         let id = self.windows[index].controls[slot].id;
         let text = {
             let control = &self.windows[index].controls[slot];
@@ -3592,6 +3666,9 @@ impl UiService {
     }
 
     fn text_field_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
+        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+            return;
+        }
         let Some(raw) = self.clipboard_get().ok() else {
             return;
         };
@@ -3897,6 +3974,7 @@ impl UiService {
         let character = event_character(event);
         let code = event_code(event);
         let handle = self.windows[index].handle;
+        let can_clipboard = self.window_allows(handle, perm::CLIPBOARD);
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
         let cols = text_area_cols(self.windows[index].controls[slot].w);
@@ -3924,6 +4002,9 @@ impl UiService {
                 return true;
             }
             if key == b'c' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 let text = {
                     let terminal = &self.terminals[pos];
                     let (start, end) = terminal.selection();
@@ -3940,6 +4021,9 @@ impl UiService {
                 return true;
             }
             if key == b'x' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 let out_len = self.terminals[pos].output.len();
                 let selection = {
                     let terminal = &self.terminals[pos];
@@ -3969,6 +4053,9 @@ impl UiService {
                 return true;
             }
             if key == b'v' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 let Some(raw) = self.clipboard_get().ok() else {
                     return true;
                 };
@@ -4164,6 +4251,9 @@ impl UiService {
 
     fn text_area_copy(&mut self, index: usize, slot: usize) {
         let handle = self.windows[index].handle;
+        if !self.window_allows(handle, perm::CLIPBOARD) {
+            return;
+        }
         let id = self.windows[index].controls[slot].id;
         let text = self
             .text_areas
@@ -4184,6 +4274,9 @@ impl UiService {
 
     fn text_area_cut(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
         let handle = self.windows[index].handle;
+        if !self.window_allows(handle, perm::CLIPBOARD) {
+            return;
+        }
         let id = self.windows[index].controls[slot].id;
         let rows = text_area_rows(self.windows[index].controls[slot].h);
         let cols = text_area_cols(self.windows[index].controls[slot].w);
@@ -4214,6 +4307,9 @@ impl UiService {
     }
 
     fn text_area_paste(&mut self, index: usize, slot: usize, bus: &mut Bus, event_addr: u32) {
+        if !self.window_allows(self.windows[index].handle, perm::CLIPBOARD) {
+            return;
+        }
         let Some(raw) = self.clipboard_get().ok() else {
             return;
         };
@@ -5663,6 +5759,13 @@ impl UiService {
             return;
         }
         let dir = self.file_dialogs[index].dir.clone();
+        let window = self.file_dialogs[index].window;
+        let app_index = match self.find_window(window) {
+            Some(pos) => self.windows[pos].app_index,
+            None => NO_APP,
+        };
+        let show_host = self.app_allows(app_index, perm::SHARE);
+        let show_host_apps = self.app_allows(app_index, perm::INSTALL);
         let mut entries = Vec::new();
         if !dir.is_empty() {
             entries.push(FileDialogEntry {
@@ -5673,6 +5776,12 @@ impl UiService {
         let start = entries.len();
         if let Ok(list) = bus.ui_list(&dir) {
             for entry in list {
+                if dir.is_empty() && entry.name == "host" && !show_host {
+                    continue;
+                }
+                if dir == "host" && entry.name == "apps" && !show_host_apps {
+                    continue;
+                }
                 entries.push(FileDialogEntry {
                     name: entry.name,
                     kind: entry.kind,
@@ -5799,6 +5908,9 @@ impl UiService {
         if target.len() > FILE_PATH_MAX || bus.ui_stat(&target).is_ok() {
             return;
         }
+        if !self.window_allows_write(dialog.window, &target) {
+            return;
+        }
         if bus.ui_mkdir(&target).is_err() {
             return;
         }
@@ -5898,12 +6010,17 @@ impl UiService {
             } else {
                 character
             };
+            let can_clipboard =
+                self.window_allows(self.file_dialogs[index].window, perm::CLIPBOARD);
             if key == b'a' as u32 {
                 let dialog = &mut self.file_dialogs[index];
                 dialog.anchor = 0;
                 dialog.caret = dialog.name.len();
                 self.dirty = true;
             } else if key == b'c' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 let text = {
                     let dialog = &self.file_dialogs[index];
                     let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
@@ -5917,6 +6034,9 @@ impl UiService {
                     self.clipboard_set(&text);
                 }
             } else if key == b'x' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 let text = {
                     let dialog = &self.file_dialogs[index];
                     let (start, end) = text_selection(&dialog.name, dialog.anchor, dialog.caret);
@@ -5938,6 +6058,9 @@ impl UiService {
                     }
                 }
             } else if key == b'v' as u32 {
+                if !can_clipboard {
+                    return true;
+                }
                 if let Some(raw) = self.clipboard_get().ok() {
                     let bytes = clean_single_line_paste(&raw);
                     if !bytes.is_empty() {
@@ -15233,6 +15356,232 @@ mod tests {
         write_request(&mut machine, request_addr, 4, &get);
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 0);
+    }
+
+    fn demo_capability_machine(manifest: &[u8]) -> (sver_vm::Machine, u32, u32, u32, u32) {
+        let mut machine =
+            sver_vm::Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        machine.bus.set_host_files(Box::new(MockFiles {
+            dirs: vec![
+                "apps".to_string(),
+                "host".to_string(),
+                "host/apps".to_string(),
+            ],
+            files: vec![("apps/demo/manifest".to_string(), manifest.to_vec())],
+            handles: Vec::new(),
+        }));
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        let table_addr = 0x8002_0000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.write32(UI_APP_TABLE, table_addr).unwrap();
+        write_app_table(
+            &mut machine.bus,
+            table_addr,
+            &[(&b"demo"[..], &b"Demo"[..])],
+        );
+        (machine, request_addr, event_addr, stage_addr, table_addr)
+    }
+
+    #[test]
+    fn clipboard_requests_need_the_clipboard_capability() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let (mut machine, request_addr, _event_addr, stage_addr, _table_addr) =
+            demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=clipboard\n");
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.apps.len(), 1);
+        assert_eq!(ui.apps[0].perm, perm::CLIPBOARD);
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set = [0u32; REQUEST_WORDS];
+        set[0] = request::CLIP_SET;
+        set[3] = 5;
+        set[REQUEST_APP_WORD] = 0;
+        set[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 0, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert_eq!(*clip.borrow(), "");
+
+        let mut get = [0u32; REQUEST_WORDS];
+        get[0] = request::CLIP_GET;
+        get[3] = 8;
+        get[REQUEST_APP_WORD] = 0;
+        get[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &get);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+
+        // Kernel calls (NO_APP) pass.
+        set[REQUEST_APP_WORD] = NO_APP;
+        write_request(&mut machine, request_addr, 2, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        assert_eq!(*clip.borrow(), "hello");
+
+        // An answer applies to the next call.
+        ui.permissions()
+            .borrow_mut()
+            .set_answer(b"demo", perm::CLIPBOARD);
+        write_stage_text(&mut machine, stage_addr, b"world");
+        set[REQUEST_APP_WORD] = 0;
+        write_request(&mut machine, request_addr, 3, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), 1);
+        assert_eq!(*clip.borrow(), "world");
+
+        // Revoking applies to the next call.
+        ui.permissions().borrow_mut().set_answer(b"demo", 0);
+        write_request(&mut machine, request_addr, 4, &set);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(reply_value(&machine, request_addr), ERR_DENIED);
+        assert_eq!(*clip.borrow(), "world");
+    }
+
+    #[test]
+    fn text_field_clipboard_shortcuts_need_the_clipboard_capability() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use sver_vm::input::{key_event, key_flag, mouse_button};
+        let (mut machine, request_addr, _event_addr, stage_addr, _table_addr) =
+            demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=clipboard\n");
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let clip = Rc::new(RefCell::new(String::new()));
+        ui.set_clipboard(Box::new(FakeClipboard(clip.clone())));
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        write_stage_text(&mut machine, stage_addr, b"Name");
+        let mut set_field = [0u32; REQUEST_WORDS];
+        set_field[0] = request::CONTROL_SET;
+        set_field[1] = 1;
+        set_field[2] = handle;
+        set_field[3] = (4 << 16) | control_kind::TEXT_FIELD;
+        set_field[4] = 3;
+        set_field[5] = (8 << 16) | 8;
+        set_field[6] = (18 << 16) | 120;
+        set_field[REQUEST_HEADER_WORDS] = stage_addr;
+        write_request(&mut machine, request_addr, 1, &set_field);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        write_stage_text(&mut machine, stage_addr, b"hello");
+        let mut set_text = [0u32; REQUEST_WORDS];
+        set_text[0] = request::CONTROL_SET_TEXT;
+        set_text[1] = 1;
+        set_text[2] = handle;
+        set_text[3] = 3;
+        set_text[4] = 5;
+        set_text[5] = stage_addr;
+        write_request(&mut machine, request_addr, 2, &set_text);
+        let _ = ui.service(&mut machine.bus, 0);
+
+        let click_x = (ui.windows[0].client_left(&ui.theme) + 8 + 10) as u32;
+        let click_y = (ui.windows[0].client_top(&ui.theme) + 8 + 9) as u32;
+        machine
+            .bus
+            .push_mouse_sample(click_x, click_y, mouse_button::LEFT);
+        machine.bus.push_mouse_sample(click_x, click_y, 0);
+        machine.bus.set_mouse(click_x, click_y, 0);
+        let _ = ui.service(&mut machine.bus, 0);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'a' as u32, 0, key_flag::CTRL),
+        );
+
+        // A new app has no clipboard capability yet.
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(*clip.borrow(), "");
+
+        ui.permissions()
+            .borrow_mut()
+            .set_answer(b"demo", perm::CLIPBOARD);
+        push_key(
+            &mut machine,
+            &mut ui,
+            key_event(b'c' as u32, 0, key_flag::CTRL),
+        );
+        assert_eq!(*clip.borrow(), "hello");
+    }
+
+    #[test]
+    fn file_dialog_hides_host_and_host_apps_without_capabilities() {
+        let (mut machine, request_addr, _event_addr, _stage_addr, _table_addr) =
+            demo_capability_machine(b"name=Demo\nentry=demo.elf\nperm=share,install\n");
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+        ui.file_dialogs.push(FileDialog {
+            window: handle,
+            kind: FILE_DIALOG_OPEN,
+            title: [0; DIALOG_TITLE_MAX],
+            title_len: 0,
+            dir: String::new(),
+            entries: Vec::new(),
+            selected: None,
+            top: 0,
+            name: Vec::new(),
+            caret: 0,
+            anchor: 0,
+            overwrite: false,
+            confirm_focus: 1,
+            focus: 0,
+        });
+        let names = |ui: &UiService| -> Vec<String> {
+            ui.file_dialogs[0]
+                .entries
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect()
+        };
+        ui.file_dialog_load(&mut machine.bus, 0);
+        assert!(names(&ui).contains(&"apps".to_string()));
+        assert!(!names(&ui).contains(&"host".to_string()));
+
+        ui.permissions()
+            .borrow_mut()
+            .set_answer(b"demo", perm::SHARE);
+        ui.file_dialog_load(&mut machine.bus, 0);
+        assert!(names(&ui).contains(&"host".to_string()));
+
+        ui.file_dialogs[0].dir = "host".to_string();
+        ui.file_dialog_load(&mut machine.bus, 0);
+        assert!(!names(&ui).contains(&"apps".to_string()));
+        ui.permissions()
+            .borrow_mut()
+            .set_answer(b"demo", perm::SHARE | perm::INSTALL);
+        ui.file_dialog_load(&mut machine.bus, 0);
+        assert!(names(&ui).contains(&"apps".to_string()));
     }
 
     #[test]

@@ -57,6 +57,10 @@ pub const REQUEST_SLOTS: usize = 16;
 pub const REQUEST_WORDS: usize = 64;
 /// Header words at the start of a request slot. Data bytes follow them.
 pub const REQUEST_HEADER_WORDS: usize = 8;
+/// Request header word that holds the app table index of the calling app.
+pub const REQUEST_APP_WORD: usize = 7;
+/// App table index for kernel calls that have no app identity.
+pub const NO_APP: u32 = u32::MAX;
 /// Largest title that fits in a request slot.
 pub const REQUEST_TITLE_MAX: usize = 31;
 

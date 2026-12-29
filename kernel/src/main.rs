@@ -660,7 +660,6 @@ fn handle_syscall(frame: *mut TrapFrame) {
         DRAW_SUBMIT => window::submit_draw(current, root_pa(state, current), arg0, arg1),
         WINDOW_CREATE => window::create(
             current,
-            apps::app_index_for_process(current),
             root_pa(state, current),
             arg0,
             arg1,
@@ -763,10 +762,10 @@ fn handle_syscall(frame: *mut TrapFrame) {
         FILE_READ => files::read(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_WRITE => files::write(current, root_pa(state, current), arg0, arg1, arg2),
         FILE_CLOSE => files::close(current, arg0),
-        FILE_STAT => files::stat(root_pa(state, current), arg0, arg1, arg2),
-        FILE_LIST => files::list(root_pa(state, current), arg0, arg1, arg2, arg3),
-        FILE_CREATE => files::create(root_pa(state, current), arg0, arg1),
-        FILE_DELETE => files::delete(root_pa(state, current), arg0, arg1),
+        FILE_STAT => files::stat(current, root_pa(state, current), arg0, arg1, arg2),
+        FILE_LIST => files::list(current, root_pa(state, current), arg0, arg1, arg2, arg3),
+        FILE_CREATE => files::create(current, root_pa(state, current), arg0, arg1),
+        FILE_DELETE => files::delete(current, root_pa(state, current), arg0, arg1),
         APP_LAUNCH => apps::launch_user(
             current,
             root_pa(state, current),

@@ -24,7 +24,8 @@ use sver_abi::ui::{
     CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
     FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
     TEXT_AREA_TEXT_MAX,
-    EVENT_WORDS, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX, REQUEST_WORDS,
+    EVENT_WORDS, REQUEST_APP_WORD, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX,
+    REQUEST_WORDS,
     SET_THEME_ID_WORD,
     RING_HEADER_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE, UI_DOORBELL,
     UI_EVENT_RING, UI_REQUEST_RING, control_flag, control_kind, request, system_event,
@@ -350,6 +351,8 @@ fn request_header(
     words[4] = arg1;
     words[5] = arg2;
     words[6] = arg3;
+    // Header word 7 carries the app table index of the calling app.
+    words[REQUEST_APP_WORD] = crate::apps::app_index_for_process(owner);
     words
 }
 
@@ -367,7 +370,6 @@ fn put_data_bytes(words: &mut [u32; REQUEST_WORDS], bytes: &[u8]) {
 /// packed `ui::window_resize` word.
 pub fn create(
     owner: usize,
-    app_index: u32,
     root_pa: u32,
     packed_dims: u32,
     title_ptr: u32,
@@ -418,8 +420,6 @@ pub fn create(
         token,
         resize,
     );
-    // Header word 7 carries the app table index for the task bar icon.
-    words[7] = app_index;
     put_data_bytes(&mut words, &title[..title_len as usize]);
     let handle = match post_create_and_wait(&words, token) {
         Some(handle) => handle,

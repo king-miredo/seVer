@@ -367,7 +367,8 @@ mod tests {
         assert!(draw::DRAW_REGS_END <= input::INPUT_BASE);
         assert!(input::INPUT_REGS_END <= file::FILE_BASE);
         assert_eq!(file::FILE_AVAILABLE, file::FILE_BASE + 28);
-        assert_eq!(file::FILE_REGS_END, file::FILE_BASE + 32);
+        assert_eq!(file::FILE_APP, 0x1000_0520);
+        assert_eq!(file::FILE_REGS_END, file::FILE_BASE + 36);
         assert!(file::FILE_REGS_END <= WALL_CLOCK_BASE);
         assert_eq!(WALL_CLOCK_SECONDS_HI, WALL_CLOCK_BASE + 4);
         assert_eq!(WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_BASE + 8);
@@ -479,10 +480,13 @@ mod tests {
         assert_eq!(ERR_IO, u32::MAX - 8);
         assert_eq!(ERR_NO_SPACE, u32::MAX - 9);
         assert_eq!(ERR_NO_FIT, u32::MAX - 10);
+        assert_eq!(ERR_DENIED, u32::MAX - 11);
+        assert_eq!(ERR_DENIED, 0xFFFF_FFF4);
         assert!(is_error(ERR_BAD_BUFFER));
         assert!(is_error(ERR_NO_SPACE));
         assert!(is_error(ERR_NO_FIT));
-        assert!(!is_error(ERR_NO_FIT - 1));
+        assert!(is_error(ERR_DENIED));
+        assert!(!is_error(ERR_DENIED - 1));
         assert!(!is_error(0));
         assert!(!is_error(crate::file::FILE_IO_MAX as u32));
         assert_eq!(WINDOW_EVENT_NONE, 0);

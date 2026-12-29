@@ -64,3 +64,13 @@ pub trait HostFiles {
     /// sorted by name and include only regular files and directories.
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, FileError>;
 }
+
+/// Permission check for path-based host file operations. The host bridge
+/// calls it before an open, stat, list, create or delete operation.
+pub trait FileGuard {
+    /// Check a host file operation for the app in the app table at
+    /// `app_index` with id `app_id` and requested capability bits
+    /// `requested`. `write` is true for create, delete and open for writing.
+    /// Returns 0 to allow, or an `ERR_*` value to refuse the operation.
+    fn check_file(&mut self, app_id: &[u8], requested: u32, write: bool, path: &str) -> u32;
+}

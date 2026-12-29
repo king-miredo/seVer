@@ -7,7 +7,7 @@
 use core::cell::UnsafeCell;
 
 use sver_abi::file::{
-    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
+    self, FILE_APP, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
     FILE_RESULT,
 };
 use sver_abi::syscall::{
@@ -50,7 +50,16 @@ pub fn available() -> bool {
     read32(FILE_AVAILABLE) == 1
 }
 
-fn bridge(op: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) -> u32 {
+/// App table index for kernel file operations, which have no app identity.
+const NO_APP: u32 = sver_abi::ui::NO_APP;
+
+/// App table index of the app that process `owner` runs, or `NO_APP`.
+fn app_of(owner: usize) -> u32 {
+    crate::apps::app_index_for_process(owner)
+}
+
+fn bridge(app: u32, op: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) -> u32 {
+    write32(FILE_APP, app);
     write32(FILE_ARG0, arg0);
     write32(FILE_ARG1, arg1);
     write32(FILE_ARG2, arg2);
@@ -85,6 +94,7 @@ pub(crate) fn kernel_stat(path: &[u8], kind: &mut u32, size: &mut u32) -> u32 {
         Err(error) => return error,
     };
     let result = bridge(
+        NO_APP,
         file::op::STAT,
         path_ptr() as u32,
         len,
@@ -113,6 +123,7 @@ pub(crate) fn kernel_open(path: &[u8]) -> u32 {
         Err(error) => return error,
     };
     let result = bridge(
+        NO_APP,
         file::op::OPEN,
         path_ptr() as u32,
         len,
@@ -136,7 +147,7 @@ pub(crate) fn kernel_read_stage(handle: u32, max: usize) -> Result<&'static [u8]
     if count == 0 {
         return Ok(&[]);
     }
-    let result = bridge(file::op::READ, handle, data_ptr() as u32, count, 0);
+    let result = bridge(NO_APP, file::op::READ, handle, data_ptr() as u32, count, 0);
     if is_error(result) {
         return Err(result);
     }
@@ -159,7 +170,7 @@ pub(crate) fn kernel_read(handle: u32, out: &mut [u8]) -> u32 {
 
 /// Close a kernel file handle.
 pub(crate) fn kernel_close(handle: u32) -> u32 {
-    let result = bridge(file::op::CLOSE, handle, 0, 0, 0);
+    let result = bridge(NO_APP, file::op::CLOSE, handle, 0, 0, 0);
     if is_error(result) { result } else { 0 }
 }
 
@@ -171,6 +182,7 @@ pub(crate) fn kernel_list(path: &[u8], out: &mut [u8]) -> u32 {
     };
     let count = out.len().min(file::FILE_IO_MAX) as u32;
     let result = bridge(
+        NO_APP,
         file::op::LIST,
         path_ptr() as u32,
         len,
@@ -223,6 +235,7 @@ pub fn open(owner: usize, root_pa: u32, user_ptr: u32, len: u32, mode: u32) -> u
         }
     };
     let result = bridge(
+        app_of(owner),
         file::op::OPEN,
         path_ptr() as u32,
         len,
@@ -251,7 +264,14 @@ pub fn read(owner: usize, root_pa: u32, fd: u32, user_ptr: u32, len: u32) -> u32
     if !user_range_writable(root_pa, user_ptr, count) {
         return ERR_BAD_BUFFER;
     }
-    let result = bridge(file::op::READ, handle, data_ptr() as u32, count, 0);
+    let result = bridge(
+        app_of(owner),
+        file::op::READ,
+        handle,
+        data_ptr() as u32,
+        count,
+        0,
+    );
     if is_error(result) {
         return result;
     }
@@ -277,7 +297,14 @@ pub fn write(owner: usize, root_pa: u32, fd: u32, user_ptr: u32, len: u32) -> u3
     if !copy_user_bytes(root_pa, user_ptr, count, data_ptr()) {
         return ERR_BAD_BUFFER;
     }
-    let result = bridge(file::op::WRITE, handle, data_ptr() as u32, count, 0);
+    let result = bridge(
+        app_of(owner),
+        file::op::WRITE,
+        handle,
+        data_ptr() as u32,
+        count,
+        0,
+    );
     if is_error(result) {
         return result;
     }
@@ -289,7 +316,7 @@ pub fn close(owner: usize, fd: u32) -> u32 {
         Some(handle) => handle,
         None => return ERR_BAD_FD,
     };
-    let result = bridge(file::op::CLOSE, handle, 0, 0, 0);
+    let result = bridge(app_of(owner), file::op::CLOSE, handle, 0, 0, 0);
     set_fd(owner, fd as usize, 0);
     if is_error(result) { result } else { 0 }
 }
@@ -303,7 +330,7 @@ pub fn close_owned_by(owner: usize) {
     }
 }
 
-pub fn stat(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32) -> u32 {
+pub fn stat(owner: usize, root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32) -> u32 {
     let len = match stage_path(root_pa, user_ptr, len) {
         Ok(len) => len,
         Err(error) => return error,
@@ -312,6 +339,7 @@ pub fn stat(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32) -> u32 {
         return ERR_BAD_BUFFER;
     }
     let result = bridge(
+        app_of(owner),
         file::op::STAT,
         path_ptr() as u32,
         len,
@@ -335,7 +363,14 @@ pub fn stat(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32) -> u32 {
     0
 }
 
-pub fn list(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32, out_len: u32) -> u32 {
+pub fn list(
+    owner: usize,
+    root_pa: u32,
+    user_ptr: u32,
+    len: u32,
+    out_ptr: u32,
+    out_len: u32,
+) -> u32 {
     let len = match stage_path(root_pa, user_ptr, len) {
         Ok(len) => len,
         Err(error) => return error,
@@ -345,6 +380,7 @@ pub fn list(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32, out_len: u32) -
         return ERR_BAD_BUFFER;
     }
     let result = bridge(
+        app_of(owner),
         file::op::LIST,
         path_ptr() as u32,
         len,
@@ -361,20 +397,34 @@ pub fn list(root_pa: u32, user_ptr: u32, len: u32, out_ptr: u32, out_len: u32) -
     result
 }
 
-pub fn create(root_pa: u32, user_ptr: u32, len: u32) -> u32 {
+pub fn create(owner: usize, root_pa: u32, user_ptr: u32, len: u32) -> u32 {
     let len = match stage_path(root_pa, user_ptr, len) {
         Ok(len) => len,
         Err(error) => return error,
     };
-    let result = bridge(file::op::CREATE, path_ptr() as u32, len, 0, 0);
+    let result = bridge(
+        app_of(owner),
+        file::op::CREATE,
+        path_ptr() as u32,
+        len,
+        0,
+        0,
+    );
     if is_error(result) { result } else { 0 }
 }
 
-pub fn delete(root_pa: u32, user_ptr: u32, len: u32) -> u32 {
+pub fn delete(owner: usize, root_pa: u32, user_ptr: u32, len: u32) -> u32 {
     let len = match stage_path(root_pa, user_ptr, len) {
         Ok(len) => len,
         Err(error) => return error,
     };
-    let result = bridge(file::op::DELETE, path_ptr() as u32, len, 0, 0);
+    let result = bridge(
+        app_of(owner),
+        file::op::DELETE,
+        path_ptr() as u32,
+        len,
+        0,
+        0,
+    );
     if is_error(result) { result } else { 0 }
 }

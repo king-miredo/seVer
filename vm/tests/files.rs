@@ -1,13 +1,20 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use sver_abi::RAM_BASE;
 use sver_abi::file::{
-    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP, FILE_RESULT,
+    self, FILE_APP, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
+    FILE_RESULT,
 };
 use sver_abi::syscall::{
-    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_TOO_SMALL,
+    ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_DENIED, ERR_IO, ERR_NOT_FOUND,
+    ERR_TOO_SMALL,
 };
-use sver_vm::{Bus, DirEntry, FileError, FileKind, FileStat, HostFiles};
+use sver_abi::ui::{
+    APP_ENTRY_ID_OFFSET, APP_ENTRY_PERM_OFFSET, APP_TABLE_HEADER_BYTES, NO_APP, UI_APP_TABLE,
+};
+use sver_vm::{Bus, DirEntry, FileError, FileGuard, FileKind, FileStat, HostFiles};
 
 const RAM_SIZE: usize = 64 * 1024;
 
@@ -260,6 +267,169 @@ fn bridge_runs_file_operations_in_guest_memory() {
         ),
         ERR_NOT_FOUND
     );
+}
+
+struct RecordingGuard {
+    deny: bool,
+    calls: Rc<RefCell<Vec<(Vec<u8>, u32, bool, String)>>>,
+}
+
+impl FileGuard for RecordingGuard {
+    fn check_file(&mut self, app_id: &[u8], requested: u32, write: bool, path: &str) -> u32 {
+        self.calls
+            .borrow_mut()
+            .push((app_id.to_vec(), requested, write, path.to_string()));
+        if self.deny { ERR_DENIED } else { 0 }
+    }
+}
+
+#[test]
+fn bridge_checks_file_operations_for_the_app_in_file_app() {
+    let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
+    bus.set_host_files(Box::new(FakeFiles::new()));
+    let path_addr = RAM_BASE + 0x1000;
+    let table_addr = RAM_BASE + 0x2000;
+    ram(&mut bus, path_addr, b"note.txt");
+    assert_eq!(op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]), 0);
+
+    ram(&mut bus, table_addr, &1u32.to_le_bytes());
+    let entry = table_addr + APP_TABLE_HEADER_BYTES;
+    ram(&mut bus, entry, &4u32.to_le_bytes());
+    ram(&mut bus, entry + 4, &4u32.to_le_bytes());
+    ram(&mut bus, entry + APP_ENTRY_ID_OFFSET, b"demo");
+    ram(&mut bus, entry + APP_ENTRY_PERM_OFFSET, &5u32.to_le_bytes());
+    bus.write32(UI_APP_TABLE, table_addr).unwrap();
+
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    bus.set_file_guard(Box::new(RecordingGuard {
+        deny: true,
+        calls: Rc::clone(&calls),
+    }));
+
+    // Kernel operations pass without a guard call.
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        1
+    );
+    assert!(calls.borrow().is_empty());
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+
+    // An app operation is checked with the app id and requested bits.
+    bus.write32(FILE_APP, 0).unwrap();
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        ERR_DENIED
+    );
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::WRITE, 0]
+        ),
+        ERR_DENIED
+    );
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::STAT,
+            [path_addr, 8, RAM_BASE + 0x1800, 0]
+        ),
+        ERR_DENIED
+    );
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::LIST,
+            [path_addr, 0, RAM_BASE + 0x1900, 64]
+        ),
+        ERR_DENIED
+    );
+    assert_eq!(
+        op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]),
+        ERR_DENIED
+    );
+    assert_eq!(
+        op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]),
+        ERR_DENIED
+    );
+    {
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(
+            calls[0],
+            (b"demo".to_vec(), 5, false, "note.txt".to_string())
+        );
+        assert_eq!(
+            calls[1],
+            (b"demo".to_vec(), 5, true, "note.txt".to_string())
+        );
+        assert_eq!(
+            calls[4],
+            (b"demo".to_vec(), 5, true, "note.txt".to_string())
+        );
+    }
+
+    // NO_APP and an unknown app index pass.
+    bus.write32(FILE_APP, NO_APP).unwrap();
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        1
+    );
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+    bus.write32(FILE_APP, 7).unwrap();
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::READ, 0]
+        ),
+        1
+    );
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+    assert!(bus.read32(FILE_APP).is_err());
+}
+
+#[test]
+fn bridge_allows_checked_operations_when_the_guard_accepts() {
+    let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
+    bus.set_host_files(Box::new(FakeFiles::new()));
+    let path_addr = RAM_BASE + 0x1000;
+    let table_addr = RAM_BASE + 0x2000;
+    ram(&mut bus, path_addr, b"note.txt");
+    ram(&mut bus, table_addr, &1u32.to_le_bytes());
+    let entry = table_addr + APP_TABLE_HEADER_BYTES;
+    ram(&mut bus, entry, &4u32.to_le_bytes());
+    ram(&mut bus, entry + 4, &4u32.to_le_bytes());
+    ram(&mut bus, entry + APP_ENTRY_ID_OFFSET, b"demo");
+    bus.write32(UI_APP_TABLE, table_addr).unwrap();
+    bus.set_file_guard(Box::new(RecordingGuard {
+        deny: false,
+        calls: Rc::new(RefCell::new(Vec::new())),
+    }));
+    bus.write32(FILE_APP, 0).unwrap();
+    assert_eq!(op(&mut bus, file::op::CREATE, [path_addr, 8, 0, 0]), 0);
+    assert_eq!(
+        op(
+            &mut bus,
+            file::op::OPEN,
+            [path_addr, 8, file::open_mode::WRITE, 0]
+        ),
+        1
+    );
+    assert_eq!(op(&mut bus, file::op::CLOSE, [1, 0, 0, 0]), 0);
+    assert_eq!(op(&mut bus, file::op::DELETE, [path_addr, 8, 0, 0]), 0);
 }
 
 #[test]

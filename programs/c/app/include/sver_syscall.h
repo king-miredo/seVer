@@ -102,10 +102,11 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_ERR_IO          0xfffffff7u
 #define SVER_ERR_NO_SPACE    0xfffffff6u
 #define SVER_ERR_NO_FIT      0xfffffff5u
+#define SVER_ERR_DENIED      0xfffffff4u
 
 /* True for every system call error result. */
 static inline int sver_is_error(uint32_t value) {
-    return value >= SVER_ERR_NO_FIT;
+    return value >= SVER_ERR_DENIED;
 }
 
 /* Window event types. Word 0 of an event record holds one of these. */

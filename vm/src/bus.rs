@@ -9,7 +9,7 @@ use sver_abi::draw::{
     status as draw_status,
 };
 use sver_abi::file::{
-    self, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
+    self, FILE_APP, FILE_ARG0, FILE_ARG1, FILE_ARG2, FILE_ARG3, FILE_AVAILABLE, FILE_GO, FILE_OP,
     FILE_REGS_END, FILE_RESULT,
 };
 use sver_abi::input::{INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y};
@@ -17,8 +17,9 @@ use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_TOO_SMALL,
 };
 use sver_abi::ui::{
+    APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_PERM_OFFSET, APP_TABLE_MAX, NO_APP,
     UI_APP_TABLE, UI_DOORBELL, UI_EVENT_RING, UI_REGS_END, UI_REQUEST_RING, UI_WAKE_MILLIS_HI,
-    UI_WAKE_MILLIS_LO,
+    UI_WAKE_MILLIS_LO, app_table_entry_offset,
 };
 use sver_abi::{
     CONSOLE_ADDR, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MAX_SCALE, DISPLAY_MAX_SIDE, DISPLAY_MODE,
@@ -32,7 +33,7 @@ use sver_abi::{
 };
 
 use crate::engine::DrawEngine;
-use crate::files::{DirEntry, FileError, FileKind, FileStat, HostFiles};
+use crate::files::{DirEntry, FileError, FileGuard, FileKind, FileStat, HostFiles};
 
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
@@ -437,6 +438,8 @@ pub struct Bus {
     /// Mouse wheel steps (positive is up) waiting for the host UI service.
     wheel_delta: i32,
     files: Option<Box<dyn HostFiles>>,
+    file_guard: Option<Box<dyn FileGuard>>,
+    file_app: u32,
     file_op: u32,
     file_args: [u32; 4],
     file_result: u32,
@@ -497,6 +500,8 @@ impl Bus {
             mouse_samples: VecDeque::new(),
             wheel_delta: 0,
             files: None,
+            file_guard: None,
+            file_app: NO_APP,
             file_op: 0,
             file_args: [0; 4],
             file_result: 0,
@@ -607,6 +612,13 @@ impl Bus {
     pub fn set_host_files(&mut self, files: Box<dyn HostFiles>) {
         self.files = Some(files);
         self.file_result = 0;
+    }
+
+    /// Attach the permission guard that checks path-based host file
+    /// operations for the app in `FILE_APP`. Without a guard every operation
+    /// is allowed.
+    pub fn set_file_guard(&mut self, guard: Box<dyn FileGuard>) {
+        self.file_guard = Some(guard);
     }
 
     /// True when a host file backend is attached.
@@ -1129,6 +1141,10 @@ impl Bus {
                 self.run_file_op();
                 Ok(())
             }
+            FILE_APP => {
+                self.file_app = value;
+                Ok(())
+            }
             FILE_RESULT | FILE_AVAILABLE => Err(BusError::BadAccess { addr }),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
@@ -1201,6 +1217,11 @@ impl Bus {
                         return;
                     }
                 };
+                let denied = self.check_file_access(&path, write);
+                if denied != 0 {
+                    self.file_result = denied;
+                    return;
+                }
                 self.file_result = match self.files.as_mut().unwrap().open(&path, write) {
                     Ok(handle) => handle,
                     Err(error) => file_error(error),
@@ -1271,6 +1292,11 @@ impl Bus {
                     self.file_result = ERR_BAD_BUFFER;
                     return;
                 }
+                let denied = self.check_file_access(&path, false);
+                if denied != 0 {
+                    self.file_result = denied;
+                    return;
+                }
                 let stat = match self.files.as_mut().unwrap().stat(&path) {
                     Ok(stat) => stat,
                     Err(error) => {
@@ -1295,6 +1321,11 @@ impl Bus {
                 let out_len = args[3] as usize;
                 if out_len > file::FILE_IO_MAX {
                     self.file_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                let denied = self.check_file_access(&path, false);
+                if denied != 0 {
+                    self.file_result = denied;
                     return;
                 }
                 let entries = match self.files.as_mut().unwrap().list(&path) {
@@ -1322,6 +1353,11 @@ impl Bus {
                         return;
                     }
                 };
+                let denied = self.check_file_access(&path, true);
+                if denied != 0 {
+                    self.file_result = denied;
+                    return;
+                }
                 self.file_result = match self.files.as_mut().unwrap().create(&path) {
                     Ok(()) => 0,
                     Err(error) => file_error(error),
@@ -1335,12 +1371,55 @@ impl Bus {
                         return;
                     }
                 };
+                let denied = self.check_file_access(&path, true);
+                if denied != 0 {
+                    self.file_result = denied;
+                    return;
+                }
                 self.file_result = match self.files.as_mut().unwrap().delete(&path) {
                     Ok(()) => 0,
                     Err(error) => file_error(error),
                 };
             }
             _ => self.file_result = ERR_BAD_COMMAND,
+        }
+    }
+
+    /// App id and requested capability bits from the app table entry at
+    /// `app_index`, or `None` when the index has no entry.
+    fn app_identity(&self, app_index: u32) -> Option<(Vec<u8>, u32)> {
+        let table = self.ui_app_table;
+        if table == 0 {
+            return None;
+        }
+        let count = self.read32(table).ok()?.min(APP_TABLE_MAX as u32);
+        if app_index >= count {
+            return None;
+        }
+        let base = table + app_table_entry_offset(app_index);
+        let id_len = (self.read32(base).ok()? as usize).min(APP_ENTRY_ID_MAX);
+        let requested = self.read32(base + APP_ENTRY_PERM_OFFSET).ok()?;
+        let mut id = vec![0u8; id_len];
+        if id_len > 0 {
+            let offset = self.ram_offset(base + APP_ENTRY_ID_OFFSET, id_len).ok()?;
+            self.ram.read_bytes(offset, &mut id);
+        }
+        Some((id, requested))
+    }
+
+    /// Check a path-based file operation against the app in `FILE_APP`.
+    /// Returns 0 to allow, or an `ERR_*` code.
+    fn check_file_access(&mut self, path: &str, write: bool) -> u32 {
+        let app_index = self.file_app;
+        if app_index == NO_APP || self.file_guard.is_none() {
+            return 0;
+        }
+        let Some((id, requested)) = self.app_identity(app_index) else {
+            return 0;
+        };
+        match self.file_guard.as_mut() {
+            Some(guard) => guard.check_file(&id, requested, write, path),
+            None => 0,
         }
     }
 

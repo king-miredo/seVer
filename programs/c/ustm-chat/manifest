@@ -1,3 +1,4 @@
 name=USTM-1 Chat
 entry=ustm.elf
 category=tool
+perm=clipboard

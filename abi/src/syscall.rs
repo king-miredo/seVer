@@ -261,10 +261,13 @@ pub const ERR_IO: u32 = u32::MAX - 8;
 pub const ERR_NO_SPACE: u32 = u32::MAX - 9;
 /// The requested screen size does not fit the host screen at scale 1.
 pub const ERR_NO_FIT: u32 = u32::MAX - 10;
+/// The app does not hold a capability the call needs. The call changes
+/// nothing.
+pub const ERR_DENIED: u32 = u32::MAX - 11;
 
 /// True for every syscall error value.
 pub const fn is_error(value: u32) -> bool {
-    value >= ERR_NO_FIT
+    value >= ERR_DENIED
 }
 
 /// No window event is ready.

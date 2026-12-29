@@ -5,6 +5,7 @@ mod debug;
 mod folder;
 mod image;
 mod input;
+mod perm;
 mod share;
 mod stats;
 mod theme;
@@ -768,6 +769,9 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     let mut machine = prepare_machine(config)?;
     machine.bus.set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
+    machine
+        .bus
+        .set_file_guard(Box::new(perm::SharedPermissions(ui.permissions())));
     ui.set_start_apps(config.run_apps.clone());
     let frame_interval = host_frame_interval(config.max_fps);
     ui.set_frame_interval(frame_interval);

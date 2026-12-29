@@ -24,8 +24,11 @@ pub const FILE_GO: u32 = FILE_BASE + 20;
 pub const FILE_RESULT: u32 = FILE_BASE + 24;
 /// Read-only: 1 when the host provides a folder, 0 otherwise.
 pub const FILE_AVAILABLE: u32 = FILE_BASE + 28;
+/// Write-only: app table index of the app that runs the next file operation,
+/// or `NO_APP` for kernel operations (supervisor only).
+pub const FILE_APP: u32 = FILE_BASE + 32;
 /// End of the host file bridge register block.
-pub const FILE_REGS_END: u32 = FILE_BASE + 32;
+pub const FILE_REGS_END: u32 = FILE_BASE + 36;
 
 /// Host file bridge operation codes.
 pub mod op {
