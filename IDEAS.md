@@ -83,3 +83,9 @@ turn.
 - (2026-12-28) Esc during prompt processing leaves the model state with part
   of the user message. Decide whether that cancel point should clear the
   conversation, or keep it and accept the partial prompt.
+- (2026-12-28) Pi 4 performance baseline: keep the Pi 4 numbers (fps at 4M,
+  USTM-1 tokens/s, display size results) in one dated note or file, so later
+  speed changes can be compared against the same host and settings.
+- (2026-12-28) A small script to copy the tracked tree to the Pi 4 and build
+  `sver` there (or cross-build for the Pi), so performance runs need one
+  command and no manual copy step.
