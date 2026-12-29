@@ -1055,6 +1055,322 @@ mod tests {
         assert!(!engine.destroy_surface(NO_SURFACE));
     }
 
+    fn list_bytes(words: &[u32]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for word in words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn bad_draw_lists_are_rejected_and_draw_nothing() {
+        use sver_abi::draw::{LIST_MAGIC, LIST_VERSION, MAX_CLIPS, op};
+        let ramp = [0u32; 16];
+        let mut engine = DrawEngine::new(8, 8, DisplayMode::Gray);
+        let other = engine.create_surface(8, 8, DisplayMode::Gray).unwrap();
+        let before = engine.screen_pixels().to_vec();
+
+        // A header with only END is accepted and changes nothing.
+        let ok = list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::END, 2]);
+        assert_eq!(engine.run(&ok, DisplayMode::Gray, &ramp), status::OK);
+        assert_eq!(engine.screen_pixels(), &before[..]);
+
+        let cases: Vec<(Vec<u8>, u32)> = vec![
+            (Vec::new(), status::BAD_BUFFER),
+            (list_bytes(&[LIST_MAGIC, LIST_VERSION]), status::BAD_BUFFER),
+            (vec![0u8; MAX_LIST_LEN + 4], status::BAD_BUFFER),
+            (
+                list_bytes(&[0, LIST_VERSION, 0, 0, op::END, 2]),
+                status::BAD_HEADER,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION + 1, 0, 0, op::END, 2]),
+                status::BAD_HEADER,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0x00ff_0001, 0, op::END, 2]),
+                status::BAD_SURFACE,
+            ),
+            (
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    MAX_CLIPS as u32 + 1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_HEADER,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 1]),
+                status::BAD_HEADER,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, 99, 2]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::END, 3]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::END, 1]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::FILL, 6]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::FILL,
+                    7,
+                    0,
+                    0,
+                    8,
+                    8,
+                    0x10,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // A valid FILL followed by a bad op draws nothing.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::FILL,
+                    7,
+                    0,
+                    0,
+                    8,
+                    8,
+                    15,
+                    op::FILL,
+                    7,
+                    0,
+                    0,
+                    8,
+                    8,
+                    0x8000_0000 | 0x0100_0000,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Bad mask scale.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::MASK_BLIT,
+                    9,
+                    0,
+                    0,
+                    8,
+                    8,
+                    0,
+                    0,
+                    0,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Mask data outside the buffer.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::MASK_BLIT,
+                    9,
+                    0,
+                    0,
+                    0xffff_ffff,
+                    2,
+                    0,
+                    0,
+                    1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Text data offset not a multiple of 4.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::TEXT,
+                    8,
+                    0,
+                    0,
+                    0,
+                    3,
+                    1,
+                    1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Text length beyond the buffer.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::TEXT,
+                    8,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0xffff_ffff,
+                    1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Image format out of range.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::IMAGE_BLIT,
+                    9,
+                    0,
+                    0,
+                    8,
+                    8,
+                    0,
+                    99,
+                    1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // Image size overflow.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::IMAGE_BLIT,
+                    9,
+                    0,
+                    0,
+                    0xffff_ffff,
+                    0xffff_ffff,
+                    0,
+                    1,
+                    1,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_DATA,
+            ),
+            (
+                // COPY source surface is not valid.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::COPY,
+                    9,
+                    0,
+                    0,
+                    8,
+                    8,
+                    0xffff_ffff,
+                    0,
+                    0,
+                    op::END,
+                    2,
+                ]),
+                status::BAD_SURFACE,
+            ),
+            (
+                // COPY from another valid surface is allowed by the engine.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::COPY,
+                    9,
+                    0,
+                    0,
+                    8,
+                    8,
+                    other,
+                    0,
+                    0,
+                    op::END,
+                    2,
+                ]),
+                status::OK,
+            ),
+            (
+                // Invalid UTF-8 text becomes replacement glyphs, not a fault.
+                list_bytes(&[
+                    LIST_MAGIC,
+                    LIST_VERSION,
+                    0,
+                    0,
+                    op::TEXT,
+                    8,
+                    0,
+                    0,
+                    0,
+                    56,
+                    2,
+                    1,
+                    op::END,
+                    2,
+                    0x0000_ffff,
+                ]),
+                status::OK,
+            ),
+        ];
+        for (index, (bytes, expected)) in cases.iter().enumerate() {
+            assert_eq!(
+                engine.run(bytes, DisplayMode::Gray, &ramp),
+                *expected,
+                "case {index}"
+            );
+            if *expected != status::OK {
+                assert_eq!(engine.screen_pixels(), &before[..], "case {index}");
+            }
+        }
+    }
+
     #[test]
     fn resize_surface_keeps_pixels_and_extends_edges() {
         let mut engine = DrawEngine::new(8, 8, DisplayMode::Gray);

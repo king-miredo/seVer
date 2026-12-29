@@ -270,6 +270,11 @@ as the change that makes a note stale.
   the text control/file dialog copy, cut and paste paths (no-op when
   denied). File dialog hides `host` without `share` and `host/apps` without
   `install`; New folder checks the write rule.
+-   Draw lists: kernel `window::submit_draw` checks the target and every COPY
+  source handle against the caller's window table (handle 0 is allowed);
+  the VM `DrawEngine::validate` checks structure, sizes, colors, offsets and
+  bounds before any pixel changes. Bad lists return a `draw::status` code
+  and the app keeps running. Engine tests cover the bad-list cases.
 - `MANIFEST_MAX` is 512 bytes. The kernel app table entry is 108 bytes
   (`[id_len, name_len, id, name, pad, perm]`); `UI_APP_TABLE` points to it in
   guest RAM and the host reads it.

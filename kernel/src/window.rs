@@ -592,7 +592,56 @@ pub fn submit_draw(owner: usize, root_pa: u32, ptr: u32, len: u32) -> u32 {
     }
     let words = (len / 4) as usize;
     let list = unsafe { core::slice::from_raw_parts(stage as *const u32, words) };
+    if list[0] == draw::LIST_MAGIC
+        && list[1] == draw::LIST_VERSION
+        && !copy_sources_owned(table, owner, list)
+    {
+        return draw::status::BAD_SURFACE;
+    }
     draw::submit(list)
+}
+
+/// True when every COPY source in a draw list is screen handle 0 or a window
+/// owned by `owner`. A malformed list returns true, so the draw engine reports
+/// the proper status.
+fn copy_sources_owned(table: &Table, owner: usize, list: &[u32]) -> bool {
+    let clip_count = list[3] as usize;
+    if clip_count > draw::MAX_CLIPS {
+        return true;
+    }
+    let Some(clips_words) = clip_count.checked_mul(draw::CLIP_WORDS) else {
+        return true;
+    };
+    let Some(mut index) = HEADER_WORDS.checked_add(clips_words) else {
+        return true;
+    };
+    while index + draw::OP_HEADER_WORDS <= list.len() {
+        let opcode = list[index];
+        let size = list[index + 1] as usize;
+        if size < draw::OP_HEADER_WORDS {
+            return true;
+        }
+        let Some(next) = index.checked_add(size) else {
+            return true;
+        };
+        if next > list.len() {
+            return true;
+        }
+        if opcode == draw::op::END {
+            return true;
+        }
+        if opcode == draw::op::COPY {
+            if size != draw::op::COPY_WORDS as usize {
+                return true;
+            }
+            let source = list[index + 6];
+            if source != draw::SCREEN_SURFACE && lookup_owned(table, owner, source).is_none() {
+                return false;
+            }
+        }
+        index = next;
+    }
+    true
 }
 
 /// Remove all windows owned by an exiting process and ask the host to close
