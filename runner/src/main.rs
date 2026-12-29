@@ -5,6 +5,7 @@ mod debug;
 mod folder;
 mod image;
 mod input;
+mod net;
 mod perm;
 mod share;
 mod stats;
@@ -772,6 +773,10 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     machine
         .bus
         .set_file_guard(Box::new(perm::SharedPermissions(ui.permissions())));
+    machine
+        .bus
+        .set_net_guard(Box::new(perm::SharedPermissions(ui.permissions())));
+    machine.bus.set_host_net(Box::new(net::TcpNet::new()));
     ui.set_start_apps(config.run_apps.clone());
     let frame_interval = host_frame_interval(config.max_fps);
     ui.set_frame_interval(frame_interval);
@@ -813,26 +818,35 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
         if total_steps >= config.max_steps {
             return Err(format!("step limit reached after {total_steps} steps"));
         }
-        // A host file operation that waits for a permission answer freezes
-        // the guest until the user chooses Allow or Deny.
-        if machine.bus.file_ask().is_some() {
+        // A host file or network operation that waits for a permission
+        // answer freezes the guest until the user chooses Allow or Deny.
+        if machine.bus.file_ask().is_some() || machine.bus.net_ask().is_some() {
             if !ui.has_perm_prompt() {
                 match ui.take_perm_answer() {
                     Some(allow) => {
-                        if allow {
-                            machine.bus.retry_file_op();
-                        } else {
-                            machine.bus.deny_file_op();
+                        if machine.bus.file_ask().is_some() {
+                            if allow {
+                                machine.bus.retry_file_op();
+                            } else {
+                                machine.bus.deny_file_op();
+                            }
+                        }
+                        if machine.bus.net_ask().is_some() {
+                            // The UI stored the answer. The app retries
+                            // `net_open` and passes or fails the check.
+                            machine.bus.clear_net_ask();
                         }
                     }
                     None => {
                         if let Some((app_id, requested)) = machine.bus.file_ask() {
                             ui.open_perm_prompt(&app_id, requested, 0);
+                        } else if let Some((app_id, requested)) = machine.bus.net_ask() {
+                            ui.open_perm_prompt(&app_id, requested, 0);
                         }
                     }
                 }
             }
-            if machine.bus.file_ask().is_some() {
+            if machine.bus.file_ask().is_some() || machine.bus.net_ask().is_some() {
                 if !poll_window(&mut window, &mut machine, &mut ui) {
                     return Ok(0);
                 }
@@ -843,6 +857,11 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 let _ = ui.service(&mut machine.bus, minute);
                 if ui.take_exit_request() {
                     return Ok(0);
+                }
+                // The answer closes the prompt. Go back to the main loop at
+                // once so the answer is applied and the guest can retry.
+                if !ui.has_perm_prompt() {
+                    continue;
                 }
                 ui.render_if_dirty(&mut machine.bus, minute);
                 show_due_frame(

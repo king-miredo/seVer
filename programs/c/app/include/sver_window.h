@@ -92,6 +92,12 @@ static inline uint32_t sver_window_wait_event(uint32_t window) {
     return sver_syscall(SVER_SYSCALL_WINDOW_WAIT_EVENT, window, 0u, 0u, 0u);
 }
 
+/* Sleep until the window has an event or timeout_ms milliseconds pass.
+   Returns 0 when an event is ready, 1 on timeout, or an error. */
+static inline uint32_t sver_window_wait_event_timeout(uint32_t window, uint32_t timeout_ms) {
+    return sver_syscall(SVER_SYSCALL_WINDOW_WAIT_EVENT, window, timeout_ms, 0u, 0u);
+}
+
 /* Create or update a control from a full 8-word descriptor:
    kind word, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing,
    anchors. The kind word may include SVER_CONTROL_* flag bits. */

@@ -10,6 +10,7 @@ mod cpu;
 mod engine;
 mod files;
 mod font;
+mod hostnet;
 mod machine;
 mod mmu;
 
@@ -19,6 +20,7 @@ pub use bus::{
 pub use cpu::{Cpu, Privilege, Trap, cause};
 pub use files::{DirEntry, FileDecision, FileError, FileGuard, FileKind, FileStat, HostFiles};
 pub use font::{glyph_cells, text_cells};
+pub use hostnet::{HostNet, NetDecision, NetError, NetGuard, NetStatus};
 pub use machine::{DebugEvent, LoadError, Machine, RunResult};
 pub use sver_abi::{
     CONSOLE_ADDR, DEFAULT_RAM_SIZE, DISPLAY_BASE, DISPLAY_HEIGHT, DISPLAY_MODE, DISPLAY_MODE_COLOR,
@@ -30,4 +32,4 @@ pub use sver_abi::{
     TIMER_MTIMECMP_LO, WALL_CLOCK_BASE, WALL_CLOCK_MILLIS_HI, WALL_CLOCK_MILLIS_LO,
     WALL_CLOCK_OFFSET_MIN, WALL_CLOCK_REGS_END, WALL_CLOCK_SECONDS_HI, WALL_CLOCK_SECONDS_LO,
 };
-pub use sver_abi::{app, clip, draw, file, info, input, settings, syscall, ui};
+pub use sver_abi::{app, clip, draw, file, info, input, net, settings, syscall, ui};

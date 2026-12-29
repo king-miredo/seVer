@@ -20,7 +20,7 @@ use sver_sdk::abi::settings::{
     self, SETTINGS_MAX, SETTINGS_PATH, Settings, format_color_value, parse_color_value,
 };
 use sver_sdk::abi::syscall::{self, ERR_NO_FIT, is_error};
-use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, RADIO, TEXT_FIELD};
+use sver_sdk::abi::ui::control_kind::{BUTTON, CHECKBOX, LABEL, LIST, RADIO, TEXT_FIELD};
 use sver_sdk::abi::{DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY};
 use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
@@ -104,6 +104,7 @@ const APPS_HINT_ID: u32 = 70;
 const APPS_LIST_ID: u32 = 71;
 const APPS_ALLOW_ID: u32 = 72;
 const APPS_DENY_ID: u32 = 73;
+const APPS_NETWORK_ID: u32 = 74;
 const ABOUT_1_ID: u32 = 80;
 const ABOUT_2_ID: u32 = 81;
 const ABOUT_3_ID: u32 = 82;
@@ -162,7 +163,13 @@ const THEME_IDS: [u32; 29] = [
     T_CONTROL_FG_ID,
 ];
 
-const APPS_IDS: [u32; 4] = [APPS_HINT_ID, APPS_LIST_ID, APPS_ALLOW_ID, APPS_DENY_ID];
+const APPS_IDS: [u32; 5] = [
+    APPS_HINT_ID,
+    APPS_LIST_ID,
+    APPS_ALLOW_ID,
+    APPS_DENY_ID,
+    APPS_NETWORK_ID,
+];
 const ABOUT_IDS: [u32; 5] = [ABOUT_1_ID, ABOUT_2_ID, ABOUT_3_ID, ABOUT_4_ID, ABOUT_5_ID];
 
 const STRIP_X: i32 = 12;
@@ -1015,6 +1022,16 @@ fn create_apps_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) 
     let _ = window.control_set(LIST, APPS_LIST_ID, 12, PAGE_Y + 22, 416, 130, b"");
     let _ = window.control_set(BUTTON, APPS_ALLOW_ID, 12, PAGE_Y + 158, 64, 20, b"Allow");
     let _ = window.control_set(BUTTON, APPS_DENY_ID, 84, PAGE_Y + 158, 64, 20, b"Deny");
+    let _ = window.control_set(
+        CHECKBOX,
+        APPS_NETWORK_ID,
+        160,
+        PAGE_Y + 158,
+        260,
+        20,
+        b"Allow network access (all apps)",
+    );
+    let _ = window.control_set_checked(APPS_NETWORK_ID, app.pending.network);
     let result = syscall::file_list(b"apps", raw);
     if is_error(result) {
         let _ = window.control_list_add(APPS_LIST_ID, b"(cannot list apps)");
@@ -1179,7 +1196,10 @@ fn show_current(window: &Window, app: &App) {
     match app.page {
         Page::Display => show_display(window, &app.pending),
         Page::Theme => show_theme_fields(window, &app.pending),
-        Page::Apps | Page::About => {}
+        Page::Apps => {
+            let _ = window.control_set_checked(APPS_NETWORK_ID, app.pending.network);
+        }
+        Page::About => {}
     }
 }
 
@@ -1412,6 +1432,13 @@ pub extern "C" fn sver_main() -> ! {
                             Ok(()) => set_status(&window, b"changed (not applied)"),
                             Err(message) => set_status(&window, message),
                         }
+                        redraw = true;
+                        changed = true;
+                    } else if control == APPS_NETWORK_ID {
+                        app.pending.network = window
+                            .control_get_checked(APPS_NETWORK_ID)
+                            .unwrap_or(false);
+                        set_status(&window, b"network changed (not saved)");
                         redraw = true;
                         changed = true;
                     }

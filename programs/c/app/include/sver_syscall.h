@@ -89,6 +89,11 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_CONTROL_FOCUS      53u
 #define SVER_SYSCALL_TERMINAL_WRITE     54u
 #define SVER_SYSCALL_TERMINAL_READ      55u
+#define SVER_SYSCALL_NET_OPEN           56u
+#define SVER_SYSCALL_NET_STATE          57u
+#define SVER_SYSCALL_NET_SEND           58u
+#define SVER_SYSCALL_NET_RECV           59u
+#define SVER_SYSCALL_NET_CLOSE          60u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu

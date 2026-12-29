@@ -17,9 +17,9 @@ use sver_vm::syscall::{
     DISPLAY_GET_SIZE, DISPLAY_SET_GEOMETRY, DRAW_SUBMIT, ERR_BAD_BUFFER, ERR_BAD_COMMAND,
     ERR_BAD_FD, ERR_BAD_NUMBER, ERR_BAD_PATH, ERR_BAD_WINDOW, ERR_IO, ERR_NO_FIT, ERR_NO_SPACE,
     ERR_NOT_FOUND, ERR_TOO_SMALL, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG,
-    FILE_DIALOG_PATH, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, INFO_TEXT,
-    TERMINAL_READ, TERMINAL_WRITE, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_PRESENT,
-    WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD, is_error,
+    FILE_DIALOG_PATH, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, INFO_TEXT, NET_CLOSE,
+    NET_OPEN, NET_RECV, NET_SEND, NET_STATE, TERMINAL_READ, TERMINAL_WRITE, WINDOW_CREATE,
+    WINDOW_GET_EVENT, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD, is_error,
 };
 use sver_vm::{DebugEvent, Machine, Privilege, RAM_BASE, RunResult};
 
@@ -94,6 +94,11 @@ fn syscall_name(number: u32) -> &'static str {
         CONTROL_FOCUS => "control_focus",
         TERMINAL_WRITE => "terminal_write",
         TERMINAL_READ => "terminal_read",
+        NET_OPEN => "net_open",
+        NET_STATE => "net_state",
+        NET_SEND => "net_send",
+        NET_RECV => "net_recv",
+        NET_CLOSE => "net_close",
         DIALOG_REQUEST => "dialog_request",
         FILE_DIALOG => "file_dialog",
         FILE_DIALOG_PATH => "file_dialog_path",
@@ -203,6 +208,12 @@ impl Monitor {
         machine
             .bus
             .set_file_guard(Box::new(crate::perm::SharedPermissions(ui.permissions())));
+        machine
+            .bus
+            .set_net_guard(Box::new(crate::perm::SharedPermissions(ui.permissions())));
+        machine
+            .bus
+            .set_host_net(Box::new(crate::net::TcpNet::new()));
         ui.set_start_apps(config.run_apps.clone());
         Self {
             machine,

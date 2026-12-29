@@ -31,6 +31,7 @@ use sver_abi::syscall::{
     DISPLAY_SET_GEOMETRY, DISPLAY_SET_MODE, DISPLAY_SET_RAMP, DRAW_SUBMIT, ERR_BAD_BUFFER,
     ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_PATH,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
+    NET_CLOSE, NET_OPEN, NET_RECV, NET_SEND, NET_STATE,
     TERMINAL_READ, TERMINAL_WRITE, THEME_PREVIEW, THEME_SET,
     WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
@@ -45,6 +46,7 @@ mod cpu;
 mod files;
 mod info;
 mod mem;
+mod net;
 mod settings;
 mod window;
 
@@ -144,6 +146,7 @@ struct Process {
     /// Shared image cache slot for read-only pages, or `NO_IMAGE_CACHE`.
     image_cache: u8,
     fds: [u32; files::MAX_FDS],
+    sockets: [u32; net::MAX_SOCKETS],
     arg: [u8; APP_ARG_MAX],
     arg_len: u32,
     /// App table folder id of this process.
@@ -174,6 +177,7 @@ impl Process {
             page_flags: [0; USER_PAGES_PER_PROC],
             image_cache: NO_IMAGE_CACHE,
             fds: [0; files::MAX_FDS],
+            sockets: [0; net::MAX_SOCKETS],
             arg: [0; APP_ARG_MAX],
             arg_len: 0,
             app_id: [0; APP_ID_MAX],
@@ -598,6 +602,7 @@ fn terminate_process(state: &mut State, current: usize, code: u32) {
     process.wait_deadline = 0;
     apps::free_process_pages(process);
     files::close_owned_by(current);
+    net::close_owned_by(current);
     window::close_owned_by(current);
     settings::cancel_preview(state);
     apps::child_exited(parent_id, pid, code);
@@ -840,6 +845,11 @@ fn handle_syscall(frame: *mut TrapFrame) {
         FILE_LIST => files::list(current, root_pa(state, current), arg0, arg1, arg2, arg3),
         FILE_CREATE => files::create(current, root_pa(state, current), arg0, arg1),
         FILE_DELETE => files::delete(current, root_pa(state, current), arg0, arg1),
+        NET_OPEN => net::open(current, root_pa(state, current), arg0, arg1, arg2),
+        NET_STATE => net::state(current, arg0),
+        NET_SEND => net::send(current, root_pa(state, current), arg0, arg1, arg2),
+        NET_RECV => net::recv(current, root_pa(state, current), arg0, arg1, arg2),
+        NET_CLOSE => net::close(current, arg0),
         APP_LAUNCH => apps::launch_user(
             current,
             root_pa(state, current),

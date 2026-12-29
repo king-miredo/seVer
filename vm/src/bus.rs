@@ -14,6 +14,10 @@ use sver_abi::file::{
     FILE_REGS_END, FILE_RESULT,
 };
 use sver_abi::input::{INPUT_REGS_END, KEY_EVENT, MOUSE_BUTTONS, MOUSE_X, MOUSE_Y};
+use sver_abi::net::{
+    self as net, NET_APP, NET_ARG0, NET_ARG1, NET_ARG2, NET_ARG3, NET_GO, NET_OP, NET_REGS_END,
+    NET_RESULT,
+};
 use sver_abi::syscall::{
     ERR_BAD_BUFFER, ERR_BAD_COMMAND, ERR_BAD_FD, ERR_BAD_PATH, ERR_IO, ERR_NOT_FOUND, ERR_TOO_SMALL,
 };
@@ -35,6 +39,7 @@ use sver_abi::{
 
 use crate::engine::DrawEngine;
 use crate::files::{DirEntry, FileDecision, FileError, FileGuard, FileKind, FileStat, HostFiles};
+use crate::hostnet::{HostNet, NetDecision, NetError, NetGuard};
 
 /// Default framebuffer width in pixels.
 pub const DEFAULT_DISPLAY_WIDTH: usize = 640;
@@ -459,6 +464,13 @@ pub struct Bus {
     file_op: u32,
     file_args: [u32; 4],
     file_result: u32,
+    net: Option<Box<dyn HostNet>>,
+    net_guard: Option<Box<dyn NetGuard>>,
+    net_app: u32,
+    net_ask: Option<(Vec<u8>, u32)>,
+    net_op: u32,
+    net_args: [u32; 4],
+    net_result: u32,
     ui_request_ring: u32,
     ui_event_ring: u32,
     ui_app_table: u32,
@@ -522,6 +534,13 @@ impl Bus {
             file_op: 0,
             file_args: [0; 4],
             file_result: 0,
+            net: None,
+            net_guard: None,
+            net_app: NO_APP,
+            net_ask: None,
+            net_op: 0,
+            net_args: [0; 4],
+            net_result: 0,
             ui_request_ring: 0,
             ui_event_ring: 0,
             ui_app_table: 0,
@@ -636,6 +655,30 @@ impl Bus {
     /// is allowed.
     pub fn set_file_guard(&mut self, guard: Box<dyn FileGuard>) {
         self.file_guard = Some(guard);
+    }
+
+    /// Attach the host network backend. Without a backend every network
+    /// operation returns `ERR_IO`.
+    pub fn set_host_net(&mut self, net: Box<dyn HostNet>) {
+        self.net = Some(net);
+        self.net_result = 0;
+    }
+
+    /// Attach the permission guard that checks new network connections for
+    /// the app in `NET_APP`. Without a guard every operation is allowed.
+    pub fn set_net_guard(&mut self, guard: Box<dyn NetGuard>) {
+        self.net_guard = Some(guard);
+    }
+
+    /// True while a connection waits for a permission answer.
+    pub fn net_ask(&self) -> Option<(Vec<u8>, u32)> {
+        self.net_ask.clone()
+    }
+
+    /// Clear the pending permission wait after the user answered. The app
+    /// retries `net_open`; the next check sees the stored answer.
+    pub fn clear_net_ask(&mut self) {
+        self.net_ask = None;
     }
 
     /// True when a host file backend is attached.
@@ -893,6 +936,10 @@ impl Bus {
         (file::FILE_BASE..FILE_REGS_END).contains(&addr)
     }
 
+    fn in_net_regs(addr: u32) -> bool {
+        (net::NET_BASE..NET_REGS_END).contains(&addr)
+    }
+
     fn in_wall_clock_regs(addr: u32) -> bool {
         (sver_abi::WALL_CLOCK_BASE..WALL_CLOCK_REGS_END).contains(&addr)
     }
@@ -912,6 +959,7 @@ impl Bus {
             || Self::in_draw_regs(addr)
             || Self::in_input_regs(addr)
             || Self::in_file_regs(addr)
+            || Self::in_net_regs(addr)
             || Self::in_wall_clock_regs(addr)
             || Self::in_ui_regs(addr)
             || Self::in_host_regs(addr)
@@ -1018,6 +1066,8 @@ impl Bus {
             FILE_RESULT => Ok(self.file_result),
             FILE_AVAILABLE => Ok(u32::from(self.files.is_some())),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
+            NET_RESULT => Ok(self.net_result),
+            _ if Self::in_net_regs(addr) => Err(BusError::BadAccess { addr }),
             WALL_CLOCK_SECONDS_LO => Ok(self.wall_clock as u32),
             WALL_CLOCK_SECONDS_HI => Ok((self.wall_clock >> 32) as u32),
             WALL_CLOCK_OFFSET_MIN => Ok(self.utc_offset_minutes as u32),
@@ -1272,6 +1322,39 @@ impl Bus {
             }
             FILE_RESULT | FILE_AVAILABLE => Err(BusError::BadAccess { addr }),
             _ if Self::in_file_regs(addr) => Err(BusError::BadAccess { addr }),
+            NET_OP => {
+                self.net_op = value;
+                Ok(())
+            }
+            NET_ARG0 => {
+                self.net_args[0] = value;
+                Ok(())
+            }
+            NET_ARG1 => {
+                self.net_args[1] = value;
+                Ok(())
+            }
+            NET_ARG2 => {
+                self.net_args[2] = value;
+                Ok(())
+            }
+            NET_ARG3 => {
+                self.net_args[3] = value;
+                Ok(())
+            }
+            NET_GO => {
+                if value != 1 {
+                    return Err(BusError::BadAccess { addr });
+                }
+                self.run_net_op();
+                Ok(())
+            }
+            NET_APP => {
+                self.net_app = value;
+                Ok(())
+            }
+            NET_RESULT => Err(BusError::BadAccess { addr }),
+            _ if Self::in_net_regs(addr) => Err(BusError::BadAccess { addr }),
             _ if Self::in_wall_clock_regs(addr) => Err(BusError::BadAccess { addr }),
             UI_REQUEST_RING => {
                 self.ui_request_ring = value;
@@ -1513,6 +1596,180 @@ impl Bus {
         }
     }
 
+    /// Run the pending host network operation and store its result.
+    fn run_net_op(&mut self) {
+        if self.net.is_none() {
+            self.net_result = ERR_IO;
+            return;
+        }
+        let op = self.net_op;
+        let args = self.net_args;
+        match op {
+            net::op::OPEN => {
+                let host = match self.guest_net_host(args[0], args[1]) {
+                    Ok(host) => host,
+                    Err(error) => {
+                        self.net_result = error;
+                        return;
+                    }
+                };
+                if !net::valid_port(args[2]) {
+                    self.net_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                if !self.gate_net() {
+                    return;
+                }
+                self.net_result = match self.net.as_mut().unwrap().open(&host, args[2] as u16) {
+                    Ok(handle) => handle,
+                    Err(error) => net_error(error),
+                };
+            }
+            net::op::STATE => {
+                let status = match self.net.as_mut().unwrap().state(args[0]) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        self.net_result = net_error(error);
+                        return;
+                    }
+                };
+                let mut flags = 0u32;
+                if status.connecting {
+                    flags |= net::state::CONNECTING;
+                }
+                if status.open {
+                    flags |= net::state::OPEN;
+                }
+                if status.eof {
+                    flags |= net::state::EOF;
+                }
+                if status.error {
+                    flags |= net::state::ERROR;
+                }
+                if status.readable {
+                    flags |= net::state::READABLE;
+                }
+                if status.writable {
+                    flags |= net::state::WRITABLE;
+                }
+                self.net_result = flags;
+            }
+            net::op::SEND => {
+                let len = args[2] as usize;
+                if len > net::NET_IO_MAX {
+                    self.net_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                let data = match self.guest_bytes(args[1], len) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        self.net_result = error;
+                        return;
+                    }
+                };
+                self.net_result = match self.net.as_mut().unwrap().send(args[0], &data) {
+                    Ok(count) => count.min(len) as u32,
+                    Err(error) => net_error(error),
+                };
+            }
+            net::op::RECV => {
+                let handle = args[0];
+                let len = args[2] as usize;
+                if len > net::NET_IO_MAX {
+                    self.net_result = ERR_BAD_COMMAND;
+                    return;
+                }
+                if len == 0 {
+                    self.net_result = 0;
+                    return;
+                }
+                if self.ram_offset(args[1], len).is_err() {
+                    self.net_result = ERR_BAD_BUFFER;
+                    return;
+                }
+                let mut buffer = vec![0u8; len];
+                self.net_result = match self.net.as_mut().unwrap().recv(handle, &mut buffer) {
+                    Ok(count) => {
+                        let count = count.min(len);
+                        if count > 0 {
+                            match self.put_guest_bytes(args[1], &buffer[..count]) {
+                                Ok(()) => count as u32,
+                                Err(error) => error,
+                            }
+                        } else {
+                            0
+                        }
+                    }
+                    Err(error) => net_error(error),
+                };
+            }
+            net::op::CLOSE => {
+                self.net_result = match self.net.as_mut().unwrap().close(args[0]) {
+                    Ok(()) => 0,
+                    Err(error) => net_error(error),
+                };
+            }
+            _ => self.net_result = ERR_BAD_COMMAND,
+        }
+    }
+
+    /// Read a host name or address for a network open. The bytes must be
+    /// UTF-8 with no NUL byte and 1 to `net::NET_HOST_MAX` bytes long.
+    fn guest_net_host(&self, addr: u32, len: u32) -> Result<String, u32> {
+        if len == 0 || len as usize > net::NET_HOST_MAX {
+            return Err(ERR_BAD_COMMAND);
+        }
+        let bytes = self.guest_bytes(addr, len as usize)?;
+        let text = core::str::from_utf8(&bytes).map_err(|_| ERR_BAD_COMMAND)?;
+        if text.bytes().any(|byte| byte == 0) {
+            return Err(ERR_BAD_COMMAND);
+        }
+        Ok(text.to_string())
+    }
+
+    /// Check a new network connection against the app in `NET_APP` with the
+    /// current `permissions` and `settings` file bytes. Stores the app id and
+    /// requested bits when the user must answer first; returns 0 in
+    /// `net_result` so the app retries after the prompt.
+    fn gate_net(&mut self) -> bool {
+        if self.net_guard.is_none() {
+            return true;
+        }
+        let app_index = self.net_app;
+        let identity = if app_index == NO_APP {
+            None
+        } else {
+            self.app_identity(app_index)
+        };
+        let Some((id, requested)) = identity else {
+            return true;
+        };
+        let answers = self
+            .ui_read(PERMISSIONS_FILE, PERMISSIONS_MAX)
+            .unwrap_or_default();
+        let settings_path =
+            core::str::from_utf8(sver_abi::settings::SETTINGS_PATH).unwrap_or("settings");
+        let settings = self
+            .ui_read(settings_path, sver_abi::settings::SETTINGS_MAX)
+            .unwrap_or_default();
+        let decision = match self.net_guard.as_mut() {
+            Some(guard) => guard.check_network(&id, requested, &answers, &settings),
+            None => NetDecision::Allow,
+        };
+        match decision {
+            NetDecision::Allow => true,
+            NetDecision::Deny => {
+                self.net_result = sver_abi::syscall::ERR_DENIED;
+                false
+            }
+            NetDecision::Ask => {
+                self.net_ask = Some((id, requested));
+                self.net_result = 0;
+                false
+            }
+        }
+    }
+
     /// App id and requested capability bits from the app table entry at
     /// `app_index`, or `None` when the index has no entry.
     fn app_identity(&self, app_index: u32) -> Option<(Vec<u8>, u32)> {
@@ -1638,6 +1895,15 @@ fn file_error(error: FileError) -> u32 {
         FileError::Io => ERR_IO,
         FileError::NoSpace => sver_abi::syscall::ERR_NO_SPACE,
         FileError::BadFd => ERR_BAD_FD,
+    }
+}
+
+fn net_error(error: NetError) -> u32 {
+    match error {
+        NetError::BadHost | NetError::BadPort => ERR_BAD_COMMAND,
+        NetError::Io => ERR_IO,
+        NetError::NoSpace => sver_abi::syscall::ERR_NO_SPACE,
+        NetError::BadHandle => ERR_BAD_FD,
     }
 }
 

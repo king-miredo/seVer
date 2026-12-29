@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use sver_vm::app::{APP_ID_MAX, PERMISSIONS_FILE, PERMISSIONS_MAX, perm};
+use sver_vm::settings::network_enabled;
 use sver_vm::syscall::ERR_DENIED;
-use sver_vm::{FileDecision, FileGuard};
+use sver_vm::{FileDecision, FileGuard, NetDecision, NetGuard};
 
 /// Stock app ids that hold every capability with no answer needed.
 pub const TRUSTED: [&[u8]; 8] = [
@@ -253,6 +254,29 @@ impl FileGuard for SharedPermissions {
     }
 }
 
+impl NetGuard for SharedPermissions {
+    fn check_network(
+        &mut self,
+        app_id: &[u8],
+        requested: u32,
+        answers: &[u8],
+        settings: &[u8],
+    ) -> NetDecision {
+        if !network_enabled(settings) {
+            return NetDecision::Deny;
+        }
+        let mut permissions = self.0.borrow_mut();
+        permissions.load(answers);
+        if permissions.allows(app_id, perm::NETWORK) {
+            NetDecision::Allow
+        } else if permissions.needs_prompt(app_id, requested & perm::NETWORK) {
+            NetDecision::Ask
+        } else {
+            NetDecision::Deny
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +466,53 @@ mod tests {
         assert!(!guard.visible(b"demo", "permissions"));
         assert!(guard.visible(b"demo", "notes.txt"));
         assert!(guard.visible(b"settings", "permissions"));
+    }
+
+    #[test]
+    fn network_guard_checks_the_switch_answers_and_trust() {
+        let mut guard = SharedPermissions(Rc::new(RefCell::new(Permissions::new())));
+        // Trusted apps pass with the default switch.
+        assert_eq!(
+            guard.check_network(b"settings", perm::NETWORK, b"", b""),
+            NetDecision::Allow
+        );
+        // Untrusted apps with no answer must ask first.
+        assert_eq!(
+            guard.check_network(b"demo", perm::NETWORK, b"", b""),
+            NetDecision::Ask
+        );
+        // An Allow answer passes; a Deny answer stays denied.
+        assert_eq!(
+            guard.check_network(b"demo", perm::NETWORK, b"demo=network\n", b""),
+            NetDecision::Allow
+        );
+        assert_eq!(
+            guard.check_network(b"demo", perm::NETWORK, b"demo=files\n", b""),
+            NetDecision::Deny
+        );
+        assert_eq!(
+            guard.check_network(b"demo", perm::NETWORK, b"demo=\n", b""),
+            NetDecision::Deny
+        );
+        // An app that does not ask for network permission is denied.
+        assert_eq!(
+            guard.check_network(b"demo", perm::FILES, b"", b""),
+            NetDecision::Deny
+        );
+        // The global switch denies even trusted apps and granted answers.
+        assert_eq!(
+            guard.check_network(b"settings", perm::NETWORK, b"", b"network=off\n"),
+            NetDecision::Deny
+        );
+        assert_eq!(
+            guard.check_network(b"demo", perm::NETWORK, b"demo=network\n", b"network=off\n"),
+            NetDecision::Deny
+        );
+        // A bad switch value falls back to the default, which is on.
+        assert_eq!(
+            guard.check_network(b"settings", perm::NETWORK, b"", b"network=maybe\n"),
+            NetDecision::Allow
+        );
     }
 
     #[test]

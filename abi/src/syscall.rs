@@ -216,6 +216,29 @@ pub const TERMINAL_WRITE: u32 = 54;
 /// pending line stays), `ERR_NOT_FOUND` when there is no pending line, or
 /// another error.
 pub const TERMINAL_READ: u32 = 55;
+/// Open a TCP connection through the host bridge. `a0` is the host name or
+/// address, `a1` its byte length (1 to `net::NET_HOST_MAX`) and `a2` the port
+/// (`net::valid_port`). Returns a socket descriptor (1 or more), 0 when the
+/// host is waiting for the user's permission answer (retry after the prompt),
+/// or an error. The host resolves the name and connects in the background;
+/// use `NET_STATE` to wait for `net::state::OPEN` or `net::state::ERROR`.
+pub const NET_OPEN: u32 = 56;
+/// Read the state flags of socket descriptor `a0`. Returns a mask of the
+/// `net::state` bits, or `ERR_BAD_FD`.
+pub const NET_STATE: u32 = 57;
+/// Queue bytes for sending on socket `a0`. `a1` is the buffer address and
+/// `a2` the byte count (0 to `net::NET_IO_MAX`). Returns the byte count
+/// accepted (0 when the send buffer is full or the connection is still
+/// connecting), or an error. The host sends the bytes in the background.
+pub const NET_SEND: u32 = 58;
+/// Receive bytes from socket `a0` into the buffer at `a1`, length `a2` (0 to
+/// `net::NET_IO_MAX`). Returns the byte count (0 when no bytes are ready or
+/// the connection ended; check `NET_STATE`), or an error. The host receives
+/// bytes in the background into a buffer; calls do not wait.
+pub const NET_RECV: u32 = 59;
+/// Close socket descriptor `a0` and free its descriptor and host handle.
+/// Returns 0 or `ERR_BAD_FD`.
+pub const NET_CLOSE: u32 = 60;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -896,6 +919,46 @@ pub fn terminal_read(window: u32, id: u32, buf: &mut [u8]) -> u32 {
         buf.as_mut_ptr() as u32,
         buf.len() as u32,
     )
+}
+
+/// Open a TCP connection through the host bridge. Returns a socket
+/// descriptor (1 or more), 0 when the host waits for the user's permission
+/// answer (retry), or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn net_open(host: &[u8], port: u16) -> u32 {
+    call(
+        NET_OPEN,
+        host.as_ptr() as u32,
+        host.len() as u32,
+        port as u32,
+        0,
+    )
+}
+
+/// Read the state flags of socket `fd`.
+#[cfg(target_arch = "riscv32")]
+pub fn net_state(fd: u32) -> u32 {
+    call(NET_STATE, fd, 0, 0, 0)
+}
+
+/// Queue bytes for sending on socket `fd`. Returns the byte count accepted
+/// (0 when the send buffer is full) or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn net_send(fd: u32, data: &[u8]) -> u32 {
+    call(NET_SEND, fd, data.as_ptr() as u32, data.len() as u32, 0)
+}
+
+/// Receive bytes from socket `fd` into `buf`. Returns the byte count
+/// (0 when none are ready) or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn net_recv(fd: u32, buf: &mut [u8]) -> u32 {
+    call(NET_RECV, fd, buf.as_mut_ptr() as u32, buf.len() as u32, 0)
+}
+
+/// Close socket `fd`.
+#[cfg(target_arch = "riscv32")]
+pub fn net_close(fd: u32) -> u32 {
+    call(NET_CLOSE, fd, 0, 0, 0)
 }
 
 /// Apply a 16-word theme descriptor and a theme folder id. Returns 0 or an

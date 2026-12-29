@@ -236,6 +236,9 @@ pub struct Settings {
     pub theme_name: [u8; THEME_NAME_MAX],
     /// Byte length of `theme_name`.
     pub theme_name_len: usize,
+    /// Global network switch from the `network` key. True allows the host
+    /// network bridge; false denies every new connection.
+    pub network: bool,
 }
 
 impl Settings {
@@ -253,6 +256,7 @@ impl Settings {
             theme: Theme::default(),
             theme_name: [0; THEME_NAME_MAX],
             theme_name_len: 0,
+            network: true,
         }
     }
 
@@ -530,9 +534,25 @@ pub fn parse(bytes: &[u8]) -> Option<Settings> {
             settings.theme.control_bg = parse_color_value(value)?;
         } else if key == b"control_fg" {
             settings.theme.control_fg = parse_color_value(value)?;
+        } else if key == b"network" {
+            settings.network = if value == b"on" {
+                true
+            } else if value == b"off" {
+                false
+            } else {
+                return None;
+            };
         }
     }
     Some(settings)
+}
+
+/// True when the settings file allows the network bridge. A missing or bad
+/// file gives the defaults, which allow the network.
+pub fn network_enabled(bytes: &[u8]) -> bool {
+    parse(bytes)
+        .map(|settings| settings.network)
+        .unwrap_or(true)
 }
 
 fn push(out: &mut [u8], len: &mut usize, bytes: &[u8]) -> bool {
@@ -572,6 +592,15 @@ pub fn format(settings: &Settings, out: &mut [u8]) -> usize {
         && push_decimal(out, &mut len, b"\nwidth=", settings.width)
         && push_decimal(out, &mut len, b"\nheight=", settings.height)
         && push_decimal(out, &mut len, b"\nscale=", settings.scale)
+        && push(
+            out,
+            &mut len,
+            if settings.network {
+                b"\nnetwork=on"
+            } else {
+                b"\nnetwork=off"
+            },
+        )
         && push(out, &mut len, b"\ntheme=")
         && push(out, &mut len, settings.theme_name())
         && push_color_value(out, &mut len, b"\ndesktop=", settings.theme.desktop)
@@ -655,7 +684,8 @@ mod tests {
         let mut text = [0u8; SETTINGS_MAX];
         let len = format(&settings, &mut text);
         let mut expected =
-            b"mode=color\nramp=102030,abcdef,fedcba\nwidth=960\nheight=600\nscale=2\n".to_vec();
+            b"mode=color\nramp=102030,abcdef,fedcba\nwidth=960\nheight=600\nscale=2\nnetwork=on\n"
+                .to_vec();
         expected.extend_from_slice(theme_text);
         assert_eq!(&text[..len], &expected[..]);
         assert_eq!(parse(&text[..len]), Some(settings));
@@ -666,7 +696,8 @@ mod tests {
         };
         let len = format(&two, &mut text);
         let mut expected =
-            b"mode=color\nramp=102030,fedcba\nwidth=960\nheight=600\nscale=2\n".to_vec();
+            b"mode=color\nramp=102030,fedcba\nwidth=960\nheight=600\nscale=2\nnetwork=on\n"
+                .to_vec();
         expected.extend_from_slice(theme_text);
         assert_eq!(&text[..len], &expected[..]);
         assert_eq!(parse(&text[..len]), Some(two));
@@ -770,6 +801,29 @@ mod tests {
             Theme::from_words(&Theme::default().to_words()),
             Some(Theme::default())
         );
+    }
+
+    #[test]
+    fn network_switch_defaults_on_and_parses_off() {
+        let settings = Settings::default();
+        assert!(settings.network);
+        assert!(network_enabled(b""));
+        assert!(network_enabled(b"mode=color\n"));
+        assert!(network_enabled(b"network=on\n"));
+        assert!(!network_enabled(b"network=off\n"));
+        assert!(network_enabled(b"network=maybe\n"));
+        let off = parse(b"network=off\n").unwrap();
+        assert!(!off.network);
+        let on = parse(b"network=on\n").unwrap();
+        assert!(on.network);
+        let mut text = [0u8; SETTINGS_MAX];
+        let len = format(&off, &mut text);
+        assert!(
+            text[..len]
+                .windows(13)
+                .any(|window| window == b"\nnetwork=off\n")
+        );
+        assert_eq!(parse(&text[..len]), Some(off));
     }
 
     #[test]
