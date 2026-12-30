@@ -1,8 +1,8 @@
 # Archaic browser for seVer: design and port routes
 
 Status: decided 2026-12-29. Route A and the first-port scope are agreed. The
-first port is in `programs/c/archaic/` and is not yet in the stock image build
-list.
+first port is in `programs/c/archaic/` and `scripts/build-all-image.sh`
+installs it when the C cross compiler is present.
 
 ## What Archaic is
 
@@ -217,7 +217,8 @@ Known limits of this first unit:
 - The WRP address is not saved to a volume file.
 - The network adapter polls with a short `window_wait_event_timeout` wait;
   there is no `select()` wake file.
-- The app is not in `scripts/build-all-image.sh` yet.
+- The app is installed by `scripts/build-all-image.sh` when the C cross
+  compiler is present.
 
-Next: check drag against a WRP that offers `lv=2`, test back/stop/reload and
-more picture types, then add the app to the stock image build list.
+Next: check drag against a WRP that offers `lv=2`, and test back/stop/reload
+and more picture types.

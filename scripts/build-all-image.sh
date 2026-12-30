@@ -31,8 +31,10 @@ if command -v "$cross-gcc" >/dev/null 2>&1; then
     ./target/release/sver app install --folder "$vol" programs/c/ustm-chat
     make -C programs/c/ustm-chat-fp CROSS="$cross"
     ./target/release/sver app install --folder "$vol" programs/c/ustm-chat-fp
+    make -C programs/c/archaic CROSS="$cross"
+    ./target/release/sver app install --folder "$vol" programs/c/archaic
 else
-    echo "note: $cross-gcc not found; skipping C apps (ustm-chat, ustm-chat-fp)" >&2
+    echo "note: $cross-gcc not found; skipping C apps (ustm-chat, ustm-chat-fp, archaic)" >&2
 fi
 
 if [ -d themes ]; then
