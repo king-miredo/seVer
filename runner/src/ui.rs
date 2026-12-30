@@ -85,6 +85,10 @@ const SCROLLBAR_W: u32 = 12;
 const SCROLLBAR_BTN_H: u32 = 12;
 const SCROLLBAR_MIN_THUMB: u32 = 8;
 const SCROLL_STEP: u32 = 16;
+/// Rows scrolled by one mouse wheel notch.
+const WHEEL_STEP: usize = 3;
+/// Width and height of the window grab area that stays on screen.
+const WINDOW_GRAB: i32 = 24;
 const DIALOG_W: u32 = 240;
 const DIALOG_PAD: u32 = 8;
 const DIALOG_BUTTON_H: u32 = 20;

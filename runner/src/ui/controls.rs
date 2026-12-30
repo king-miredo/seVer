@@ -1,5 +1,29 @@
 use super::*;
 
+/// Clamp a window position so a grab area stays on the desktop. At least
+/// `WINDOW_GRAB` pixels of the window width and the top `WINDOW_GRAB` pixels
+/// (or the whole window when it is smaller) stay between the desktop edges
+/// and above the task bar. The window may hang off the left, right and bottom
+/// edges, but not off the top.
+pub(super) fn clamp_window_position(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    screen_w: i32,
+    usable_h: i32,
+) -> (i32, i32) {
+    let w = w as i32;
+    let h = h as i32;
+    let keep_w = WINDOW_GRAB.min(w);
+    let keep_h = WINDOW_GRAB.min(h);
+    let min_x = keep_w - w;
+    let max_x = (screen_w - keep_w).max(min_x);
+    let min_y = 0;
+    let max_y = (usable_h - keep_h).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
 pub(super) fn find_list(lists: &[ListItems], window: u32, control: u32) -> Option<&ListItems> {
     lists
         .iter()

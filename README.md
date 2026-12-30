@@ -641,11 +641,10 @@ manifest lives in the app source folder and is copied on build and install.
 
 A bitmap theme is a folder `<volume>/themes/<id>/` with a `manifest` and
 SVI1 art files. Set `theme=<id>` in the volume `settings` file, or pick it
-from the theme list on the Settings `Desktop & Theme` page, to use it. The
-stock `classic` theme lives in `themes/classic/`; the image build copies it
-into the image volume, and the default settings has no theme, so the flat
-look stays the default. See `DESIGN.md` for the manifest keys and image
-format.
+from the theme list on the Settings `Desktop & Theme` page, to use it. The stock `classic` theme lives in `themes/classic/`; the image build copies it
+into the image volume. `classic` is the default theme: a fresh or missing
+`settings` file uses it, and a missing theme folder keeps the flat look.
+See `DESIGN.md` for the manifest keys and image format.
 
 Press F1 to open the launcher: type to filter apps, use Up and Down to
 pick one, Enter launches it and Escape or F1 closes it. Recent apps show first. The

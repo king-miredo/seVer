@@ -730,6 +730,7 @@ impl UiService {
             let count = encode_utf8(character, &mut bytes);
             terminal.clear_selection();
             if terminal_insert(terminal, &bytes[..count]) {
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
@@ -752,6 +753,7 @@ impl UiService {
                         terminal.clear_selection();
                     }
                 }
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
@@ -764,6 +766,7 @@ impl UiService {
                         terminal.clear_selection();
                     }
                 }
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
@@ -771,6 +774,7 @@ impl UiService {
                 let caret = terminal.caret.min(terminal.input.len());
                 terminal.caret = prev_char_boundary(&terminal.input, caret);
                 terminal.clear_selection();
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
@@ -778,28 +782,33 @@ impl UiService {
                 let caret = terminal.caret.min(terminal.input.len());
                 terminal.caret = next_char_boundary(&terminal.input, caret);
                 terminal.clear_selection();
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
             key_code::HOME => {
                 terminal.caret = 0;
                 terminal.clear_selection();
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
             key_code::END => {
                 terminal.caret = terminal.input.len();
                 terminal.clear_selection();
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
             key_code::UP => {
                 terminal_history_up(terminal);
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }
             key_code::DOWN => {
                 terminal_history_down(terminal);
+                terminal.follow = true;
                 adjust_terminal_scroll(terminal, rows, cols);
                 self.dirty = true;
             }

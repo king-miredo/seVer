@@ -14,8 +14,8 @@ pub struct Input {
     /// Button transitions since the last feed: position and button bits
     /// after the change.
     mouse_samples: Vec<(u32, u32, u32)>,
-    /// Wheel steps (positive is up) since the last feed.
-    wheel_delta: i32,
+    /// Wheel amount (positive is up) since the last feed, in wheel units.
+    wheel_delta: f64,
 }
 
 impl Input {
@@ -26,7 +26,7 @@ impl Input {
             y: 0,
             buttons: 0,
             mouse_samples: Vec::new(),
-            wheel_delta: 0,
+            wheel_delta: 0.0,
         }
     }
 
@@ -60,11 +60,20 @@ impl Input {
         self.mouse_samples.push((mx, my, self.buttons));
     }
 
-    /// Record a mouse wheel step (positive is up) for the host UI service.
-    pub fn push_wheel(&mut self, delta: i32) {
-        if delta != 0 {
-            self.wheel_delta = self.wheel_delta.saturating_add(delta);
+    /// Record a mouse wheel amount (positive is up) for the host UI service.
+    /// SDL gives a float `y`; small touchpad steps add up before they become
+    /// whole wheel steps.
+    pub fn push_wheel(&mut self, delta: f32) {
+        if delta.is_finite() && delta != 0.0 {
+            self.wheel_delta += f64::from(delta);
         }
+    }
+
+    /// Take the whole wheel steps since the last call and keep the fraction.
+    fn take_wheel_steps(&mut self) -> i32 {
+        let steps = self.wheel_delta.trunc();
+        self.wheel_delta -= steps;
+        steps.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
     }
 
     pub fn push_key(&mut self, key: Option<Keycode>, mods: Mod, released: bool) {
@@ -107,9 +116,9 @@ impl Input {
         for (x, y, buttons) in self.mouse_samples.drain(..) {
             machine.bus.push_mouse_sample(x, y, buttons);
         }
-        if self.wheel_delta != 0 {
-            machine.bus.push_wheel(self.wheel_delta);
-            self.wheel_delta = 0;
+        let steps = self.take_wheel_steps();
+        if steps != 0 {
+            machine.bus.push_wheel(steps);
         }
         machine.bus.set_mouse(self.x, self.y, self.buttons);
     }
@@ -410,6 +419,27 @@ mod tests {
         );
         assert_eq!(input.mouse_samples, vec![(100, 50, 1), (100, 50, 0)]);
         assert_eq!(input.buttons, 0);
+    }
+
+    #[test]
+    fn fractional_wheel_values_add_up_to_whole_steps() {
+        let mut input = Input::new();
+        input.push_wheel(0.25);
+        input.push_wheel(0.25);
+        input.push_wheel(0.25);
+        assert_eq!(input.take_wheel_steps(), 0);
+        input.push_wheel(0.25);
+        assert_eq!(input.take_wheel_steps(), 1);
+        assert_eq!(input.take_wheel_steps(), 0);
+        // Negative steps keep the same fraction rule.
+        input.push_wheel(-0.5);
+        input.push_wheel(-0.5);
+        assert_eq!(input.take_wheel_steps(), -1);
+        assert_eq!(input.wheel_delta, 0.0);
+        // A whole notch passes at once; bad values are ignored.
+        input.push_wheel(2.0);
+        input.push_wheel(f32::NAN);
+        assert_eq!(input.take_wheel_steps(), 2);
     }
 
     #[test]

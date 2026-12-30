@@ -198,16 +198,16 @@ use super::*;
         let before = ui.snapshot();
         assert_eq!((before[0].x, before[0].y), (40, 40));
 
-        // Shrink the screen to 200x150. The window is 202x117, so it clamps
-        // to the top-left corner below the title bar limit: x = 0 and
-        // y = (150 - 16) - 117 = 17.
+        // Shrink the screen to 200x150. The window is 202x117 at (40,40).
+        // The grab rule keeps a 24x24 area on screen: x may be from -178 to
+        // 176 and y from 0 to (150 - 16) - 24 = 110, so the position stays.
         machine
             .bus
             .write32(sver_vm::DISPLAY_SIZE_SET, (150 << 16) | 200)
             .unwrap();
         assert!(ui.service(&mut machine.bus, 0));
         let after = ui.snapshot();
-        assert_eq!((after[0].x, after[0].y), (0, 17));
+        assert_eq!((after[0].x, after[0].y), (40, 40));
         assert_eq!(machine.bus.display().width(), 200);
         assert_eq!(machine.bus.display().height(), 150);
         // The desktop is redrawn at the new size: the task bar spans 200 px.

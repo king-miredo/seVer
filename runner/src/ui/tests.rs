@@ -605,3 +605,4 @@ mod apps;
 mod clipboard;
 mod input_layout;
 mod theme_dialogs;
+mod wheel;

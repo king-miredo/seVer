@@ -64,6 +64,68 @@ use super::*;
     }
 
     #[test]
+    fn window_drag_keeps_grab_area_on_screen() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        assert_ne!(handle, 0);
+        // Outer 202x117 at (40,40): x may be -178..616, y 0..320 on a
+        // 640x360 desktop with a 16px task bar.
+        assert_eq!(
+            clamp_window_position(-500, 400, 202, 117, 640, 344),
+            (-178, 320)
+        );
+        assert_eq!(
+            clamp_window_position(800, -50, 202, 117, 640, 344),
+            (616, 0)
+        );
+        // A window smaller than 24 px stays fully on screen.
+        assert_eq!(clamp_window_position(-10, 400, 20, 10, 640, 344), (0, 334));
+        // Drag right to the limit: 24 px stay visible on the right.
+        drag_mouse(&mut machine, &mut ui, (50, 50), (639, 50));
+        assert_eq!(ui.windows[0].x, 616);
+        // Drag left: the window hangs off the left edge.
+        drag_mouse(&mut machine, &mut ui, (630, 50), (0, 50));
+        assert_eq!((ui.windows[0].x, ui.windows[0].y), (-14, 40));
+        // Drag up: the top edge cannot go above the desktop.
+        drag_mouse(&mut machine, &mut ui, (10, 50), (10, 0));
+        assert_eq!(ui.windows[0].y, 0);
+        // Drag down: the top 24 px stay above the task bar.
+        drag_mouse(&mut machine, &mut ui, (10, 8), (10, 359));
+        assert_eq!(ui.windows[0].y, 320);
+    }
+
+    #[test]
+    fn default_theme_is_classic_and_missing_folder_falls_back_flat() {
+        let (mut machine, _request_addr, _event_addr, mut ui) = test_machine();
+        // No settings file: the default theme is classic. A missing folder
+        // keeps the flat look.
+        machine.bus.set_host_files(Box::new(MockFiles {
+            dirs: Vec::new(),
+            files: Vec::new(),
+            handles: Vec::new(),
+        }));
+        ui.load_theme(&mut machine.bus);
+        assert_eq!(ui.theme_art.id, b"classic");
+        assert!(ui.theme_art.frames.is_none());
+        assert!(ui.theme.frame.is_none());
+        // With the classic folder present, its art loads.
+        let mut files = test_theme_files();
+        files.files.retain(|(name, _)| name != "settings");
+        files.dirs.push("themes/classic".to_string());
+        for (name, _) in files.files.iter_mut() {
+            if let Some(rest) = name.strip_prefix("themes/test/") {
+                *name = format!("themes/classic/{rest}");
+            }
+        }
+        machine.bus.set_host_files(Box::new(files));
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+        ui.load_theme(&mut machine.bus);
+        assert_eq!(ui.theme_art.id, b"classic");
+        assert!(ui.theme_art.frames.is_some());
+    }
+
+    #[test]
     fn resize_request_rejects_bad_resize_words() {
         let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
         // Flag without a minimum, a non-zero word without the flag, and a

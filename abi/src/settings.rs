@@ -241,10 +241,23 @@ pub struct Settings {
     pub network: bool,
 }
 
+/// Default theme id: the stock `classic` theme.
+const fn default_theme_name() -> ([u8; THEME_NAME_MAX], usize) {
+    let mut name = [0u8; THEME_NAME_MAX];
+    let bytes = b"classic";
+    let mut index = 0;
+    while index < bytes.len() {
+        name[index] = bytes[index];
+        index += 1;
+    }
+    (name, bytes.len())
+}
+
 impl Settings {
     /// Gray mode, a black-to-white two-color palette, 640x360 at scale 1 and
-    /// the default flat theme.
+    /// the `classic` theme.
     pub const fn default() -> Self {
+        let (theme_name, theme_name_len) = default_theme_name();
         Self {
             mode: DISPLAY_MODE_GRAY,
             dark: DEFAULT_DARK,
@@ -254,8 +267,8 @@ impl Settings {
             height: DEFAULT_HEIGHT,
             scale: DEFAULT_SCALE,
             theme: Theme::default(),
-            theme_name: [0; THEME_NAME_MAX],
-            theme_name_len: 0,
+            theme_name,
+            theme_name_len,
             network: true,
         }
     }
@@ -641,6 +654,7 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.mode, DISPLAY_MODE_GRAY);
         assert_eq!(settings.mid, None);
+        assert_eq!(settings.theme_name(), b"classic");
         let ramp = settings.ramp();
         assert_eq!(ramp[0], 0x000000);
         assert_eq!(ramp[7], 0x777777);
@@ -680,7 +694,7 @@ mod tests {
             scale: 2,
             ..Settings::default()
         };
-        let theme_text = b"theme=\ndesktop=2\nborder_w=2\ntitle_h=16\ntaskbar_h=16\nborder_on=4\nborder_off=8\ntitle_on=13\ntitle_off=7\ntitle_fg=0\ntaskbar_bg=11\ntaskbar_fg=0\ncontrol_bg=15\ncontrol_fg=0\n";
+        let theme_text = b"theme=classic\ndesktop=2\nborder_w=2\ntitle_h=16\ntaskbar_h=16\nborder_on=4\nborder_off=8\ntitle_on=13\ntitle_off=7\ntitle_fg=0\ntaskbar_bg=11\ntaskbar_fg=0\ncontrol_bg=15\ncontrol_fg=0\n";
         let mut text = [0u8; SETTINGS_MAX];
         let len = format(&settings, &mut text);
         let mut expected =
@@ -778,6 +792,15 @@ mod tests {
         assert_eq!(settings.theme.border_off, 15);
         assert_eq!(settings.theme.border_on & 0xff00_0000, RGB_FLAG);
         assert_eq!(settings.theme.border_on & 0x00ff_ffff, 0x0000ff);
+        // A missing theme key keeps the default classic theme; an empty value
+        // means no theme.
+        assert_eq!(parse(b"desktop=2\n").unwrap().theme_name(), b"classic");
+        let empty = parse(b"theme=\n").unwrap();
+        assert!(empty.theme_name().is_empty());
+        let mut text = [0u8; SETTINGS_MAX];
+        let len = format(&empty, &mut text);
+        assert!(text[..len].windows(7).any(|window| window == b"theme=\n"));
+        assert_eq!(parse(&text[..len]), Some(empty));
         assert_eq!(parse(b"theme=bad/name\n"), None);
         assert_eq!(parse(b"border_w=5\n"), None);
         assert_eq!(parse(b"title_h=15\n"), None);

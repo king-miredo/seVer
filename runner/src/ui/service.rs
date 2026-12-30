@@ -110,7 +110,12 @@ impl UiService {
     /// Read the desktop and theme keys of the settings file from the volume,
     /// then load the active theme art.
     pub(super) fn  load_theme(&mut self, bus: &mut Bus) {
-        let mut theme_id = Vec::new();
+        // A missing or bad settings file uses the default `classic` theme and
+        // leaves the theme table at its defaults. A missing theme folder
+        // still falls back to the flat look in `load_theme_art`.
+        let mut theme_id = sver_vm::settings::Settings::default()
+            .theme_name()
+            .to_vec();
         if let Ok(bytes) = bus.ui_read(
             std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings"),
             sver_vm::settings::SETTINGS_MAX,

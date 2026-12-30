@@ -224,6 +224,50 @@ impl UiService {
         )
     }
 
+    /// Largest valid first visible row for a launcher list of `rows`.
+    pub(super) fn  launcher_max_scroll(&self, rows: &[LauncherRow]) -> usize {
+        let list_h = rows
+            .iter()
+            .map(Self::launcher_row_height)
+            .sum::<u32>()
+            .min(LAUNCHER_VISIBLE_H);
+        let mut used = 0u32;
+        let mut start = rows.len();
+        while start > 0 {
+            let row_h = Self::launcher_row_height(&rows[start - 1]);
+            if used + row_h > list_h {
+                break;
+            }
+            used += row_h;
+            start -= 1;
+        }
+        start
+    }
+
+    /// Scroll the open launcher when the pointer is over it.
+    pub(super) fn  scroll_launcher_wheel(&mut self, delta: i32, mx: i32, my: i32) {
+        let rows = self.launcher_rows();
+        let (x, y, w, h, _field_x, _field_y, _field_w, _row_y, _row_w, _list_h) =
+            self.launcher_geom(&rows);
+        if mx < x || mx >= x + w as i32 || my < y || my >= y + h as i32 {
+            return;
+        }
+        let max_scroll = self.launcher_max_scroll(&rows);
+        let Some(launcher) = self.launcher.as_mut() else {
+            return;
+        };
+        let step = delta.unsigned_abs() as usize * WHEEL_STEP;
+        let scroll = if delta > 0 {
+            launcher.scroll.saturating_sub(step)
+        } else {
+            (launcher.scroll + step).min(max_scroll)
+        };
+        if scroll != launcher.scroll {
+            launcher.scroll = scroll;
+            self.dirty = true;
+        }
+    }
+
     /// Keep the selected app row inside the visible launcher list.
     pub(super) fn  ensure_launcher_visible(&mut self) {
         let rows = self.launcher_rows();

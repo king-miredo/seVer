@@ -1120,6 +1120,90 @@ use super::*;
     }
 
     #[test]
+    fn terminal_input_edits_return_the_view_to_the_bottom() {
+        use sver_vm::input::{key_code, key_event};
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let stage_addr = 0x8001_4000u32;
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 340, 160, 0);
+        assert_ne!(handle, 0);
+        let mut req_index = 1u32;
+        write_stage_text(&mut machine, stage_addr, b"");
+        control_request(
+            &mut machine,
+            request_addr,
+            req_index,
+            handle,
+            control_kind::TERMINAL,
+            1,
+            8,
+            8,
+            320,
+            140,
+            0,
+            0,
+            0,
+            0,
+        );
+        req_index += 1;
+        let _ = ui.service(&mut machine.bus, 0);
+        let mut focus = [0u32; REQUEST_WORDS];
+        focus[0] = request::CONTROL_FOCUS;
+        focus[1] = 1;
+        focus[2] = handle;
+        focus[3] = 1;
+        assert_eq!(
+            send_request(&mut machine, &mut ui, request_addr, &mut req_index, focus),
+            1
+        );
+        let mut output = Vec::new();
+        for line in 0..20 {
+            output.extend_from_slice(format!("line {line}\n").as_bytes());
+        }
+        assert_eq!(
+            terminal_write_request(
+                &mut machine,
+                &mut ui,
+                request_addr,
+                &mut req_index,
+                stage_addr,
+                handle,
+                1,
+                &output,
+                0
+            ),
+            1
+        );
+        let bottom = |ui: &UiService| -> usize {
+            let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+            text_area_line_count(&terminal.combined(), text_area_cols(320)).saturating_sub(text_area_rows(140))
+        };
+        assert!(bottom(&ui) > 0);
+        let scroll_up = |machine: &mut sver_vm::Machine, ui: &mut UiService| {
+            push_key(machine, ui, key_event(0, key_code::PAGE_UP, 0));
+            let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+            assert!(!terminal.follow);
+            assert!(terminal.top_line < bottom(ui));
+        };
+        for event in [
+            key_event(b'a' as u32, 0, 0),
+            key_event(0, key_code::BACKSPACE, 0),
+            key_event(0, key_code::DELETE, 0),
+            key_event(0, key_code::LEFT, 0),
+            key_event(0, key_code::RIGHT, 0),
+            key_event(0, key_code::HOME, 0),
+            key_event(0, key_code::END, 0),
+            key_event(0, key_code::UP, 0),
+            key_event(0, key_code::DOWN, 0),
+        ] {
+            scroll_up(&mut machine, &mut ui);
+            push_key(&mut machine, &mut ui, event);
+            let terminal = find_terminal(&ui.terminals, handle, 1).unwrap();
+            assert!(terminal.follow);
+            assert_eq!(terminal.top_line, bottom(&ui));
+        }
+    }
+
+    #[test]
     fn terminal_selection_clipboard_and_ctrl_tab_tabs() {
         use std::cell::RefCell;
         use std::rc::Rc;

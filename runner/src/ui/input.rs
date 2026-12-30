@@ -207,7 +207,7 @@ impl UiService {
         }
         let (mouse_x, mouse_y, raw_buttons) = bus.ui_mouse();
         self.poll_mouse_sample(bus, event_addr, mouse_x, mouse_y, raw_buttons);
-        self.poll_wheel(bus);
+        self.poll_wheel(bus, event_addr);
 
         loop {
             let event = bus.ui_take_key_event();
@@ -318,17 +318,52 @@ impl UiService {
         }
     }
 
-    /// Scroll the terminal under the pointer by the queued mouse wheel steps.
-    pub(super) fn  poll_wheel(&mut self, bus: &mut Bus) {
+    /// Scroll the surface under the pointer by the queued mouse wheel steps.
+    /// Lists, text areas, terminals, the file dialog list and the launcher
+    /// scroll by `WHEEL_STEP` rows per notch; scroll areas scroll by
+    /// `WHEEL_STEP` keyboard steps. Apps get no wheel input yet.
+    pub(super) fn  poll_wheel(&mut self, bus: &mut Bus, event_addr: u32) {
         let delta = bus.take_wheel_delta();
         if delta == 0 {
             return;
         }
-        if self.notice.is_some() || self.launcher.is_some() || self.menu.is_some() {
+        if self.notice.is_some() || self.menu.is_some() {
             return;
         }
         let (mouse_x, mouse_y, _) = bus.ui_mouse();
         let (mx, my) = (mouse_x as i32, mouse_y as i32);
+        if self.launcher.is_some() {
+            self.scroll_launcher_wheel(delta, mx, my);
+            return;
+        }
+        // A file dialog is modal for its window. The wheel scrolls its list
+        // when the pointer is over the list.
+        if !self.file_dialogs.is_empty() {
+            for index in 0..self.file_dialogs.len() {
+                let layout = self.file_dialog_layout(&self.file_dialogs[index]);
+                let over_list = mx >= layout.list_x
+                    && mx < layout.list_x + layout.list_w as i32
+                    && my >= layout.list_y
+                    && my < layout.list_y + layout.list_h as i32;
+                if !over_list {
+                    continue;
+                }
+                let dialog = &mut self.file_dialogs[index];
+                let max_top = dialog.entries.len().saturating_sub(FILE_DIALOG_ROWS);
+                let step = delta.unsigned_abs() as usize * WHEEL_STEP;
+                let top = if delta > 0 {
+                    dialog.top.saturating_sub(step)
+                } else {
+                    (dialog.top + step).min(max_top)
+                };
+                if top != dialog.top {
+                    dialog.top = top;
+                    self.dirty = true;
+                }
+                return;
+            }
+            return;
+        }
         let Some(index) = self.top_window_at(mx, my) else {
             return;
         };
@@ -343,26 +378,94 @@ impl UiService {
             return;
         };
         let control = window.controls[slot];
-        if control.kind != control_kind::TERMINAL {
-            return;
-        }
-        let pos = ensure_terminal(&mut self.terminals, window.handle, control.id);
-        let rows = text_area_rows(control.h);
-        let cols = text_area_cols(control.w);
-        let terminal = &mut self.terminals[pos];
-        let combined = terminal.combined();
-        let total = text_area_line_count(&combined, cols);
-        let max_top = total.saturating_sub(rows);
-        let step = (delta.unsigned_abs() as usize * 3).max(1);
-        let top = if delta > 0 {
-            terminal.top_line.saturating_sub(step)
-        } else {
-            (terminal.top_line + step).min(max_top)
-        };
-        if top != terminal.top_line {
-            terminal.top_line = top;
-            terminal.follow = top >= max_top;
-            self.dirty = true;
+        let handle = window.handle;
+        let step = delta.unsigned_abs() as usize * WHEEL_STEP;
+        match control.kind {
+            control_kind::TERMINAL => {
+                let pos = ensure_terminal(&mut self.terminals, handle, control.id);
+                let rows = text_area_rows(control.h);
+                let cols = text_area_cols(control.w);
+                let terminal = &mut self.terminals[pos];
+                let combined = terminal.combined();
+                let total = text_area_line_count(&combined, cols);
+                let max_top = total.saturating_sub(rows);
+                let top = if delta > 0 {
+                    terminal.top_line.saturating_sub(step)
+                } else {
+                    (terminal.top_line + step).min(max_top)
+                };
+                if top != terminal.top_line {
+                    terminal.top_line = top;
+                    terminal.follow = top >= max_top;
+                    self.dirty = true;
+                }
+            }
+            control_kind::LIST => {
+                if let Some(list) = self
+                    .lists
+                    .iter_mut()
+                    .find(|list| list.window == handle && list.control == control.id)
+                {
+                    let visible = list_visible_rows(control.h);
+                    let max_top = list.items.len().saturating_sub(visible);
+                    let top = if delta > 0 {
+                        list.top.saturating_sub(step)
+                    } else {
+                        (list.top + step).min(max_top)
+                    };
+                    if top != list.top {
+                        list.top = top;
+                        self.dirty = true;
+                    }
+                }
+            }
+            control_kind::SCROLL_AREA => {
+                let page = scroll_view_h(control.h).max(1);
+                let pixel_step = (step as u32).saturating_mul(SCROLL_STEP);
+                if let Some(state) = self
+                    .scrolls
+                    .iter_mut()
+                    .find(|state| state.window == handle && state.control == control.id)
+                {
+                    let max_top = state.content_h.saturating_sub(page);
+                    let top = if delta > 0 {
+                        state.top.saturating_sub(pixel_step)
+                    } else {
+                        (state.top + pixel_step).min(max_top)
+                    };
+                    if top != state.top {
+                        state.top = top;
+                        self.dirty = true;
+                        push_event(
+                            bus,
+                            event_addr,
+                            handle,
+                            [WINDOW_EVENT_SCROLL, control.id, top, 0],
+                        );
+                    }
+                }
+            }
+            control_kind::TEXT_AREA => {
+                let rows = text_area_rows(control.h);
+                let cols = text_area_cols(control.w);
+                if let Some(area) = self
+                    .text_areas
+                    .iter_mut()
+                    .find(|area| area.window == handle && area.control == control.id)
+                {
+                    let max_top = text_area_line_count(&area.text, cols).saturating_sub(rows);
+                    let top = if delta > 0 {
+                        area.top_line.saturating_sub(step)
+                    } else {
+                        (area.top_line + step).min(max_top)
+                    };
+                    if top != area.top_line {
+                        area.top_line = top;
+                        self.dirty = true;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -935,12 +1038,18 @@ impl UiService {
                     let screen_w = bus.display().width() as i32;
                     let taskbar_h = self.theme.taskbar_h as i32;
                     let window = &mut self.windows[index];
-                    let max_x = (screen_w - window.w as i32).max(0);
-                    let max_y = (screen_h - taskbar_h - window.h as i32).max(0);
                     let old_x = window.x;
                     let old_y = window.y;
-                    window.x = (mx - dx).clamp(0, max_x);
-                    window.y = (my - dy).clamp(0, max_y);
+                    let (x, y) = clamp_window_position(
+                        mx - dx,
+                        my - dy,
+                        window.w,
+                        window.h,
+                        screen_w,
+                        screen_h - taskbar_h,
+                    );
+                    window.x = x;
+                    window.y = y;
                     if window.x != old_x || window.y != old_y {
                         self.dirty = true;
                     }

@@ -1255,10 +1255,16 @@ impl UiService {
             if !window.open {
                 continue;
             }
-            let max_x = (screen_width - window.w as i32).max(0);
-            let max_y = (usable_h - window.h as i32).max(0);
-            window.x = window.x.clamp(0, max_x);
-            window.y = window.y.clamp(0, max_y);
+            let (x, y) = clamp_window_position(
+                window.x,
+                window.y,
+                window.w,
+                window.h,
+                screen_width,
+                usable_h,
+            );
+            window.x = x;
+            window.y = y;
         }
     }
 

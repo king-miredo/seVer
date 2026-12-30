@@ -9,8 +9,12 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-29)
+## Current status (2026-12-30)
 
+- The more-thoughts plan from `moremorethoughts.txt` is in `THOUGHTS-PLAN.md`;
+your answers are recorded there. Step 1 is done: terminal input follow, the
+24x24 window grab clamp, `classic` as the default theme and the host wheel
+pass. App wheel input comes in step 3 (small ABI addition).
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
@@ -171,7 +175,7 @@ Open notes (not scheduled as steps):
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. The USTM-1 engine and weights are Apache-2.0; their `LICENSE` is in `programs/c/ustm-chat/`.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
-- Wheel scrolling pass: the host scrolls lists, scroll areas and terminals, but apps get no wheel input yet. Add wheel input for apps and other surfaces in one pass when a need appears.
+- App wheel input: the host scrolls lists, scroll areas, text areas, terminals, the file dialog list and the launcher, but apps get no wheel input yet. Archaic needs it (small ABI addition, `THOUGHTS-PLAN.md` step 3).
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 - Theme tooling: add a drawing program or generator that writes SVI1 images and theme folders, so users can make their own themes.
 
