@@ -53,10 +53,11 @@ memory. So the check goes by bug class, not by file.
   app or host input; ignored `Result`; `as` casts that truncate lengths or
   addresses. (Checked 2026-12-30; no defect found; two unwraps removed; see
   findings.)
-- [ ] 8. `ui.rs` refactor. Split the 18,461-line file into smaller modules
+- [x] 8. `ui.rs` refactor. Split the 18,461-line file into smaller modules
   with no behavior change, in units that each build and pass tests. This is
   a refactor agreed by the user on 2026-12-30. Do it after the audit classes
   so the audit is not confused by moved code (or earlier if the user asks).
+  (Done 2026-12-30; see findings.)
 
 ## Findings
 
@@ -370,3 +371,28 @@ Ignored `Result` and `let _ =`:
 
 Verification: `cd runner && cargo test --release terminal` (2 tests) and
 `cargo check --release` pass.
+
+### 8. `ui.rs` refactor (checked 2026-12-30)
+
+The file is now a set of modules under `runner/src/ui/`. No behavior change:
+code moved between modules and private items got `pub(super)` so sibling
+modules can use them.
+
+- `ui.rs` keeps the shared types, constants and `UiService` state (1,189
+  lines, was 18,492).
+- Helper modules: `ui/text.rs` (text cells, carets, paste filter),
+  `ui/controls.rs` (list, scroll and control tree helpers), `ui/terminal.rs`,
+  `ui/textarea.rs`, `ui/bus.rs` (RAM, events, clock), and `ui/paint.rs` (draw
+  list and all drawing code, 1,519 lines).
+- `UiService` methods are split by area: `ui/actions.rs`, `ui/service.rs`,
+  `ui/requests.rs` (requests, apps, windows), `ui/editing.rs` (key and text
+  edit paths), `ui/input.rs` (mouse, drag, resize, polling), `ui/dialogs.rs`,
+  `ui/menu.rs`, and `ui/desktop.rs` (notice, launcher, task bar, composite).
+- Tests moved to `ui/tests.rs` and split into `ui/tests/` submodules by area
+  (`basics`, `widgets`, `controls`, `apps`, `clipboard`, `input_layout`,
+  `theme_dialogs`). Shared test helpers stay in `ui/tests.rs`.
+
+Units committed one at a time, each with a compile and test check. Final
+checks: `cd runner && cargo test --release --bin sver` passes (144 tests) and
+`cargo check --release` passes with only the two pre-existing dead-code
+warnings (`perm.rs::has_answer` and `ui.rs::caret_at_cells`).
