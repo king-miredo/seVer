@@ -1,0 +1,14 @@
+[package]
+name = "alloc-app"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+sver-sdk = { path = "../../sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

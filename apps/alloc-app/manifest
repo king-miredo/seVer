@@ -1,0 +1,3 @@
+name=Alloc App
+entry=alloc-app.elf
+category=tool

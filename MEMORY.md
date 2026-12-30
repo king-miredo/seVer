@@ -102,6 +102,16 @@ as the change that makes a note stale.
   blocks is not supported. Example `programs/c/malloc-app` self-tests and
   prints `malloc-app: ok` to the console; verify under Xvfb with `--run
   malloc-app`.
+- Rust global allocator is in `sdk/src/heap.rs` and exported from `sdk/src/lib.rs`
+  with `#[global_allocator]`. Blocks are in address order with split/merge;
+  layouts with alignment over 16 get a front free block from padding; growth
+  uses `mem_set_size`, no lock. Apps add `extern crate alloc;` and use `Box`,
+  `Vec`, `String` and `Rc`. `try_reserve` returns an error; normal out-of-memory
+  panics through the SDK panic handler, which prints `app panic: ...` and exits
+  1. Example `apps/alloc-app` prints `alloc-app: ok`; verify under Xvfb with
+  `--run alloc-app`. User apps must use `syscall::console_write`, not
+  `abi::console`, because the console device at `0x1000_0000` is supervisor-only;
+  a direct store faults and kills the app.
 - Host libgcc is not usable from C apps: the ilp32 archive is `rv32imac` and
   uses compressed instructions (seen as a trap with `scause=0` and an even
   `stval`) and A atomics (`lr.w`/`sc.w`). Do not link `-lgcc`; use

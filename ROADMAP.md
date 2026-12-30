@@ -23,8 +23,8 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
   progress: the host TCP network bridge is done; the OpenAI-compatible LLM
   client app is deferred because remote models need HTTPS. The memory work
   after step 16 is in progress: the page-table core, 16 MiB user image,
-  1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C heap
-  allocator are done; the Rust allocator is next. Plan step 7 (window menu and zoom) is
+  1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C and Rust
+  heap allocators are done; the memory work is complete. Plan step 7 (window menu and zoom) is
   deferred. Then come the Archaic browser design and port (step 13), steps
   17/18 (C runtime and RVC), steps 20-24 (sll), steps 11 and 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
@@ -176,4 +176,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: finish the user memory work (Rust allocator), then the Archaic browser design and port (step 13), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: write `ARCHAIC-DESIGN.md` with the port routes and tradeoffs and get user agreement, then the Archaic browser port (step 13), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

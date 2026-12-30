@@ -113,9 +113,21 @@ mod imp {
         fn sver_main() -> !;
     }
 
+    struct ConsoleWriter;
+
+    impl core::fmt::Write for ConsoleWriter {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            let _ = syscall::console_write(text.as_bytes());
+            Ok(())
+        }
+    }
+
     #[panic_handler]
-    fn panic(_info: &core::panic::PanicInfo) -> ! {
-        let _ = syscall::console_write(b"app panic\n");
+    fn panic(info: &core::panic::PanicInfo) -> ! {
+        use core::fmt::Write;
+        let mut out = ConsoleWriter;
+        let _ = out.write_str("app panic: ");
+        let _ = out.write_fmt(format_args!("{info}\n"));
         syscall::exit(1)
     }
 
@@ -817,6 +829,13 @@ mod imp {
         }
     }
 }
+
+#[cfg(target_arch = "riscv32")]
+pub mod heap;
+
+#[cfg(target_arch = "riscv32")]
+#[global_allocator]
+static ALLOCATOR: heap::HeapAllocator = heap::HeapAllocator;
 
 #[cfg(target_arch = "riscv32")]
 pub use imp::*;

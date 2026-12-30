@@ -6,7 +6,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
 
 - `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants, syscall numbers and errors, and small helpers for the console, halt, framebuffer and syscalls.
 - `rt/` - `sver-rt` crate: the `no_std` program runtime. Sets up the stack, clears `.bss`, calls `sver_main`, and handles panics.
-- `sdk/` - `sver-sdk` crate: the app SDK. Provides startup, panic handling, window and event wrappers, draw list helpers and the raw `sver-abi` re-export. `sdk/template/` holds the `sver app new` source template.
+- `sdk/` - `sver-sdk` crate: the app SDK. Provides startup and panic handling, the global heap allocator, window and event wrappers, draw list helpers and the raw `sver-abi` re-export. `sdk/template/` holds the `sver app new` source template.
 - `vm/` - `sver-vm` crate: the virtual machine core (RV32IM CPU, bus, RAM, console, halt device, framebuffer display, draw engine, Unifont ROM, keyboard/mouse registers).
 - `vm/font/` - GNU Unifont JP 16.0.04 ROM table, generator and licenses.
 - `runner/` - `sver-runner` crate: the host binary `sver`. It prints console output, shows frames in a window, feeds keyboard/mouse input, and has the app CLI (`src/app.rs`), debug monitor (`src/debug.rs`), image backend/tools (`src/image.rs`), host UI service (`src/ui.rs`: windows, task bar, input, UI channel) and folder backend (`src/folder.rs`).
@@ -347,6 +347,21 @@ handling, `Window` and `Event` wrappers, and the `DrawList` helper. The SDK
 re-exports `sver-abi` as `sver_sdk::abi` for file syscalls, input and drawing
 constants. The SDK wraps system controls, alert and confirm dialogs, and
 `Window::wait_event` for sleeping until an event is ready.
+
+The SDK also exports a global heap allocator over the memory syscalls. Add
+`extern crate alloc;` to an app and use `Box`, `Vec`, `String` and `Rc` from
+the `alloc` crate. `try_reserve` returns an error when memory runs out; normal
+growth panics with an out-of-memory message and exits 1. The heap is private to
+the process and single-threaded, so the allocator has no lock. The example
+`apps/alloc-app/` uses these types and runs a self test that prints
+`alloc-app: ok` to the console. Build and install it:
+
+```sh
+./target/release/sver app build apps/alloc-app
+mkdir -p /tmp/alloc-volume
+./target/release/sver app install --folder /tmp/alloc-volume apps/alloc-app
+./target/release/sver --folder /tmp/alloc-volume --run alloc-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
 
 Create and build a new app:
 
