@@ -1,4 +1,4 @@
-name=USTM-1 Chat FP
+name=USTM-1 Chat Ref
 entry=ustm.elf
 category=tool
 perm=clipboard

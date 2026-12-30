@@ -1,0 +1,17 @@
+Archaic for seVer - third-party notice
+
+This app includes source code from Archaic, a web browser for vintage
+computers by Antoni Sawicki (tenox7):
+  https://github.com/tenox7/archaic
+Upstream source used: commit d2fbd0e23f8011a7301e5f969758b9f95641d9c0.
+The upstream project has no NOTICE file. The upstream files are licensed
+under the Apache License, Version 2.0. See LICENSE in this folder for the
+full license text.
+
+Changes for seVer:
+- Added the seVer display adapter (g_sver.c), network adapter (n_sver.c),
+  C runtime shim and startup files.
+- Removed the self-update code and disabled automatic updates.
+- The display adapter draws through seVer windows and draw lists instead
+  of the platform graphics code.
+- The browser starts at 632x320 and uses the seVer event and network calls.

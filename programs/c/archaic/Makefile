@@ -24,13 +24,21 @@ HEADERS := ../app/include/sver.h $(wildcard ../app/include/sver_*.h) \
            archaic.h page.h font6x13.h candle.h
 DIST := dist/apps/archaic
 
-all: $(DIST)/archaic.elf $(DIST)/manifest
+all: $(DIST)/archaic.elf $(DIST)/manifest $(DIST)/LICENSE $(DIST)/NOTICE
 
 $(DIST)/archaic.elf: $(SOURCES) $(HEADERS)
 	mkdir -p $(DIST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SOURCES)
 
 $(DIST)/manifest: manifest
+	mkdir -p $(DIST)
+	cp $< $@
+
+$(DIST)/LICENSE: LICENSE
+	mkdir -p $(DIST)
+	cp $< $@
+
+$(DIST)/NOTICE: NOTICE
 	mkdir -p $(DIST)
 	cp $< $@
 

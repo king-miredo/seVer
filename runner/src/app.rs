@@ -416,6 +416,23 @@ fn run_build(args: &[String]) -> Result<String, String> {
     Ok(format!("built {} at {}", app.id, dest.display()))
 }
 
+const APP_EXTRA_FILES: [&str; 2] = ["LICENSE", "NOTICE"];
+
+fn read_extra_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut extras = Vec::new();
+    for name in APP_EXTRA_FILES {
+        let path = root.join(name);
+        match fs::read(&path) {
+            Ok(bytes) => extras.push((name.to_string(), bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("cannot read {name} in {}: {error}", root.display()));
+            }
+        }
+    }
+    Ok(extras)
+}
+
 fn run_install(args: &[String]) -> Result<String, String> {
     let mut folder: Option<String> = None;
     let mut image: Option<String> = None;
@@ -485,6 +502,7 @@ fn run_install(args: &[String]) -> Result<String, String> {
         }
         None => None,
     };
+    let extras = read_extra_files(&app.root)?;
 
     if let Some(volume) = folder {
         let volume_path = Path::new(&volume);
@@ -508,6 +526,10 @@ fn run_install(args: &[String]) -> Result<String, String> {
             fs::write(dest.join(name), bytes)
                 .map_err(|e| format!("cannot write icon {name}: {e}"))?;
         }
+        for (name, bytes) in &extras {
+            fs::write(dest.join(name), bytes)
+                .map_err(|e| format!("cannot write {name}: {e}"))?;
+        }
         return Ok(format!("installed {} into {}", app.id, volume));
     }
 
@@ -516,7 +538,11 @@ fn run_install(args: &[String]) -> Result<String, String> {
     let icon_ref = icon
         .as_ref()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()));
-    image.install_app(&app.id, &app.entry, &app.manifest, &elf, icon_ref)?;
+    let extra_refs: Vec<(&str, &[u8])> = extras
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    image.install_app(&app.id, &app.entry, &app.manifest, &elf, icon_ref, &extra_refs)?;
     Ok(format!("installed {} into {}", app.id, image_path))
 }
 
@@ -676,6 +702,48 @@ mod tests {
         let n = image.read(handle, &mut buf).unwrap();
         image.close(handle).unwrap();
         assert_eq!(&buf[..n], &icon[..]);
+    }
+
+    #[test]
+    fn install_copies_license_and_notice_into_folder_and_image() {
+        let temp = TempPath::new("install-docs");
+        let app_dir = make_built_app(&temp, "demo");
+        let license = b"Apache License 2.0\n";
+        let notice = b"Third-party notice\n";
+        fs::write(app_dir.join("LICENSE"), license).unwrap();
+        fs::write(app_dir.join("NOTICE"), notice).unwrap();
+
+        let volume = temp.path().join("volume");
+        fs::create_dir_all(&volume).unwrap();
+        run_tool(&[
+            "install".to_string(),
+            "--folder".to_string(),
+            volume.to_str().unwrap().to_string(),
+            app_dir.to_str().unwrap().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(fs::read(volume.join("apps/demo/LICENSE")).unwrap(), license);
+        assert_eq!(fs::read(volume.join("apps/demo/NOTICE")).unwrap(), notice);
+
+        let image_path = temp.path().join("disk.img");
+        let image_str = image_path.to_str().unwrap();
+        ImageFiles::create_new(image_str).unwrap();
+        run_tool(&[
+            "install".to_string(),
+            "--image".to_string(),
+            image_str.to_string(),
+            app_dir.to_str().unwrap().to_string(),
+        ])
+        .unwrap();
+        let mut image = ImageFiles::open_existing(image_str).unwrap();
+        for (name, expected) in [("LICENSE", license.as_slice()), ("NOTICE", notice.as_slice())] {
+            let path = format!("apps/demo/{name}");
+            let handle = image.open(&path, false).unwrap();
+            let mut buf = [0u8; 64];
+            let n = image.read(handle, &mut buf).unwrap();
+            image.close(handle).unwrap();
+            assert_eq!(&buf[..n], expected);
+        }
     }
 
     #[test]

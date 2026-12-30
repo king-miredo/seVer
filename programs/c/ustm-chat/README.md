@@ -1,12 +1,15 @@
 # USTM-1 Chat
 
-A C desktop app for seVer. It runs the USTM-1 155,472-parameter language
-model in the VM and replies in a terminal window.
+A C desktop app for seVer. It runs the USTM-1 155,472-parameter language model
+in a terminal window. This is the fixed-point main build.
 
 The engine, weights, tokenizer and license come from the `ustm1-pure-c`
-package (`c_engine/`, `native/` and `LICENSE` are copied as they are).
-`softfloat.c` holds the single-precision float routines that the RV32IM build
-needs, and `ustm_math.c` holds `expf`, `sqrtf` and `strncmp`.
+package (`c_engine/`, `native/` and `LICENSE`). The fixed-point changes are in
+`c_engine/calcseek_engine.c` and `calcseek_engine.h`; see `NOTICE` for the
+upstream and the changes. `softfloat.c` holds the single-precision float
+routines that the RV32IM build needs, and `ustm_math.c` holds integer `expf`,
+`sqrtf` and `strncmp`. The float reference build stays in
+`programs/c/ustm-chat-ref/` for output checks.
 
 ## Build and run
 
@@ -16,21 +19,26 @@ make -C programs/c/ustm-chat
 ./target/release/sver --folder tmp/ustm-vol --run ustm-chat kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
-The app needs the 256 KiB user area. The weights are about 100 KiB of read-only
-data, and the model state is about 64 KiB.
+The app needs the 256 KiB user area; the fixed-point ELF uses about 248 KiB
+mapped. The make target copies `LICENSE` and `NOTICE` into the built app
+folder. `sver app install` also copies `LICENSE` and `NOTICE` from the app
+root into `apps/<id>/`.
 
 ## Controls
 
-- Type a message in the terminal line and press Enter to get a reply.
+- Type a message after the `User: ` prompt and press Enter to get a reply.
+- `/help` lists the commands.
+- `/cls` clears the screen.
+- `/retry` tries the last message again.
 - `/reset` clears the conversation.
 - `/greedy` toggles greedy decoding.
 - `/quit` exits. Closing the window also exits.
 - Esc stops the current reply. The text already shown stays.
 
-The intro text says what USTM-1 is and lists the commands. Tokens stream into
-the terminal as the model makes them. A strip at the bottom of the window
-shows a moving block and `Generating - Esc stops` while a reply runs; the
-strip is empty when idle. The app checks window events between tokens, so
-Close and Esc act between tokens. On the development host one token takes
-about 0.3 seconds in the VM. The fixed-point copy in `programs/c/ustm-chat-fp/`
-takes about 0.04 seconds per token.
+Tokens stream into the terminal as the model makes them. A strip at the bottom
+of the window shows the remaining context and a `Ready` mark. While a reply
+runs, it shows a moving block, `Thinking - Esc stops` and the remaining
+context. The app checks window events between tokens, so Close and Esc act
+between tokens. On the development host the greedy probe takes about 37 ms per
+token (about 27 tokens/s); the reference app takes about 297 ms per token with
+the same probe. Sampled generation takes about 44 ms per token.

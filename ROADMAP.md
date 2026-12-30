@@ -14,7 +14,11 @@ Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 - The more-thoughts plan from `moremorethoughts.txt` is in `THOUGHTS-PLAN.md`;
 your answers are recorded there. Step 1 is done: terminal input follow, the
 24x24 window grab clamp, `classic` as the default theme and the host wheel
-pass. App wheel input comes in step 3 (small ABI addition).
+pass. Step 2 is done: USTM-1 Chat is the fixed-point main app installed as
+`ustm-chat`, with `/help`, `/cls`, `/retry`, the `User: ` prompt, the context
+and ready/thinking bar, and license and notice files in the app folder;
+Archaic also ships its license and notice. App wheel input comes in step 3
+(small ABI addition).
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
@@ -47,11 +51,13 @@ pass. App wheel input comes in step 3 (small ABI addition).
   `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
   matching the reference. It first needed the user area raised to 256 KiB
   during its port, plus a small C soft-float library (`softfloat.c`); apps now
-  have a 16 MiB image area and a heap. `programs/c/ustm-chat-fp/` is the
-  fixed-point speed copy (Q15 math, integer `expf`/`sqrtf`, `-O3`);
-  `build-all-image.sh` installs both. The fixed-point probe keeps the four
-  reference greedy replies and takes about 37 ms per token (about 27 tokens/s)
-  on the development host, against about 297 ms per token for the original.
+  have a 16 MiB image area and a heap. `programs/c/ustm-chat/` is now the
+  fixed-point main app (Q15 math, integer `expf`/`sqrtf`, `-O3`).
+  `programs/c/ustm-chat-ref/` is the float reference build for output checks;
+  `build-all-image.sh` installs only the fixed-point app as `ustm-chat`. The
+  fixed-point probe keeps the four reference greedy replies and takes about
+  37 ms per token (about 27 tokens/s) on the development host, against about
+  297 ms per token for the float reference.
 - Milestones 1-6 are done. Sound is not started. Pi Zero runs wait until the
   user connects the board; a Pi 4 is the easier slower test host for
   performance analysis in the meantime.
@@ -172,7 +178,7 @@ Open notes (not scheduled as steps):
 - Host launcher and packaging: `sver run` (with env or folder), `sver install <app> <volume>` and `sver pack <folder> <image>`, later a desktop entry.
 - Task bar overflow: when the task bar has too many window buttons, show a `...` button that opens a list of the remaining windows.
 - Flexible limits: replace the fixed process and window slots with RAM-based limits when the system grows past 32 slots.
-- Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. The USTM-1 engine and weights are Apache-2.0; their `LICENSE` is in `programs/c/ustm-chat/`.
+- Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. USTM-1 Chat and Archaic ship `LICENSE` and a short `NOTICE` in their installed app folders; the top-level `LICENSE` and `THIRD_PARTY.md` remain release work.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
 - App wheel input: the host scrolls lists, scroll areas, text areas, terminals, the file dialog list and the launcher, but apps get no wheel input yet. Archaic needs it (small ABI addition, `THOUGHTS-PLAN.md` step 3).

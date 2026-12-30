@@ -379,7 +379,8 @@ path compiled into `sver`; use `--sdk <path>` to choose another SDK path.
 
 `sver app build [dir]` builds the app and writes `dist/apps/<id>/manifest` plus
 the entry ELF. `dist/` is a valid folder volume by itself. `sver app install`
-copies a built app into a folder volume or image under `apps/<id>/`:
+copies a built app into a folder volume or image under `apps/<id>/`. It also
+copies `LICENSE` and `NOTICE` from the app root when they are present:
 
 ```sh
 sver app install --folder /tmp/volume [app-dir]
@@ -548,14 +549,15 @@ The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is
 `rv32imac` and uses compressed instructions and A atomics that the VM does not
 run. After RVC lands (plan step 18), C flags use RV32IMC; libgcc still uses A,
 so it stays unusable. C apps that use `float` need their own soft-float routines,
-as `programs/c/ustm-chat/softfloat.c` does.
+as `programs/c/ustm-chat-ref/softfloat.c` does.
 
-`programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
-model in a terminal window. `programs/c/ustm-chat-fp/` is a copy for the
-fixed-point speed experiment. Both first needed the user area raised to
-256 KiB because their weights and state did not fit in 128 KiB; they now run
-in the 16 MiB image area. `scripts/build-all-image.sh` builds
-both with `make` when the RISC-V cross compiler is installed; without the
+`programs/c/ustm-chat/` is the USTM-1 Chat app: the fixed-point main build of
+the 155,472-parameter language model in a terminal window.
+`programs/c/ustm-chat-ref/` is the float reference build for output checks.
+The earlier float app first needed the user area raised to 256 KiB because
+its weights and state did not fit in 128 KiB; both now run in the 16 MiB image
+area. `scripts/build-all-image.sh` builds and installs only the fixed-point
+app with `make` when the RISC-V cross compiler is installed; without the
 compiler the script skips C apps and still makes the image. See
 `programs/c/ustm-chat/README.md` for controls and speed.
 

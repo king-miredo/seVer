@@ -19,7 +19,7 @@
 static uint32_t g_window;
 static sver_draw_list draw_list;
 static CalcSeekState g_st;
-static int32_t g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
+static float g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
 static uint32_t g_gqa_kv[2 * CS_MAX_SEQ * CS_N_KV_HEADS * CS_D_HEAD];
 static int g_greedy;
 static int g_pending_input;
@@ -183,9 +183,9 @@ static void handle_line(char *line, uint32_t len) {
 }
 
 int main(void) {
-    g_window = sver_window_create(WIN_W, WIN_H, sver_cstr("USTM-1 Chat FP"));
+    g_window = sver_window_create(WIN_W, WIN_H, sver_cstr("USTM-1 Chat Ref"));
     if (sver_is_error(g_window)) {
-        (void)sver_console_write(sver_cstr("ustm-chat-fp: cannot create window\n"));
+        (void)sver_console_write(sver_cstr("ustm-chat-ref: cannot create window\n"));
         sver_exit(1u);
     }
     if (sver_is_error(sver_control_set(g_window, SVER_CONTROL_TERMINAL, TERM_ID, 8, 8,

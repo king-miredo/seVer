@@ -1,0 +1,15 @@
+USTM-1 Chat - third-party notice
+
+This app includes the USTM-1 engine, weights and tokenizer from the
+ustm1-pure-c package (upstream files: c_engine/calcseek_engine.c,
+c_engine/calcseek_engine.h, native/calcseek_weights.c,
+native/calcseek_weights.h). The upstream package has no NOTICE file.
+The upstream files are licensed under the Apache License, Version 2.0.
+See LICENSE in this folder for the full license text.
+
+Changes for seVer:
+- Added the desktop chat front end (main.c), build files and seVer headers.
+- Changed the engine math to signed Q15 fixed point, with integer exp and
+  sqrt routines.
+- Changed the GQA KV cache packing in the fixed-point engine.
+- Added desktop controls, the bottom status bar and chat commands.

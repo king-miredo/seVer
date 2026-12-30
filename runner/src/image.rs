@@ -710,6 +710,7 @@ impl ImageFiles {
         manifest: &[u8],
         elf: &[u8],
         icon: Option<(&str, &[u8])>,
+        extras: &[(&str, &[u8])],
     ) -> Result<(), String> {
         if !valid_name(id) || !valid_name(entry) {
             return Err("bad app id or entry name".to_string());
@@ -723,6 +724,18 @@ impl ImageFiles {
             .map_err(|_| "bad app folder name".to_string())?;
         let manifest_name = core::str::from_utf8(sver_vm::app::MANIFEST_NAME)
             .map_err(|_| "bad manifest name".to_string())?;
+        for (index, (name, _)) in extras.iter().enumerate() {
+            if !valid_name(name) {
+                return Err("bad extra file name".to_string());
+            }
+            let conflict = *name == manifest_name
+                || *name == entry
+                || icon.map_or(false, |(icon_name, _)| *name == icon_name)
+                || extras[..index].iter().any(|(old, _)| old == name);
+            if conflict {
+                return Err("extra file name conflicts with app files".to_string());
+            }
+        }
         let dir = format!("{apps}/{id}");
         self.ensure_directory(apps)
             .map_err(|e| format!("cannot create {apps}: {}", describe(e)))?;
@@ -731,6 +744,9 @@ impl ImageFiles {
         self.write_file_bytes(&format!("{dir}/{manifest_name}"), manifest)?;
         self.write_file_bytes(&format!("{dir}/{entry}"), elf)?;
         if let Some((name, bytes)) = icon {
+            self.write_file_bytes(&format!("{dir}/{name}"), bytes)?;
+        }
+        for (name, bytes) in extras {
             self.write_file_bytes(&format!("{dir}/{name}"), bytes)?;
         }
         Ok(())

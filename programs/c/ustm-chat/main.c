@@ -1,7 +1,9 @@
 /* USTM-1 chat: a desktop app for the 155,472-parameter tsundere model.
-   One terminal control shows the transcript. Type a message and press Enter.
-   /reset clears the conversation, /greedy toggles greedy decoding and /quit
-   exits. Esc stops a reply. Closing the window exits. */
+   One terminal control shows the transcript. The input line starts with
+   "User: ". /help lists the commands, /cls clears the screen, /retry tries
+   the last message again, /reset clears the conversation, /greedy toggles
+   greedy decoding and /quit exits. Esc stops a reply. Closing the window
+   exits. */
 
 #include "sver.h"
 #include "calcseek_engine.h"
@@ -19,11 +21,13 @@
 static uint32_t g_window;
 static sver_draw_list draw_list;
 static CalcSeekState g_st;
-static float g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
+static int32_t g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
 static uint32_t g_gqa_kv[2 * CS_MAX_SEQ * CS_N_KV_HEADS * CS_D_HEAD];
 static int g_greedy;
 static int g_pending_input;
 static uint32_t g_busy_phase;
+static char g_last[SVER_TERMINAL_LINE_MAX + 1];
+static int g_have_last;
 
 static void write_term(const char *text, uint32_t len) {
     sver_str str;
@@ -36,20 +40,67 @@ static void write_str(const char *text) {
     write_term(text, (uint32_t)strlen(text));
 }
 
+static void write_prompt(void) {
+    write_str("User: ");
+}
+
+static int append_text(char *buf, int at, const char *text) {
+    while (*text != '\0' && at < 63) {
+        buf[at++] = *text++;
+    }
+    return at;
+}
+
+static int append_int(char *buf, int at, int value) {
+    char digits[12];
+    int n = 0;
+    if (value < 0) {
+        value = 0;
+    }
+    do {
+        digits[n++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value > 0);
+    while (n > 0 && at < 63) {
+        buf[at++] = digits[--n];
+    }
+    return at;
+}
+
 /* Redraw the window surface. The bottom strip is under the terminal control,
-   so the app owns it. While busy, the strip shows a moving block and a hint.
-   The terminal control draws on top of the rest of the surface. */
+   so the app owns it. It shows the remaining context and a ready mark, or a
+   moving mark and "Thinking" while a reply runs. The terminal control draws
+   on top of the rest of the surface. */
 static void show_status(int busy) {
     sver_draw_begin(&draw_list, g_window);
     sver_draw_fill(&draw_list, 0, 0, WIN_W, WIN_H, sver_gray(15));
     sver_draw_fill(&draw_list, 0, STATUS_Y, WIN_W, STATUS_H, sver_gray(14));
+
+    int left = g_st.max_seq - g_st.pos;
+    if (left < 0) {
+        left = 0;
+    }
+    char line[64];
+    int n = 0;
     if (busy) {
         g_busy_phase++;
         int32_t mark_x = 8 + (int32_t)(g_busy_phase % 4u) * 8;
         sver_draw_fill(&draw_list, 8, STATUS_Y + 7, 40, 8, sver_gray(12));
         sver_draw_fill(&draw_list, mark_x, STATUS_Y + 7, 8, 8, sver_gray(3));
-        sver_draw_text(&draw_list, 56, STATUS_Y + 3, sver_gray(2),
-                       sver_cstr("Generating - Esc stops"), 1);
+        n = append_text(line, n, "Thinking - Esc stops  Context left: ");
+        n = append_int(line, n, left);
+        sver_str text;
+        text.ptr = line;
+        text.len = (uint32_t)n;
+        sver_draw_text(&draw_list, 56, STATUS_Y + 3, sver_gray(2), text, 1);
+    } else {
+        sver_draw_fill(&draw_list, 8, STATUS_Y + 7, 8, 8, sver_gray(3));
+        n = append_text(line, n, "Ready  Context left: ");
+        n = append_int(line, n, left);
+        sver_str text;
+        text.ptr = line;
+        text.len = (uint32_t)n;
+        sver_draw_text(&draw_list, 20, STATUS_Y + 3, sver_gray(2), text, 1);
     }
     if (sver_draw_submit(&draw_list) != 0u || sver_is_error(sver_window_present(g_window))) {
         sver_exit(1u);
@@ -66,6 +117,16 @@ static int str_eq(const char *a, const char *b) {
 
 static void put_greedy_state(void) {
     write_str(g_greedy ? "[greedy on]\n\n" : "[greedy off]\n\n");
+}
+
+static void show_help(void) {
+    write_str("Commands:\n");
+    write_str("  /help    show this list\n");
+    write_str("  /cls     clear the screen\n");
+    write_str("  /retry   try the last message again\n");
+    write_str("  /reset   clear the conversation\n");
+    write_str("  /greedy  toggle greedy decoding\n");
+    write_str("  /quit    exit\n\n");
 }
 
 static void reset_chat(const char *why) {
@@ -158,28 +219,62 @@ static void reply(const char *msg) {
     show_status(0);
 }
 
-static void handle_line(char *line, uint32_t len) {
+static void remember_message(const char *line, uint32_t len) {
+    if (len > SVER_TERMINAL_LINE_MAX) {
+        len = SVER_TERMINAL_LINE_MAX;
+    }
+    for (uint32_t i = 0; i < len; i++) {
+        g_last[i] = line[i];
+    }
+    g_last[len] = '\0';
+    g_have_last = 1;
+}
+
+/* Run one input line. Returns 1 when the main loop should show a new prompt. */
+static int handle_line(char *line, uint32_t len) {
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
         len--;
     }
     line[len] = '\0';
     if (len == 0) {
-        return;
+        return 1;
     }
     if (str_eq(line, "/quit") || str_eq(line, "/exit")) {
         sver_exit(0u);
+        return 0;
+    }
+    if (str_eq(line, "/help")) {
+        show_help();
+        return 1;
+    }
+    if (str_eq(line, "/cls")) {
+        (void)sver_terminal_write_mode(g_window, TERM_ID, sver_cstr(""),
+                                       SVER_TERMINAL_CLEAR);
+        return 1;
+    }
+    if (str_eq(line, "/retry")) {
+        if (!g_have_last) {
+            write_str("[no message to retry]\n\n");
+            return 1;
+        }
+        write_str("[retry]\n");
+        reply(g_last);
+        return 1;
     }
     if (str_eq(line, "/reset")) {
         reset_chat((const char *)0);
         write_str("[conversation cleared]\n\n");
-        return;
+        show_status(0);
+        return 1;
     }
     if (str_eq(line, "/greedy")) {
         g_greedy = !g_greedy;
         put_greedy_state();
-        return;
+        return 1;
     }
+    remember_message(line, len);
     reply(line);
+    return 1;
 }
 
 int main(void) {
@@ -199,7 +294,8 @@ int main(void) {
     write_str("USTM-1 is a 155,472-parameter toy tsundere language model.\n");
     write_str("It runs wholly on the guest CPU and can be wrong.\n");
     write_str("Type a message and press Enter. Esc stops a reply.\n");
-    write_str("Commands: /reset, /greedy, /quit.\n\n");
+    write_str("Commands: /help, /cls, /retry, /reset, /greedy, /quit.\n\n");
+    write_prompt();
 
     show_status(0);
 
@@ -211,7 +307,9 @@ int main(void) {
             uint32_t len = sver_terminal_read(g_window, TERM_ID, line,
                                               (uint32_t)sizeof(line));
             if (!sver_is_error(len)) {
-                handle_line(line, len);
+                if (handle_line(line, len)) {
+                    write_prompt();
+                }
                 changed = 1;
             }
         }
@@ -231,7 +329,9 @@ int main(void) {
                 uint32_t len = sver_terminal_read(g_window, TERM_ID, line,
                                                   (uint32_t)sizeof(line));
                 if (!sver_is_error(len)) {
-                    handle_line(line, len);
+                    if (handle_line(line, len)) {
+                        write_prompt();
+                    }
                     changed = 1;
                 }
             }

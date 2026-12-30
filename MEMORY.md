@@ -216,9 +216,10 @@ as the change that makes a note stale.
   `codegen-units = 1` measured 5-8% slower on both loops and was dropped.
   USTM-1 token speed was not re-measured after the pass. A guest probe
   (`tmp/ustm-probe`, built from `tmp/ustm-probe/probe.c`) runs the four
-  reference prompts. On the current interpreter the original app takes about
-  297 ms per token; the fixed-point copy in `programs/c/ustm-chat-fp/` takes
-  about 37 ms per token (about 27 tokens/s) and keeps the four greedy replies.
+  reference prompts. On the current interpreter the float reference app takes
+  about 297 ms per token; the fixed-point main app in `programs/c/ustm-chat/`
+  takes about 37 ms per token (about 27 tokens/s) and keeps the four greedy
+  replies.
   The probe's guest ms values come from `sver_clock_millis`, and the runner
   waits until `--time-limit` after the app exits, so use a short limit.
 
