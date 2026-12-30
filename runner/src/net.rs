@@ -102,7 +102,7 @@ fn worker(shared: Shared, host: String, port: u16) {
     let mut pending: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
     loop {
-        let can_read = {
+        let room = {
             let mut conn = TcpNet::lock(&shared);
             if conn.closed {
                 let _ = stream.shutdown(Shutdown::Both);
@@ -112,7 +112,7 @@ fn worker(shared: Shared, host: String, port: u16) {
                 let take = conn.tx.len().min(16 * 1024);
                 pending.extend(conn.tx.drain(..take));
             }
-            conn.rx.len() < NET_BUFFER
+            NET_BUFFER - conn.rx.len()
         };
         if !pending.is_empty() {
             match (&stream).write(&pending) {
@@ -137,8 +137,9 @@ fn worker(shared: Shared, host: String, port: u16) {
                 }
             }
         }
-        if can_read {
-            match (&stream).read(&mut buffer) {
+        if room > 0 {
+            let take = room.min(buffer.len());
+            match (&stream).read(&mut buffer[..take]) {
                 Ok(0) => {
                     let mut conn = TcpNet::lock(&shared);
                     conn.eof = true;
@@ -148,8 +149,7 @@ fn worker(shared: Shared, host: String, port: u16) {
                 }
                 Ok(count) => {
                     let mut conn = TcpNet::lock(&shared);
-                    let room = NET_BUFFER.saturating_sub(conn.rx.len());
-                    for &byte in &buffer[..count.min(room)] {
+                    for &byte in &buffer[..count] {
                         conn.rx.push_back(byte);
                     }
                 }
@@ -291,6 +291,54 @@ mod tests {
             }
         }
         assert_eq!(&buffer[..got], b"ping");
+        net.close(handle).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn slow_reader_gets_every_byte_when_buffer_is_full() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sent: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let expected = sent.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&sent).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(Duration::from_millis(100));
+        });
+        let mut net = TcpNet::new();
+        let handle = net.open("127.0.0.1", port).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = net.state(handle).unwrap();
+            if status.open {
+                break;
+            }
+            assert!(!status.error, "connect failed");
+            assert!(std::time::Instant::now() < deadline, "connect timeout");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Fill the receive buffer while the app is busy, then read in small
+        // pieces, as Archaic does while it decodes a picture.
+        thread::sleep(Duration::from_millis(200));
+        let mut got: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut eof = false;
+        while !eof {
+            assert!(std::time::Instant::now() < deadline, "read timeout");
+            let count = net.recv(handle, &mut buffer).unwrap();
+            if count > 0 {
+                got.extend_from_slice(&buffer[..count]);
+                thread::sleep(Duration::from_millis(2));
+            } else if net.state(handle).unwrap().eof {
+                eof = true;
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(got.len(), expected.len());
+        assert!(got == expected, "received bytes differ from sent bytes");
         net.close(handle).unwrap();
         server.join().unwrap();
     }
