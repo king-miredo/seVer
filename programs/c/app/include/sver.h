@@ -11,5 +11,6 @@
 #include "sver_file.h"
 #include "sver_net.h"
 #include "sver_mem.h"
+#include "sver_heap.h"
 
 #endif

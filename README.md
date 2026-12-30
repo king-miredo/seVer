@@ -471,9 +471,10 @@ decoding), `sver_draw.h` (draw list builder), `sver_file.h` (file calls) and
 - `include/sver_syscall.h` defines `sver_str`, a pointer and byte length.
 - `app_crt0.S` sets a 256 KiB stack in `.bss`, clears `.bss`, calls `main` and
 exits through system call 1 with the return value of `main`.
-- `app_support.c` has `sver_cstr`, `strlen`, `memset`, `memcpy`, `memmove` and
-`memcmp`.
-- `sver_mem.h` has the heap syscalls `sver_mem_get_size` and `sver_mem_set_size`.
+- `app_support.c` has `sver_cstr`, `strlen`, `memset`, `memcpy`, `memmove`,
+`memcmp` and the heap allocator `malloc`, `calloc`, `realloc` and `free`.
+- `sver_mem.h` has the heap syscalls `sver_mem_get_size` and `sver_mem_set_size`;
+`sver_heap.h` declares the standard heap functions built on them.
 
 The headers use `apps/app.ld`, so the ELF loads at `0x40000000`. The app folder
 has a `manifest` and a `Makefile`; the target is a C app. Do not include
@@ -514,6 +515,18 @@ make -C programs/c/mem-app
 mkdir -p /tmp/sver-c-apps
 ./target/release/sver app install --folder /tmp/sver-c-apps programs/c/mem-app
 ./target/release/sver --folder /tmp/sver-c-apps --run mem-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The example `programs/c/malloc-app/` uses `malloc`, `calloc`, `realloc` and
+`free`. It runs a self test on start, prints `malloc-app: ok` or
+`malloc-app: FAIL` to the console, and has buttons to allocate, reallocate and
+free a block. Build and install it:
+
+```sh
+make -C programs/c/malloc-app
+mkdir -p /tmp/sver-c-apps
+./target/release/sver app install --folder /tmp/sver-c-apps programs/c/malloc-app
+./target/release/sver --folder /tmp/sver-c-apps --run malloc-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is

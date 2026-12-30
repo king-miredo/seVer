@@ -1,0 +1,3 @@
+name=C Malloc
+entry=malloc.elf
+category=tool

@@ -95,6 +95,13 @@ as the change that makes a note stale.
   back on out-of-memory. USTM-1 weights and state fit the 16 MiB image; the
   default app stack is 256 KiB in `.bss.stack` (`sdk/src/lib.rs`,
   `programs/c/app/app_crt0.S`).
+- C heap allocator in `programs/c/app/app_support.c` (`sver_heap.h`): blocks
+  in address order with split and merge, 16-byte alignment, grows the heap
+  with `sver_mem_set_size` only as needed, and does not shrink on free.
+  `heap_sync` tracks direct `mem_set_size` growth; direct shrink under live
+  blocks is not supported. Example `programs/c/malloc-app` self-tests and
+  prints `malloc-app: ok` to the console; verify under Xvfb with `--run
+  malloc-app`.
 - Host libgcc is not usable from C apps: the ilp32 archive is `rv32imac` and
   uses compressed instructions (seen as a trap with `scause=0` and an even
   `stval`) and A atomics (`lr.w`/`sc.w`). Do not link `-lgcc`; use
