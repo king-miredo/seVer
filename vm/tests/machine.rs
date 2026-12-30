@@ -1524,6 +1524,61 @@ fn draw_fill_respects_clips_and_surface_bounds() {
 }
 
 #[test]
+fn draw_invert_flips_pixels_inside_clips_and_bounds() {
+    let mut machine = draw_machine(8, 4);
+    // Fill all pixels with level 3, then invert a rectangle cut by one clip.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(draw::op::FILL, &[0, 0, 8, 4, 3]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    let mut words = draw_header(0, &[(1, 0, 3, 2)]);
+    words.extend(op_bytes(draw::op::INVERT, &[0, 0, 8, 4]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    for y in 0..4 {
+        for x in 0..8 {
+            let inside = (1..4).contains(&x) && y < 2;
+            let expected = if inside { 12 } else { 3 };
+            assert_eq!(gray(&machine, x, y), expected, "at ({x}, {y})");
+        }
+    }
+
+    // With no clip, an inverted rectangle cut by the surface bounds.
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(
+        draw::op::INVERT,
+        &[(-2i32) as u32, (2i32) as u32, 4, 4],
+    ));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(gray(&machine, 0, 1), 3);
+    assert_eq!(gray(&machine, 1, 2), 12);
+    assert_eq!(gray(&machine, 0, 2), 12);
+    assert_eq!(gray(&machine, 0, 3), 12);
+    assert_eq!(gray(&machine, 1, 3), 12);
+    assert_eq!(gray(&machine, 2, 2), 3);
+
+    // Color mode: each pixel becomes the XOR with 0x00FFFFFF.
+    let mut machine = draw_machine(4, 2);
+    machine
+        .bus
+        .write32(DISPLAY_MODE, DISPLAY_MODE_COLOR)
+        .unwrap();
+    let mut words = draw_header(0, &[]);
+    words.extend(op_bytes(
+        draw::op::FILL,
+        &[0, 0, 4, 2, draw::rgb(0x12, 0x34, 0x56)],
+    ));
+    words.extend(op_bytes(draw::op::INVERT, &[1, 0, 2, 2]));
+    words.extend(op_bytes(draw::op::END, &[]));
+    assert_eq!(draw_submit(&mut machine, &words), 0);
+    assert_eq!(color(&machine, 0, 0), 0x0012_3456);
+    assert_eq!(color(&machine, 1, 0), 0x00ed_cba9);
+    assert_eq!(color(&machine, 2, 1), 0x00ed_cba9);
+    assert_eq!(color(&machine, 3, 1), 0x0012_3456);
+}
+
+#[test]
 fn draw_colors_follow_mode_and_ramp() {
     let mut machine = draw_machine(8, 4);
     // Gray mode: a logical RGB color becomes the nearest ramp level.

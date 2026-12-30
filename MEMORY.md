@@ -372,7 +372,11 @@ as the change that makes a note stale.
   source handle against the caller's window table (handle 0 is allowed);
   the VM `DrawEngine::validate` checks structure, sizes, colors, offsets and
   bounds before any pixel changes. Bad lists return a `draw::status` code
-  and the app keeps running. Engine tests cover the bad-list cases.
+  and the app keeps running. Engine tests cover the bad-list cases. Opcode 8
+  `INVERT` (6 words: x, y, w, h) flips pixels in place: gray level `^ 0x0f`
+  (same as `15 - level`), color RGB `^ 0x00FFFFFF`, cut by clips and surface
+  bounds. The Rust SDK and C `sver_draw.h` have helpers; Archaic's `g_invert`
+  uses it for pressed and Live buttons.
 - `MANIFEST_MAX` is 512 bytes. The kernel app table entry is 108 bytes
   (`[id_len, name_len, id, name, pad, perm]`); `UI_APP_TABLE` points to it in
   guest RAM and the host reads it.

@@ -112,8 +112,8 @@ out of the first port.
   `E_SCROLL` from the system; Archaic draws its own scroll bar and gets
   `E_UP`/`E_MOVE`. `g_fill`, `g_invert`, `g_text`, `g_bits`, `g_pix` and
   `g_copy` build draw lists for the window:
-  - `g_fill` and `g_invert` use `FILL` (invert is a fill in the opposite
-    ramp level or bitwise color choice in gray mode).
+  - `g_fill` uses `FILL` and `g_invert` uses `INVERT` (the draw engine flips
+    gray levels 0..15 and XORs RGB colors with `0x00FFFFFF`).
   - `g_text` uses `MASK_BLIT` with 1-bit rows from `font6x13.h`; keep the
     6x13 metrics so page layout matches upstream.
   - `g_bits` (1-bit picture rows) uses `IMAGE_BLIT` format 0 or `MASK_BLIT`
@@ -193,7 +193,8 @@ The first port is in `programs/c/archaic/`. It builds with
 `make -C programs/c/archaic`. Verified under Xvfb against WRP 4.16.0 on
 `127.0.0.1:8080` with a Brave backend:
 
-- the WRP form draws in gray and color modes;
+- the WRP form draws in gray and color modes; the inverted Live button
+  shows its `Lv` label in white on black with the draw engine `INVERT` op;
 - typing `https://example.com` and pressing Return loads the page picture;
 - tall pages load slices; Page Down scrolls with `COPY` and fetches the
   new slice;
@@ -215,13 +216,10 @@ The first port is in `programs/c/archaic/`. It builds with
 
 Known limits of this first unit:
 
-- The draw engine has no invert op. `g_invert` draws a black fill, so a
-  pressed button does not show its label.
 - The WRP address is not saved to a volume file.
 - The network adapter polls with a short `window_wait_event_timeout` wait;
   there is no `select()` wake file.
 - The app is installed by `scripts/build-all-image.sh` when the C cross
   compiler is present.
 
-Next: test back/stop/reload and more picture types, and add an invert op
-to the draw engine so the pressed and Live buttons show their labels.
+Next: test back/stop/reload and more picture types.

@@ -29,8 +29,6 @@ pictures and sends clicks, keys and form data back.
   adapter polls with a short wait.
 - The WRP address is kept in memory for the run. The default is
   `http://127.0.0.1:8080/`; type another address in the address box.
-- The draw engine has no invert op, so an inverted rectangle is drawn as a
-  black fill.
 
 ## Build and run
 

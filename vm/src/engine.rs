@@ -406,6 +406,11 @@ impl DrawEngine {
                         scale, ramp,
                     );
                 }
+                op::INVERT => {
+                    let (x, y, w, h) = rect_fields(&field, 2);
+                    let target = self.target_mut(target_index);
+                    invert_rect(target, mode, &clips, x, y, w, h);
+                }
                 op::END => break,
                 _ => return Err(status::BAD_OP),
             }
@@ -523,6 +528,7 @@ impl DrawEngine {
                 op::LINE => op::LINE_WORDS,
                 op::IMAGE_BLIT => op::IMAGE_BLIT_WORDS,
                 op::END => op::END_WORDS,
+                op::INVERT => op::INVERT_WORDS,
                 _ => return Err(status::BAD_OP),
             } as usize;
             if size != expected || index + size > total_words {
@@ -571,6 +577,7 @@ impl DrawEngine {
                     .ok_or(status::BAD_DATA)?;
                     check_data(buffer.len(), field(6), bytes)?;
                 }
+                op::INVERT => {}
                 op::END => break,
                 _ => return Err(status::BAD_OP),
             }
@@ -757,6 +764,46 @@ fn fill_rect(
         for dy in area.y0..area.y1 {
             for dx in area.x0..area.x1 {
                 put_pixel(surface, mode, dx as usize, dy as usize, pixel);
+            }
+        }
+    }
+}
+
+/// Invert each pixel in a rectangle, cut to the surface and clip list.
+fn invert_rect(
+    surface: &mut Surface,
+    mode: DisplayMode,
+    clips: &[Rect],
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+) {
+    let x0 = x.clamp(0, surface.width as i64);
+    let y0 = y.clamp(0, surface.height as i64);
+    let x1 = (x + w).clamp(0, surface.width as i64);
+    let y1 = (y + h).clamp(0, surface.height as i64);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let rect = Rect {
+        x0: x0 as i32,
+        y0: y0 as i32,
+        x1: x1 as i32,
+        y1: y1 as i32,
+    };
+    for clip in clips {
+        let Some(area) = clip.intersect(rect) else {
+            continue;
+        };
+        for dy in area.y0..area.y1 {
+            for dx in area.x0..area.x1 {
+                let pixel = get_pixel(surface, mode, dx as usize, dy as usize);
+                let inverted = match mode {
+                    DisplayMode::Gray => (pixel ^ 0x0f) & 0x0f,
+                    DisplayMode::Color => pixel ^ 0x00ff_ffff,
+                };
+                put_pixel(surface, mode, dx as usize, dy as usize, inverted);
             }
         }
     }
@@ -1125,6 +1172,10 @@ mod tests {
             ),
             (
                 list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::FILL, 6]),
+                status::BAD_OP,
+            ),
+            (
+                list_bytes(&[LIST_MAGIC, LIST_VERSION, 0, 0, op::INVERT, 7]),
                 status::BAD_OP,
             ),
             (

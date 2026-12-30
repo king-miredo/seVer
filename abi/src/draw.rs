@@ -84,6 +84,7 @@ pub mod op {
     pub const LINE: u32 = 5;
     pub const IMAGE_BLIT: u32 = 6;
     pub const END: u32 = 7;
+    pub const INVERT: u32 = 8;
 
     pub const FILL_WORDS: u32 = 7;
     pub const COPY_WORDS: u32 = 9;
@@ -92,6 +93,7 @@ pub mod op {
     pub const LINE_WORDS: u32 = 7;
     pub const IMAGE_BLIT_WORDS: u32 = 9;
     pub const END_WORDS: u32 = 2;
+    pub const INVERT_WORDS: u32 = 6;
 }
 
 /// Source bitmap formats for `IMAGE_BLIT`.
@@ -175,6 +177,7 @@ mod tests {
         assert_eq!(op::LINE_WORDS, 2 + 5);
         assert_eq!(op::IMAGE_BLIT_WORDS, 2 + 7);
         assert_eq!(op::END_WORDS, 2);
+        assert_eq!(op::INVERT_WORDS, 2 + 4);
         assert_eq!(LIST_MAGIC.to_le_bytes(), *b"SVDL");
     }
 

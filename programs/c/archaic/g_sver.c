@@ -130,6 +130,21 @@ static void emit_fill(int x, int y, int w, int h, uint32_t color) {
     push_fill(x, y, w, h, color);
 }
 
+static void emit_invert(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (!gl_ensure(6u, 0u)) {
+        return;
+    }
+    push_word(8u); /* INVERT */
+    push_word(6u);
+    push_word((uint32_t)x);
+    push_word((uint32_t)y);
+    push_word((uint32_t)w);
+    push_word((uint32_t)h);
+}
+
 /* Pack w pixels of a 1-bit row (high bit leftmost in src) as an LSB-first
    mask row for MASK_BLIT. */
 static void pack_bits(const unsigned char *src, int bpl, int w, int rows, unsigned char *dst) {
@@ -208,8 +223,7 @@ void g_fill(int x, int y, int w, int h, int c) {
 }
 
 void g_invert(int x, int y, int w, int h) {
-    /* The seVer draw engine has no invert op. Draw the opposite fill. */
-    emit_fill(x, y, w, h, black_color());
+    emit_invert(x, y, w, h);
 }
 
 void g_text(int x, int y, char *s, int n, int inv) {

@@ -17,6 +17,7 @@
 #define SVER_DRAW_OP_COPY 2u
 #define SVER_DRAW_OP_TEXT 4u
 #define SVER_DRAW_OP_LINE 5u
+#define SVER_DRAW_OP_INVERT 8u
 
 /* Image source formats for sver_draw_image. */
 #define SVER_IMAGE_GRAY4 0u
@@ -108,6 +109,14 @@ static inline void sver_draw_line(sver_draw_list *list, int32_t x0, int32_t y0,
                                   int32_t x1, int32_t y1, uint32_t color) {
     uint32_t fields[5] = {(uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1, color};
     sver_draw_push_op(list, SVER_DRAW_OP_LINE, fields, 5u);
+}
+
+/* Invert each pixel in the rectangle: gray levels flip 0..15, colors XOR
+   0x00FFFFFF. Clips and surface bounds apply. */
+static inline void sver_draw_invert(sver_draw_list *list, int32_t x, int32_t y,
+                                    uint32_t width, uint32_t height) {
+    uint32_t fields[4] = {(uint32_t)x, (uint32_t)y, width, height};
+    sver_draw_push_op(list, SVER_DRAW_OP_INVERT, fields, 4u);
 }
 
 /* Draw UTF-8 text. A narrow glyph is 8x16 pixels and a wide glyph is 16x16. */

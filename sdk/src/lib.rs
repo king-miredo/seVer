@@ -201,6 +201,12 @@ mod imp {
             );
         }
 
+        /// Invert each pixel in the rectangle. Gray levels flip 0..15;
+        /// colors XOR 0x00FFFFFF. Clips and surface bounds apply.
+        pub fn invert(&mut self, x: i32, y: i32, w: u32, h: u32) {
+            self.push_op(op::INVERT, &[x as u32, y as u32, w, h]);
+        }
+
         fn push_data(&mut self, bytes: &[u8]) -> u32 {
             self.data = (self.data + 3) & !3;
             let offset = DATA_BASE + self.data;

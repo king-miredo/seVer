@@ -73,7 +73,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - **Apps never map a surface or the framebuffer.** An app that needs free-form pixels draws into its own RAM bitmap, then sends one image blit op. The source is the app's own memory; the target is a surface handle the app owns.
 - **Draw lists:** an app builds a command list in its own memory. The header names the target surface and a clip list. The list has a capped length.
 - **Clip list:** every list carries a list of clip rectangles. The engine clips each op to those rectangles.
-- **Ops (basic set):** fill rectangle, copy rectangle, mask blit, text, line, image blit. Nothing more at first.
+- **Ops (basic set):** fill rectangle, copy rectangle, mask blit, text, line, image blit, invert rectangle. Nothing more at first.
 - **Logical colors:** a color in a list is a ramp level (0 to 15) or an RGB value. In gray mode, RGB is reduced to the nearest ramp level. In color mode, a ramp level maps through the ramp. A gray app runs in both modes without changes.
 - **Text:** the machine holds the GNU Unifont JP 16.0.04 ROM: dual-width 8x16 and 16x16 glyphs for the whole BMP, including Japanese kana and kanji. Apps do not carry the font. A text op gives a string, a position, a color and an integer scale.
 - **Submission:** one syscall submits a list. The kernel checks that the target surface belongs to the calling process, and that every `COPY` source surface is handle 0 or another window of the same process. Then it passes the list to the engine. The engine checks bounds again. A bad list returns a status code and draws nothing; the app keeps running.
@@ -105,8 +105,10 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 | `LINE` | 5 | x0, y0, x1, y1, color |
 | `IMAGE_BLIT` | 6 | x, y, w, h, data offset, source format, scale |
 | `END` | 7 | none |
+| `INVERT` | 8 | x, y, w, h |
 
 - `FILL` fills a rectangle with one color.
+- `INVERT` flips each pixel in a rectangle, cut by the clip list and surface bounds. In gray mode a level becomes `15 - level` (the low nibble XOR `0x0f`). In color mode a pixel becomes its RGB XOR `0x00FFFFFF`.
 - `COPY` copies opaque pixels from one surface to another, or within one surface. An overlapping copy in the same surface gives the result of a full copy (no smear). Pixels outside the source surface are skipped.
 - `MASK_BLIT` uses a 1-bit mask. `w` and `h` are the source mask size. Each row is `(w + 7) / 8` bytes. Bit `x % 8` of byte `x / 8` is the bit for column x. A 1 paints the color; a 0 leaves the pixel unchanged. Scale N makes each mask pixel an N x N block, so the drawn size is (w x N) by (h x N) pixels.
 - `TEXT` draws UTF-8 text with the Unifont JP ROM. A narrow glyph is 8x16 pixels and advances 8 pixels; a wide glyph is 16x16 pixels and advances 16 pixels. Scale N makes each glyph pixel an N x N block. There is no wrapping and no newline handling. The caller splits lines. A bad UTF-8 byte becomes the replacement glyph U+FFFD. Code points outside the BMP also use U+FFFD.
