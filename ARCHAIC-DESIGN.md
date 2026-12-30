@@ -197,8 +197,18 @@ The first port is in `programs/c/archaic/`. It builds with
 - typing `https://example.com` and pressing Return loads the page picture;
 - tall pages load slices; Page Down scrolls with `COPY` and fetches the
   new slice;
-- `livework` and the upstream live/drag paths are built, but live updates
-  and drag are not yet checked by hand.
+- live updates work: a tall local page whose JavaScript changes a block
+  every second updates the block without a key or click, and the status
+  line shows `Live 0.6 KB/s`;
+- the first-launch Allow/Deny prompt appears, Allow stores
+  `archaic=network` in the volume `permissions` file and loads the page;
+- an unreachable WRP (`127.0.0.1:9999`) shows the upstream failure box, and
+  typing `127.0.0.1:8080` in that box and pressing Return connects;
+- resizing the window with the host right edge redraws the page at the new
+  width and sends WRP a new picture request;
+- closing the window ends the app and leaves the desktop running.
+- Drag is built but not checked: WRP 4.16.0 on the test host did not put an
+  `lv` item with value 2 in its form, so Archaic's drag path stays off.
 
 Known limits of this first unit:
 
@@ -209,5 +219,5 @@ Known limits of this first unit:
   there is no `select()` wake file.
 - The app is not in `scripts/build-all-image.sh` yet.
 
-Next: check the remaining test-plan items (live updates, drag, resize,
-Allow/Deny prompt, unreachable WRP, close and exit) in small verified units.
+Next: check drag against a WRP that offers `lv=2`, test back/stop/reload and
+more picture types, then add the app to the stock image build list.

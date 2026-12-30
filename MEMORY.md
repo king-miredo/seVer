@@ -428,7 +428,13 @@ as the change that makes a note stale.
   the palette to 16 gray levels with GRAY4, color mode writes RGB32.
 - `programs/c/archaic/` test volume needs `permissions` with
   `archaic=network` to skip the Allow/Deny prompt; a fresh volume tests the
-  prompt.
+  prompt. WRP 4.16.0 on the test host has no `lv` form item with value 2, so
+  Archaic's drag path is off; live updates still work on tall slice pages.
+  Under Xvfb `:99` the 640x360 guest screen is centered at (192,204); the
+  Archaic close box is around (812..828, 204..220). `sver --run` leaves the
+  desktop running after the app exits, so a closed app does not end `sver`.
+  A test build with `-DDEFURL='"http://127.0.0.1:9999/"'` checks the
+  unreachable-WRP box and address recovery.
 
 ## Known disagreements already settled
 
