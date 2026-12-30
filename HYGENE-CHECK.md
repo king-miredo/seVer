@@ -33,7 +33,7 @@ memory. So the check goes by bug class, not by file.
   there is room, never drop".
 - [x] 2. Stack use. Check the kernel boot stack (16 KiB) and runner threads
   for large locals or arrays. Add a cheap size check or debug guard if
-  practical. (No guard added yet; see findings.)
+  practical. (Guard added 2026-12-30; see findings.)
 - [ ] 3. Parsers of untrusted bytes. Manifests, ELF, draw lists, UI channel
   words from apps, theme/SVI1 files, folder/image paths, and Archaic's HTML
   and image decoders. Goal: bad input kills an app or returns an error. It
@@ -118,9 +118,14 @@ No stack bug found. The items checked:
 
 What came out of this check:
 
-- There is no guard that catches a stack overflow. A new large local would
-  corrupt the other stack or `.bss` again, like `73b97dc`. Two cheap
-  options: (a) a compile-time assert on the size of the big kernel types,
-  (b) a stack canary word at the low end of each kernel stack, checked in
-  the timer handler. Option (b) catches any overflow size at low cost.
-  Decision waits for the user.
+- There was no guard that catches a stack overflow. A new large local would
+  corrupt the other stack or `.bss` again, like `73b97dc`. The user agreed
+  to a canary guard. It is in `kernel/src/main.rs`: `STACK_CANARY` sits at
+  the low end of the boot stack and the trap stack; `kernel_main` paints it
+  at boot and `handle_timer` checks it each tick. A changed canary prints
+  `kernel: stack overflow` and halts (1).
+- Limit: the guard runs from the first timer tick on. A stack overflow in
+  early boot, before the timer is on, is not caught.
+- Check: a temporary test build that zeroed the canary after painting it
+  printed `kernel: stack overflow` and exited with code 1 on a volume with
+  apps. The normal build boots with only `kernel: boot` and exit code 0.

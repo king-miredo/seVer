@@ -153,12 +153,16 @@ as the change that makes a note stale.
   `perm=network`). Xvfb check: prompt buttons at root coords Allow `(560, 414)`,
   Deny `(624, 414)`; permissions file lines `net-app=network` (allow) and
   `net-app=` (deny).
-- Kernel boot stack: `BOOT_STACK` is 16 KiB. In `kernel_main` do not build
-  large values as stack temporaries: `window::init()` once did
-  `*table = Table::new()`; `Table` is `[Window; 32]` (532 bytes each,
-  17,024 bytes total), which overflowed the stack. Reset the table in place
-  instead. Kernel stack overflow shows as random corrupt tables or a bad
-  head, not a clean trap.
+- Kernel boot stack: `BOOT_STACK` is 16 KiB; the trap stack is 16 KiB too.
+  In `kernel_main` do not build large values as stack temporaries:
+  `window::init()` once did `*table = Table::new()`; `Table` is
+  `[Window; 32]` (532 bytes each, 17,024 bytes total), which overflowed the
+  stack. Reset the table in place instead. A canary word (`STACK_CANARY`)
+  sits at the low end of each stack: `kernel_main` paints it and
+  `handle_timer` checks it each tick, then prints `kernel: stack overflow`
+  and halts (1). The guard only runs after the first timer tick, so a stack
+  overflow during early boot can still corrupt memory. Check new kernel
+  locals against the 16 KiB stack; a normal frame is under 2 KiB.
 - `scripts/spin-check.sh` is the busy-guest redraw check: it builds a spinning
   test app (`tmp/spin-app`), boots it with Editor in `tmp/spin-vol`, drags the
   Editor title bar with `xdotool` on `${SVER_DISPLAY:-:97}` and fails unless

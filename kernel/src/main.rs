@@ -209,15 +209,54 @@ unsafe impl Sync for StateCell {}
 static STATE: StateCell = StateCell(UnsafeCell::new(State::new()));
 
 /// Aligned kernel stack. The alignment keeps the top 16-byte aligned for calls.
-#[repr(align(16))]
-struct Stack<const N: usize>(#[allow(dead_code)] [u8; N]);
+#[repr(C, align(16))]
+struct Stack<const N: usize>(UnsafeCell<[u8; N]>);
+
+// SAFETY: the kernel has one core. A stack is written by the CPU while it is
+// in use, and the canary word by the kernel with interrupts disabled.
+unsafe impl<const N: usize> Sync for Stack<N> {}
+
+impl<const N: usize> Stack<N> {
+    const fn new() -> Self {
+        Self(UnsafeCell::new([0; N]))
+    }
+
+    /// Address of the first word of the stack, where the canary lives.
+    fn guard(&self) -> *mut u32 {
+        self.0.get().cast::<u32>()
+    }
+}
 
 #[unsafe(link_section = ".bss.stack")]
-static BOOT_STACK: Stack<BOOT_STACK_SIZE> = Stack([0; BOOT_STACK_SIZE]);
+static BOOT_STACK: Stack<BOOT_STACK_SIZE> = Stack::new();
 
 /// Kernel trap stack. Traps from user mode swap to this stack.
 #[unsafe(link_section = ".bss.stack")]
-static TRAP_STACK: Stack<TRAP_STACK_SIZE> = Stack([0; TRAP_STACK_SIZE]);
+static TRAP_STACK: Stack<TRAP_STACK_SIZE> = Stack::new();
+
+/// Canary word at the low end of each kernel stack. The CPU writes it only
+/// when a stack grows past its limit. The timer handler checks it every tick.
+const STACK_CANARY: u32 = 0x5E5E_A5A5;
+
+/// Paint the canary word at the low end of both kernel stacks.
+fn init_stack_guards() {
+    unsafe {
+        core::ptr::write_volatile(BOOT_STACK.guard(), STACK_CANARY);
+        core::ptr::write_volatile(TRAP_STACK.guard(), STACK_CANARY);
+    }
+}
+
+/// Stop the kernel with a clear message when a kernel stack overflowed.
+fn check_stack_guards() {
+    let intact = unsafe {
+        core::ptr::read_volatile(BOOT_STACK.guard()) == STACK_CANARY
+            && core::ptr::read_volatile(TRAP_STACK.guard()) == STACK_CANARY
+    };
+    if !intact {
+        console::write_str("kernel: stack overflow\n");
+        halt(1);
+    }
+}
 
 /// A 4 KiB Sv32 page table.
 #[repr(C, align(4096))]
@@ -439,6 +478,7 @@ fn publish_wake_deadline() {
 
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main() -> ! {
+    init_stack_guards();
     console::write_str("kernel: boot\n");
 
     let handler = trap_entry as *const () as u32;
@@ -690,6 +730,7 @@ fn kill_current(frame: *mut TrapFrame) {
 }
 
 fn handle_timer(frame: *mut TrapFrame) {
+    check_stack_guards();
     let from_idle = {
         let state = unsafe { &mut *STATE.0.get() };
         let current = state.current;
