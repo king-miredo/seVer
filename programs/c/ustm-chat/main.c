@@ -143,14 +143,18 @@ static void save_turn_state(void) {
     g_have_turn = 1;
 }
 
+/* Restore the model state before the turn, but keep the current random
+   state so a retry can sample a different reply. */
 static void restore_turn_state(void) {
     int32_t *kda_s = g_st.kda_s;
     uint32_t *gqa_kv = g_st.gqa_kv;
     int max_seq = g_st.max_seq;
+    uint32_t rng_state = g_st.rng_state;
     g_st = g_turn_st;
     g_st.kda_s = kda_s;
     g_st.gqa_kv = gqa_kv;
     g_st.max_seq = max_seq;
+    g_st.rng_state = rng_state;
     memcpy(kda_s, g_turn_kda, CS_KDA_S_BYTES);
     memcpy(gqa_kv, g_turn_kv, CS_KV_BYTES(max_seq));
 }
