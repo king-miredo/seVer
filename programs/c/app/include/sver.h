@@ -10,5 +10,6 @@
 #include "sver_draw.h"
 #include "sver_file.h"
 #include "sver_net.h"
+#include "sver_mem.h"
 
 #endif

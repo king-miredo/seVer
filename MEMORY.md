@@ -82,9 +82,19 @@ as the change that makes a note stale.
 
 ## C apps and the USTM-1 port
 
-- The user area is 64 pages (256 KiB) per process (`USER_PAGES_PER_PROC` in
-  `kernel/src/main.rs`). USTM-1 needs it: about 100 KiB of weights and 64 KiB
-  of model state. A C app ELF must fit in 256 KiB file and 256 KiB mapped.
+- The user image area is 16 MiB (4096 pages) at `0x4000_0000`–`0x40FF_FFFF`
+  and the heap is 1008 MiB at `0x4100_0000`–`0x7FFF_FFFF` (`USER_IMAGE_SIZE`,
+  `USER_HEAP_BASE` and `USER_HEAP_MAX_SIZE` in `abi/src/lib.rs`). An app ELF
+  must fit in 16 MiB file and the image area. The page table is the only map:
+  leaf tables come from RAM on demand, lazy image pages hold permissions in
+  non-present PTEs, shared read-only pages use software PTE bit 8, and exit
+  walks the tables to free pages and leaf tables. `ram.free` counts leaf table
+  pages too. The shared image cache has 32 slots of 4096 pages each (about
+  640 KiB of kernel BSS). Heap syscalls are 61 (`mem_get_size`) and 62
+  (`mem_set_size`); growth allocates and zeroes all pages at once and rolls
+  back on out-of-memory. USTM-1 weights and state fit the 16 MiB image; the
+  default app stack is 256 KiB in `.bss.stack` (`sdk/src/lib.rs`,
+  `programs/c/app/app_crt0.S`).
 - Host libgcc is not usable from C apps: the ilp32 archive is `rv32imac` and
   uses compressed instructions (seen as a trap with `scause=0` and an even
   `stval`) and A atomics (`lr.w`/`sc.w`). Do not link `-lgcc`; use

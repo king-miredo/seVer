@@ -239,6 +239,16 @@ pub const NET_RECV: u32 = 59;
 /// Close socket descriptor `a0` and free its descriptor and host handle.
 /// Returns 0 or `ERR_BAD_FD`.
 pub const NET_CLOSE: u32 = 60;
+/// Return the current heap size of the calling process in bytes. The heap
+/// starts at `USER_HEAP_BASE` and is empty at process start.
+pub const MEM_GET_SIZE: u32 = 61;
+/// Set the total heap size of the calling process to `a0` bytes. The kernel
+/// rounds the size up to a 4 KiB page, then allocates, zeroes and maps all
+/// pages of the new heap range with read and write permission. Shrinking
+/// frees the pages above the new size. On failure the old size and mappings
+/// stay unchanged. Returns the rounded size, `ERR_BAD_COMMAND` when the size
+/// is larger than `USER_HEAP_MAX_SIZE`, or `ERR_NO_SPACE` when RAM runs out.
+pub const MEM_SET_SIZE: u32 = 62;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -959,6 +969,19 @@ pub fn net_recv(fd: u32, buf: &mut [u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn net_close(fd: u32) -> u32 {
     call(NET_CLOSE, fd, 0, 0, 0)
+}
+
+/// Return the current heap size of the calling process in bytes.
+#[cfg(target_arch = "riscv32")]
+pub fn mem_get_size() -> u32 {
+    call(MEM_GET_SIZE, 0, 0, 0, 0)
+}
+
+/// Set the heap size of the calling process to `bytes`. Returns the rounded
+/// size or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn mem_set_size(bytes: u32) -> u32 {
+    call(MEM_SET_SIZE, bytes, 0, 0, 0)
 }
 
 /// Apply a 16-word theme descriptor and a theme folder id. Returns 0 or an

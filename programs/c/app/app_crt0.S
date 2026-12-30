@@ -5,7 +5,7 @@
     .section .bss.stack, "aw", @nobits
     .align 4
 stack_bottom:
-    .space 16384
+    .space 262144
 stack_top:
 
     .section .text.entry, "ax", @progbits

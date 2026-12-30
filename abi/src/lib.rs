@@ -14,6 +14,13 @@ pub const DEVICE_WINDOW_SIZE: u32 = 0x4000_0000;
 pub const USER_SPACE_BASE: u32 = 0x4000_0000;
 /// Size of user space in bytes: 1 GB.
 pub const USER_SPACE_SIZE: u32 = 0x4000_0000;
+/// User image area: `0x4000_0000`–`0x40FF_FFFF` (16 MiB). Holds the ELF
+/// image, BSS and stack.
+pub const USER_IMAGE_SIZE: u32 = 16 * 1024 * 1024;
+/// User heap base: `0x4100_0000`, right after the image area.
+pub const USER_HEAP_BASE: u32 = USER_SPACE_BASE + USER_IMAGE_SIZE;
+/// Largest heap size in bytes: 1008 MiB, the rest of user space.
+pub const USER_HEAP_MAX_SIZE: u32 = USER_SPACE_SIZE - USER_IMAGE_SIZE;
 /// Kernel area: `0x8000_0000`–`0xFFFF_FFFF` (2 GB). Identity map of RAM.
 pub const KERNEL_BASE: u32 = 0x8000_0000;
 /// Size of the kernel area in bytes: 2 GB.
@@ -323,6 +330,19 @@ mod tests {
     }
 
     #[test]
+    fn user_image_and_heap_fit_user_space() {
+        assert_eq!(USER_IMAGE_SIZE, 16 * 1024 * 1024);
+        assert_eq!(USER_HEAP_BASE, 0x4100_0000);
+        assert_eq!(USER_HEAP_MAX_SIZE, 1008 * 1024 * 1024);
+        assert_eq!(
+            USER_HEAP_BASE + USER_HEAP_MAX_SIZE,
+            USER_SPACE_BASE + USER_SPACE_SIZE
+        );
+        assert_eq!(USER_IMAGE_SIZE % SUPERPAGE_SIZE, 0);
+        assert_eq!(USER_HEAP_BASE % SUPERPAGE_SIZE, 0);
+    }
+
+    #[test]
     fn root_entries_match_the_three_regions() {
         assert_eq!(
             DEVICE_ROOT_ENTRIES.end * SUPERPAGE_SIZE as usize,
@@ -448,6 +468,8 @@ mod tests {
         assert_eq!(NET_SEND, 58);
         assert_eq!(NET_RECV, 59);
         assert_eq!(NET_CLOSE, 60);
+        assert_eq!(MEM_GET_SIZE, 61);
+        assert_eq!(MEM_SET_SIZE, 62);
         assert_eq!(WINDOW_EVENT_RESIZE, 11);
         assert_eq!(WINDOW_EVENT_INPUT, 12);
         assert_eq!(FILE_OPEN, 8);

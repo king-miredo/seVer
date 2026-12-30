@@ -53,8 +53,8 @@ mod imp {
         }
     }
 
-    /// Size of the app stack in bytes.
-    pub const STACK_SIZE: usize = 16 * 1024;
+    /// Size of the app stack in bytes: 256 KiB. Pages stay lazy until use.
+    pub const STACK_SIZE: usize = 256 * 1024;
 
     /// Draw list buffer: 8 KiB of words. The first 4 KiB hold the header and ops,
     /// the rest holds text data referenced by byte offset.

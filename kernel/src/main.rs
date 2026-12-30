@@ -2,8 +2,8 @@
 //!
 //! The VM loads this flat binary at `0x8000_0000` and starts in supervisor
 //! mode. The kernel builds one Sv32 page table per process slot, maps each
-//! process to a private 256 KiB user area at `0x4000_0000`, and enters user
-//! mode. At boot it scans app folders in `<volume>/apps` through the manifest
+//! process to a private 16 MiB image area at `0x4000_0000` and a heap at
+//! `0x4100_0000`, and enters user mode. At boot it scans app folders in `<volume>/apps` through the manifest
 //! and ELF loader in `apps.rs`, publishes an app table to the host UI service,
 //! and enters an idle loop in supervisor mode. The host sends app launch
 //! events; the kernel starts a new process for each one. On each timer
@@ -31,7 +31,7 @@ use sver_abi::syscall::{
     DISPLAY_SET_GEOMETRY, DISPLAY_SET_MODE, DISPLAY_SET_RAMP, DRAW_SUBMIT, ERR_BAD_BUFFER,
     ERR_BAD_NUMBER, EXIT, FILE_CLOSE, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_PATH,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
-    NET_CLOSE, NET_OPEN, NET_RECV, NET_SEND, NET_STATE,
+    MEM_GET_SIZE, MEM_SET_SIZE, NET_CLOSE, NET_OPEN, NET_RECV, NET_SEND, NET_STATE,
     TERMINAL_READ, TERMINAL_WRITE, THEME_PREVIEW, THEME_SET,
     WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
@@ -62,12 +62,6 @@ pub(crate) const MAX_PROCS: usize = 32;
 
 /// Size of one user page.
 const USER_PAGE_SIZE: usize = 4096;
-
-/// User pages mapped for one process: 256 KiB.
-const USER_PAGES_PER_PROC: usize = 64;
-
-/// Size of the user address area for one process.
-const USER_AREA_SIZE: usize = USER_PAGES_PER_PROC * USER_PAGE_SIZE;
 
 /// Instructions between timer interrupts.
 const TIMER_INTERVAL: u32 = 50_000;
@@ -142,6 +136,8 @@ struct Process {
     wait_pid_ptr: u32,
     /// Shared image cache slot for read-only pages, or `NO_IMAGE_CACHE`.
     image_cache: u8,
+    /// Current heap size in bytes. It is a multiple of `USER_PAGE_SIZE`.
+    heap_size: u32,
     fds: [u32; files::MAX_FDS],
     sockets: [u32; net::MAX_SOCKETS],
     arg: [u8; APP_ARG_MAX],
@@ -171,6 +167,7 @@ impl Process {
             exit_overflow: 0,
             wait_pid_ptr: 0,
             image_cache: NO_IMAGE_CACHE,
+            heap_size: 0,
             fds: [0; files::MAX_FDS],
             sockets: [0; net::MAX_SOCKETS],
             arg: [0; APP_ARG_MAX],
@@ -903,6 +900,8 @@ fn handle_syscall(frame: *mut TrapFrame) {
         NET_SEND => net::send(current, root_pa(state, current), arg0, arg1, arg2),
         NET_RECV => net::recv(current, root_pa(state, current), arg0, arg1, arg2),
         NET_CLOSE => net::close(current, arg0),
+        MEM_GET_SIZE => apps::mem_get_size(current),
+        MEM_SET_SIZE => apps::mem_set_size(current, arg0),
         APP_LAUNCH => apps::launch_user(
             current,
             root_pa(state, current),

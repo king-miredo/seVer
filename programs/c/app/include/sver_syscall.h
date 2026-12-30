@@ -94,6 +94,8 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_NET_SEND           58u
 #define SVER_SYSCALL_NET_RECV           59u
 #define SVER_SYSCALL_NET_CLOSE          60u
+#define SVER_SYSCALL_MEM_GET_SIZE       61u
+#define SVER_SYSCALL_MEM_SET_SIZE       62u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu

@@ -58,6 +58,8 @@ Design memory map:
 
 - `0x0000_0000`–`0x3FFF_FFFF`: device window (1 GB). Supervisor-only, the same in every address space.
 - `0x4000_0000`–`0x7FFF_FFFF`: user space (1 GB). Private per process.
+  - `0x4000_0000`–`0x40FF_FFFF`: image area (16 MiB): ELF image, BSS and a 256 KiB lazy stack.
+  - `0x4100_0000`–`0x7FFF_FFFF`: heap (1008 MiB), grown and shrunk with the memory syscalls.
 - `0x8000_0000`–`0xFFFF_FFFF`: kernel area (2 GB). Identity map of RAM. Default RAM is 16 MB, target 1 GB, hard max 2 GB.
 
 Device map:
@@ -467,10 +469,11 @@ errors and event numbers), `sver_app.h` (console, process, launch, display),
 decoding), `sver_draw.h` (draw list builder), `sver_file.h` (file calls) and
 `sver_net.h` (TCP socket calls).
 - `include/sver_syscall.h` defines `sver_str`, a pointer and byte length.
-- `app_crt0.S` sets a 16 KiB stack in `.bss`, clears `.bss`, calls `main` and
+- `app_crt0.S` sets a 256 KiB stack in `.bss`, clears `.bss`, calls `main` and
 exits through system call 1 with the return value of `main`.
 - `app_support.c` has `sver_cstr`, `strlen`, `memset`, `memcpy`, `memmove` and
 `memcmp`.
+- `sver_mem.h` has the heap syscalls `sver_mem_get_size` and `sver_mem_set_size`.
 
 The headers use `apps/app.ld`, so the ELF loads at `0x40000000`. The app folder
 has a `manifest` and a `Makefile`; the target is a C app. Do not include
@@ -502,6 +505,17 @@ mkdir -p /tmp/sver-c-apps
 ./target/release/sver --folder /tmp/sver-c-apps --run net-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
+The example `programs/c/mem-app/` grows and shrinks the process heap with the
+memory syscalls, checks read and write access to the new memory, and logs each
+change. Build and install it:
+
+```sh
+make -C programs/c/mem-app
+mkdir -p /tmp/sver-c-apps
+./target/release/sver app install --folder /tmp/sver-c-apps programs/c/mem-app
+./target/release/sver --folder /tmp/sver-c-apps --run mem-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
 The Makefile uses RV32IM and does not link libgcc: the host libgcc archive is
 `rv32imac` and uses compressed instructions and A atomics that the VM does not
 run. After RVC lands (plan step 18), C flags use RV32IMC; libgcc still uses A,
@@ -510,8 +524,9 @@ as `programs/c/ustm-chat/softfloat.c` does.
 
 `programs/c/ustm-chat/` is the USTM-1 Chat app: a 155,472-parameter language
 model in a terminal window. `programs/c/ustm-chat-fp/` is a copy for the
-fixed-point speed experiment. Both need the 256 KiB user area because their
-weights and state do not fit in 128 KiB. `scripts/build-all-image.sh` builds
+fixed-point speed experiment. Both first needed the user area raised to
+256 KiB because their weights and state did not fit in 128 KiB; they now run
+in the 16 MiB image area. `scripts/build-all-image.sh` builds
 both with `make` when the RISC-V cross compiler is installed; without the
 compiler the script skips C apps and still makes the image. See
 `programs/c/ustm-chat/README.md` for controls and speed.
