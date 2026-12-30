@@ -431,6 +431,90 @@ use super::*;
     }
 
     #[test]
+    fn resize_adjusts_terminal_text_area_list_and_scroll_view() {
+        let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 300, 160, 0);
+        assert_ne!(handle, 0);
+        let anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
+        let set = |machine: &mut sver_vm::Machine,
+                   ui: &mut UiService,
+                   index: u32,
+                   kind: u32,
+                   id: u32,
+                   y: u16,
+                   h: u16| {
+            control_request(
+                machine,
+                request_addr,
+                index,
+                handle,
+                kind,
+                id,
+                8,
+                y,
+                200,
+                h,
+                0,
+                0,
+                0,
+                anchors,
+            );
+            let _ = ui.service(&mut machine.bus, 0);
+        };
+        set(&mut machine, &mut ui, 1, control_kind::TERMINAL, 1, 8, 50);
+        set(&mut machine, &mut ui, 2, control_kind::TEXT_AREA, 2, 8, 50);
+        set(&mut machine, &mut ui, 3, control_kind::LIST, 3, 8, 50);
+        set(&mut machine, &mut ui, 4, control_kind::SCROLL_AREA, 4, 8, 50);
+        let mut terminal = TerminalState::new(handle, 1);
+        terminal.output = (0..12).map(|i| format!("l{i}\n")).collect::<String>().into_bytes();
+        terminal.follow = true;
+        adjust_terminal_scroll(&mut terminal, text_area_rows(50), text_area_cols(200));
+        assert_eq!(terminal.top_line, 10);
+        ui.terminals.push(terminal);
+        let text = (0..10).map(|i| format!("L{i}\n")).collect::<String>().into_bytes();
+        let mut area = TextAreaState {
+            window: handle,
+            control: 2,
+            caret: text.len(),
+            anchor: text.len(),
+            top_line: 7,
+            text,
+        };
+        adjust_text_area_scroll(&mut area, text_area_rows(50), text_area_cols(200));
+        assert_eq!(area.top_line, 8);
+        ui.text_areas.push(area);
+        let mut list = ListItems {
+            window: handle,
+            control: 3,
+            items: (0..10).map(|i| format!("item {i}").into_bytes()).collect(),
+            selected: 9,
+            top: 0,
+        };
+        adjust_list_scroll(&mut list, list_visible_rows(50));
+        assert_eq!(list.top, 7);
+        ui.lists.push(list);
+        ui.scrolls.push(ScrollAreaState {
+            window: handle,
+            control: 4,
+            content_h: 100,
+            top: 50,
+        });
+        // Growing the client by 60 px grows every anchored control.
+        ui.apply_client_size(&mut machine.bus, event_addr, 0, 40, 40, 300, 220);
+        assert_eq!(ui.terminals[0].top_line, 7);
+        assert_eq!(ui.terminals[0].follow, true);
+        assert_eq!(ui.text_areas[0].top_line, 5);
+        assert_eq!(ui.lists[0].top, 4);
+        assert_eq!(ui.scrolls[0].top, 0);
+        // Shrinking returns to the bottom and keeps the list selection in view.
+        ui.apply_client_size(&mut machine.bus, event_addr, 0, 40, 40, 300, 160);
+        assert_eq!(ui.terminals[0].top_line, 10);
+        assert_eq!(ui.text_areas[0].top_line, 8);
+        assert_eq!(ui.lists[0].top, 7);
+        assert_eq!(ui.scrolls[0].top, 0);
+    }
+
+    #[test]
     fn service_slider_requests_click_and_snapshot() {
         let (mut machine, request_addr, event_addr, mut ui) = test_machine();
         let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);

@@ -802,16 +802,16 @@ argument or `notes.txt`. Files uses system controls: a path label, a
 list, `Open`, `Up`, `New` and `Delete` buttons and a status label. Up/Down or
 a click selects, Enter or `Open` opens a folder or a file in Editor,
 Backspace or `Up` goes up, `n` or `New` creates `new.txt` (or `newN.txt`), and
-Delete or `Delete` deletes a file. Shell uses a text area for output and a text field for the command line.
-Click the command field, type a command and press Enter. The prompt shows
+Delete or `Delete` deletes a file. Shell uses a terminal control that fills the window.
+Click the terminal, type a command and press Enter. The prompt shows
 the current folder (`/>` at the root). Commands: `help`, `ls [dir]`,
 `cd [dir]`, `cat <file>`, `edit <file>`, `files`, `run <app> [arg]`,
 `rm <file>`, `echo <text>`, `clear` and `exit`. Paths resolve against the
 current folder; `.` and `..` work. `edit`, `files` and `run` start the app,
 wait until it exits, and print `app exited with code N` when the code is not
-0. The output shows the last 15 lines. When all windows are closed, the
-desktop stays open with the task bar, and the `seVer` menu can start apps
-again. A failed app launch prints `kernel: app launch failed`.
+0. The terminal scrolls back through earlier output. When all windows are
+closed, the desktop stays open with the task bar, and the `seVer` menu can
+start apps again. A failed app launch prints `kernel: app launch failed`.
 
 On a HiDPI screen, set `scale=2` in the volume `settings` file, use the
 `Scale` field in Settings, or add `--scale 2` (or another scale from 1 to 8)

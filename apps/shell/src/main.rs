@@ -11,14 +11,17 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::file::{FILE_LIST_HEADER_BYTES, list_entry_bytes};
 use sver_sdk::abi::syscall::{self, ERR_BAD_PATH, ERR_NOT_FOUND, ERR_TOO_SMALL, is_error};
+use sver_sdk::abi::ui::anchor;
 use sver_sdk::abi::ui::control_kind::TERMINAL;
 use sver_sdk::abi::ui::{TERMINAL_LINE_MAX, terminal_mode};
-use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 440;
 const WIN_H: u16 = 272;
+const MIN_W: u16 = 240;
+const MIN_H: u16 = 140;
 const TERM_ID: u32 = 1;
 const TERM_W: u16 = 432;
 const TERM_H: u16 = 264;
@@ -470,6 +473,12 @@ impl Shell {
     }
 }
 
+fn draw_background(list: &mut DrawList, handle: u32, width: u32, height: u32) -> bool {
+    list.begin(handle);
+    list.fill(0, 0, width, height, gray(15));
+    list.submit().is_ok()
+}
+
 static SHELL: StaticCell<Shell> = StaticCell::new(Shell::new());
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
@@ -477,24 +486,26 @@ static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]
 pub extern "C" fn sver_main() -> ! {
     let shell = unsafe { &mut *SHELL.get() };
     let mut list = DrawList::new(unsafe { &mut *LIST_BUF.get() });
-    let window = match Window::create(WIN_W, WIN_H, b"Shell") {
+    let window = match Window::create_resizable(WIN_W, WIN_H, MIN_W, MIN_H, b"Shell") {
         Ok(window) => window,
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
     shell.window = handle;
-    // One terminal control fills the window.
+    // One anchored terminal control fills the window.
+    let anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
     if window
-        .control_set(TERMINAL, TERM_ID, 4, 4, TERM_W, TERM_H, b"type a command")
+        .control_set_desc(
+            ControlDesc::anchored(TERMINAL, TERM_ID, 4, 4, TERM_W, TERM_H, anchors),
+            b"type a command",
+        )
         .is_err()
     {
         syscall::exit(1);
     }
     let _ = window.control_focus(TERM_ID);
     // Draw the window background once; the host draws the control.
-    list.begin(handle);
-    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
-    if list.submit().is_err() {
+    if !draw_background(&mut list, handle, WIN_W as u32, WIN_H as u32) {
         syscall::exit(1);
     }
     shell.line(b"seVer shell. Type help.");
@@ -513,6 +524,12 @@ pub extern "C" fn sver_main() -> ! {
                         shell.command(&window);
                         changed = true;
                     }
+                }
+                Ok(Some(Event::Resize { width, height })) => {
+                    if !draw_background(&mut list, handle, width, height) {
+                        syscall::exit(1);
+                    }
+                    changed = true;
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,

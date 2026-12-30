@@ -117,9 +117,52 @@ impl UiService {
         };
         if old_cw != cw || old_ch != ch {
             bus.ui_resize_surface(handle, cw, ch);
+            self.adjust_scrolls_after_resize(handle);
             push_event(bus, event_addr, handle, [WINDOW_EVENT_RESIZE, cw, ch, 0]);
         }
         self.dirty = true;
+    }
+
+    /// Keep terminal, text area, list and scroll area views valid after a
+    /// client resize changed their visible size.
+    fn adjust_scrolls_after_resize(&mut self, handle: u32) {
+        let Some(index) = self.find_window(handle) else {
+            return;
+        };
+        let window = &self.windows[index];
+        for terminal in self.terminals.iter_mut().filter(|t| t.window == handle) {
+            if let Some(slot) = find_control(window, terminal.control) {
+                let control = &window.controls[slot];
+                adjust_terminal_scroll(
+                    terminal,
+                    text_area_rows(control.h),
+                    text_area_cols(control.w),
+                );
+            }
+        }
+        for area in self.text_areas.iter_mut().filter(|a| a.window == handle) {
+            if let Some(slot) = find_control(window, area.control) {
+                let control = &window.controls[slot];
+                adjust_text_area_scroll(
+                    area,
+                    text_area_rows(control.h),
+                    text_area_cols(control.w),
+                );
+            }
+        }
+        for list in self.lists.iter_mut().filter(|l| l.window == handle) {
+            if let Some(slot) = find_control(window, list.control) {
+                let control = &window.controls[slot];
+                adjust_list_scroll(list, list_visible_rows(control.h));
+            }
+        }
+        for state in self.scrolls.iter_mut().filter(|s| s.window == handle) {
+            if let Some(slot) = find_control(window, state.control) {
+                let control = &window.controls[slot];
+                let max_top = state.content_h.saturating_sub(scroll_view_h(control.h));
+                state.top = state.top.min(max_top);
+            }
+        }
     }
 
     pub(super) fn  focus_window(&mut self, index: usize) {

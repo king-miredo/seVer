@@ -11,14 +11,16 @@
 
 #define WIN_W 480
 #define WIN_H 320
+#define MIN_W 380
+#define MIN_H 200
 #define TERM_ID 1
 #define STATUS_H 22
-#define STATUS_Y (WIN_H - STATUS_H)
-#define TERM_H (WIN_H - 8 - STATUS_H - 4)
 #define MAX_STEPS 48
 #define SEED 0xCAFEBABEu
 
 static uint32_t g_window;
+static int g_win_w = WIN_W;
+static int g_win_h = WIN_H;
 static sver_draw_list draw_list;
 static CalcSeekState g_st;
 static int32_t g_kda_s[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
@@ -77,9 +79,10 @@ static int append_int(char *buf, int at, int value) {
    moving mark and "Thinking" while a reply runs. The terminal control draws
    on top of the rest of the surface. */
 static void show_status(int busy) {
+    int status_y = g_win_h - STATUS_H;
     sver_draw_begin(&draw_list, g_window);
-    sver_draw_fill(&draw_list, 0, 0, WIN_W, WIN_H, sver_gray(15));
-    sver_draw_fill(&draw_list, 0, STATUS_Y, WIN_W, STATUS_H, sver_gray(14));
+    sver_draw_fill(&draw_list, 0, 0, g_win_w, g_win_h, sver_gray(15));
+    sver_draw_fill(&draw_list, 0, status_y, g_win_w, STATUS_H, sver_gray(14));
 
     int left = g_st.max_seq - g_st.pos;
     if (left < 0) {
@@ -90,26 +93,38 @@ static void show_status(int busy) {
     if (busy) {
         g_busy_phase++;
         int32_t mark_x = 8 + (int32_t)(g_busy_phase % 4u) * 8;
-        sver_draw_fill(&draw_list, 8, STATUS_Y + 7, 40, 8, sver_gray(12));
-        sver_draw_fill(&draw_list, mark_x, STATUS_Y + 7, 8, 8, sver_gray(3));
+        sver_draw_fill(&draw_list, 8, status_y + 7, 40, 8, sver_gray(12));
+        sver_draw_fill(&draw_list, mark_x, status_y + 7, 8, 8, sver_gray(3));
         n = append_text(line, n, "Thinking - Esc stops  Context left: ");
         n = append_int(line, n, left);
         sver_str text;
         text.ptr = line;
         text.len = (uint32_t)n;
-        sver_draw_text(&draw_list, 56, STATUS_Y + 3, sver_gray(2), text, 1);
+        sver_draw_text(&draw_list, 56, status_y + 3, sver_gray(2), text, 1);
     } else {
-        sver_draw_fill(&draw_list, 8, STATUS_Y + 7, 8, 8, sver_gray(3));
+        sver_draw_fill(&draw_list, 8, status_y + 7, 8, 8, sver_gray(3));
         n = append_text(line, n, "Ready  Context left: ");
         n = append_int(line, n, left);
         sver_str text;
         text.ptr = line;
         text.len = (uint32_t)n;
-        sver_draw_text(&draw_list, 20, STATUS_Y + 3, sver_gray(2), text, 1);
+        sver_draw_text(&draw_list, 20, status_y + 3, sver_gray(2), text, 1);
     }
     if (sver_draw_submit(&draw_list) != 0u || sver_is_error(sver_window_present(g_window))) {
         sver_exit(1u);
     }
+}
+
+static void resize_window(uint32_t width, uint32_t height, int busy) {
+    if (width < MIN_W) {
+        width = MIN_W;
+    }
+    if (height < MIN_H) {
+        height = MIN_H;
+    }
+    g_win_w = (int)width;
+    g_win_h = (int)height;
+    show_status(busy);
 }
 
 static int str_eq(const char *a, const char *b) {
@@ -185,6 +200,9 @@ static int poll_work_events(void) {
         }
         if (record[0] == SVER_EVENT_CLOSE) {
             sver_exit(0u);
+        }
+        if (record[0] == SVER_EVENT_RESIZE) {
+            resize_window(record[1], record[2], 1);
         }
         if (record[0] == SVER_EVENT_INPUT && record[1] == TERM_ID) {
             g_pending_input = 1;
@@ -313,14 +331,23 @@ static int handle_line(char *line, uint32_t len) {
 }
 
 int main(void) {
-    g_window = sver_window_create(WIN_W, WIN_H, sver_cstr("USTM-1 Chat"));
+    g_window = sver_window_create_resizable(WIN_W, WIN_H, MIN_W, MIN_H,
+                                            sver_cstr("USTM-1 Chat"));
     if (sver_is_error(g_window)) {
         (void)sver_console_write(sver_cstr("ustm-chat: cannot create window\n"));
         sver_exit(1u);
     }
-    if (sver_is_error(sver_control_set(g_window, SVER_CONTROL_TERMINAL, TERM_ID, 8, 8,
-                                       WIN_W - 16, TERM_H,
-                                       sver_cstr("Type a message and press Enter")))) {
+    uint32_t desc[8];
+    desc[0] = SVER_CONTROL_TERMINAL;
+    desc[1] = TERM_ID;
+    desc[2] = (8u << 16) | 8u;
+    desc[3] = ((uint32_t)(WIN_H - 8 - STATUS_H - 4) << 16) | (uint32_t)(WIN_W - 16);
+    desc[4] = 0u;
+    desc[5] = 0u;
+    desc[6] = 0u;
+    desc[7] = SVER_ANCHOR_LEFT | SVER_ANCHOR_RIGHT | SVER_ANCHOR_TOP | SVER_ANCHOR_BOTTOM;
+    if (sver_is_error(sver_control_set_desc(g_window, desc,
+                                            sver_cstr("Type a message and press Enter")))) {
         sver_exit(1u);
     }
     (void)sver_control_focus(g_window, TERM_ID);
@@ -359,6 +386,9 @@ int main(void) {
             }
             if (record[0] == SVER_EVENT_CLOSE) {
                 sver_exit(0u);
+            }
+            if (record[0] == SVER_EVENT_RESIZE) {
+                resize_window(record[1], record[2], 0);
             }
             if (record[0] == SVER_EVENT_INPUT && record[1] == TERM_ID) {
                 uint32_t len = sver_terminal_read(g_window, TERM_ID, line,

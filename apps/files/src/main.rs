@@ -11,18 +11,20 @@
 use sver_sdk::abi::draw::gray;
 use sver_sdk::abi::input::{event_character, event_code, event_flags, key_code, key_flag};
 use sver_sdk::abi::syscall::{self, ERR_NOT_FOUND, is_error};
-use sver_sdk::abi::ui::control_kind::{BUTTON, COLUMN, LABEL, LIST, ROW};
+use sver_sdk::abi::ui::anchor;
+use sver_sdk::abi::ui::control_kind::{BUTTON, LABEL, LIST, ROW};
 use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 360;
 const WIN_H: u16 = 240;
+const MIN_W: u16 = 260;
+const MIN_H: u16 = 160;
 const MAX_ENTRIES: usize = 64;
 const LIST_BYTES: usize = 4096;
 const PATH_MAX: usize = 256;
 const STATUS_MAX: usize = 43;
-const ROOT_ID: u32 = 10;
 const BUTTON_ROW_ID: u32 = 11;
 const PATH_ID: u32 = 1;
 const LIST_ID: u32 = 2;
@@ -395,6 +397,12 @@ impl Manager {
     }
 }
 
+fn draw_background(list: &mut DrawList, handle: u32, width: u32, height: u32) -> bool {
+    list.begin(handle);
+    list.fill(0, 0, width, height, gray(15));
+    list.submit().is_ok()
+}
+
 static MANAGER: StaticCell<Manager> = StaticCell::new(Manager::new());
 static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]);
 
@@ -402,22 +410,39 @@ static LIST_BUF: StaticCell<[u32; LIST_WORDS]> = StaticCell::new([0; LIST_WORDS]
 pub extern "C" fn sver_main() -> ! {
     let manager = unsafe { &mut *MANAGER.get() };
     let mut list = DrawList::new(unsafe { &mut *LIST_BUF.get() });
-    let window = match Window::create(WIN_W, WIN_H, b"Files") {
+    let window = match Window::create_resizable(WIN_W, WIN_H, MIN_W, MIN_H, b"Files") {
         Ok(window) => window,
         Err(_) => syscall::exit(1),
     };
     let handle = window.handle();
-    // Column: path label, list, button row, status label. The buttons sit in
-    // one row container so their spacing is set in one place.
-    let root = ControlDesc::container(COLUMN, ROOT_ID, 4, 4, 352, 232, 2, 2);
-    let _ = window.control_set_desc(root, b"");
-    let _ = window.control_set_desc(ControlDesc::child(LABEL, PATH_ID, 348, 16, ROOT_ID), b"/");
+    // Path label and status stretch across the top and bottom. The list grows
+    // between them, and the button row sits above the status label.
     let _ = window.control_set_desc(
-        ControlDesc::child(LIST, LIST_ID, 348, 170, ROOT_ID),
+        ControlDesc::anchored(
+            LABEL,
+            PATH_ID,
+            6,
+            6,
+            348,
+            16,
+            anchor::LEFT | anchor::RIGHT | anchor::TOP,
+        ),
+        b"/",
+    );
+    let _ = window.control_set_desc(
+        ControlDesc::anchored(
+            LIST,
+            LIST_ID,
+            6,
+            24,
+            348,
+            170,
+            anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM,
+        ),
         b"Empty folder",
     );
-    let mut row = ControlDesc::child(ROW, BUTTON_ROW_ID, 348, 20, ROOT_ID);
-    row.spacing = 4;
+    let mut row = ControlDesc::container(ROW, BUTTON_ROW_ID, 6, 196, 348, 20, 0, 4);
+    row.anchors = anchor::LEFT | anchor::RIGHT | anchor::BOTTOM;
     let _ = window.control_set_desc(row, b"");
     let _ = window.control_set_desc(
         ControlDesc::child(BUTTON, OPEN_ID, 56, 20, BUTTON_ROW_ID),
@@ -436,13 +461,19 @@ pub extern "C" fn sver_main() -> ! {
         b"Delete",
     );
     let _ = window.control_set_desc(
-        ControlDesc::child(LABEL, STATUS_ID, 348, 16, ROOT_ID),
+        ControlDesc::anchored(
+            LABEL,
+            STATUS_ID,
+            6,
+            218,
+            348,
+            16,
+            anchor::LEFT | anchor::RIGHT | anchor::BOTTOM,
+        ),
         HINT,
     );
     // Draw the window background once; the host draws the controls.
-    list.begin(handle);
-    list.fill(0, 0, WIN_W as u32, WIN_H as u32, gray(15));
-    if list.submit().is_err() {
+    if !draw_background(&mut list, handle, WIN_W as u32, WIN_H as u32) {
         syscall::exit(1);
     }
     manager.refresh(&window);
@@ -481,6 +512,12 @@ pub extern "C" fn sver_main() -> ! {
                 },
                 Ok(Some(Event::Key(word))) => {
                     manager.handle_key(word, &window);
+                    changed = true;
+                }
+                Ok(Some(Event::Resize { width, height })) => {
+                    if !draw_background(&mut list, handle, width, height) {
+                        syscall::exit(1);
+                    }
                     changed = true;
                 }
                 Ok(Some(_)) => {}

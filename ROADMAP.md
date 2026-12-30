@@ -17,8 +17,10 @@ your answers are recorded there. Step 1 is done: terminal input follow, the
 pass. Step 2 is done: USTM-1 Chat is the fixed-point main app installed as
 `ustm-chat`, with `/help`, `/cls`, `/retry`, the `User: ` prompt, the context
 and ready/thinking bar, and license and notice files in the app folder;
-Archaic also ships its license and notice. App wheel input comes in step 3
-(small ABI addition).
+Archaic also ships its license and notice. Step 3 is in progress: Shell,
+USTM-1 Chat and Files are resizable with minimum sizes, and host scroll views
+adjust when a window resizes. App wheel input remains and needs a small ABI
+addition.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the

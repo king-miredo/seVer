@@ -34,6 +34,7 @@ root into `apps/<id>/`.
 - `/greedy` toggles greedy decoding.
 - `/quit` exits. Closing the window also exits.
 - Esc stops the current reply. The text already shown stays.
+- Drag an edge or corner of the window to resize it. The terminal wraps and the status bar stays at the bottom. The minimum client size is 380x200.
 
 Tokens stream into the terminal as the model makes them. A strip at the bottom
 of the window shows the remaining context and a `Ready` mark. While a reply
