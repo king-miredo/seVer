@@ -29,7 +29,7 @@ root into `apps/<id>/`.
 - Type a message after the `User: ` prompt and press Enter to get a reply.
 - `/help` lists the commands.
 - `/cls` clears the screen.
-- `/retry` tries the last message again.
+- `/retry` replaces the last turn and tries its message again. The model context returns to the state before that turn, so the context count does not drop twice.
 - `/reset` clears the conversation.
 - `/greedy` toggles greedy decoding.
 - `/quit` exits. Closing the window also exits.

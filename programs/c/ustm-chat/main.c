@@ -1,7 +1,7 @@
 /* USTM-1 chat: a desktop app for the 155,472-parameter tsundere model.
    One terminal control shows the transcript. The input line starts with
-   "User: ". /help lists the commands, /cls clears the screen, /retry tries
-   the last message again, /reset clears the conversation, /greedy toggles
+   "User: ". /help lists the commands, /cls clears the screen, /retry replaces
+   the last turn and tries its message again, /reset clears the conversation, /greedy toggles
    greedy decoding and /quit exits. Esc stops a reply. Closing the window
    exits. */
 
@@ -28,6 +28,11 @@ static int g_pending_input;
 static uint32_t g_busy_phase;
 static char g_last[SVER_TERMINAL_LINE_MAX + 1];
 static int g_have_last;
+/* State before the last user turn, so /retry can replace that turn. */
+static CalcSeekState g_turn_st;
+static int32_t g_turn_kda[6 * CS_N_Q_HEADS * CS_D_HEAD * CS_D_HEAD];
+static uint32_t g_turn_kv[2 * CS_MAX_SEQ * CS_N_KV_HEADS * CS_D_HEAD];
+static int g_have_turn;
 
 static void write_term(const char *text, uint32_t len) {
     sver_str str;
@@ -123,14 +128,36 @@ static void show_help(void) {
     write_str("Commands:\n");
     write_str("  /help    show this list\n");
     write_str("  /cls     clear the screen\n");
-    write_str("  /retry   try the last message again\n");
+    write_str("  /retry   replace the last turn and try again\n");
     write_str("  /reset   clear the conversation\n");
     write_str("  /greedy  toggle greedy decoding\n");
     write_str("  /quit    exit\n\n");
 }
 
+static void save_turn_state(void) {
+    g_turn_st = g_st;
+    g_turn_st.kda_s = (int32_t *)0;
+    g_turn_st.gqa_kv = (uint32_t *)0;
+    memcpy(g_turn_kda, g_st.kda_s, CS_KDA_S_BYTES);
+    memcpy(g_turn_kv, g_st.gqa_kv, CS_KV_BYTES(g_st.max_seq));
+    g_have_turn = 1;
+}
+
+static void restore_turn_state(void) {
+    int32_t *kda_s = g_st.kda_s;
+    uint32_t *gqa_kv = g_st.gqa_kv;
+    int max_seq = g_st.max_seq;
+    g_st = g_turn_st;
+    g_st.kda_s = kda_s;
+    g_st.gqa_kv = gqa_kv;
+    g_st.max_seq = max_seq;
+    memcpy(kda_s, g_turn_kda, CS_KDA_S_BYTES);
+    memcpy(gqa_kv, g_turn_kv, CS_KV_BYTES(max_seq));
+}
+
 static void reset_chat(const char *why) {
     cs_reset(&g_st, SEED);
+    g_have_turn = 0;
     if (why != (const char *)0) {
         write_str("[");
         write_str(why);
@@ -257,6 +284,9 @@ static int handle_line(char *line, uint32_t len) {
             write_str("[no message to retry]\n\n");
             return 1;
         }
+        if (g_have_turn) {
+            restore_turn_state();
+        }
         write_str("[retry]\n");
         reply(g_last);
         return 1;
@@ -273,6 +303,7 @@ static int handle_line(char *line, uint32_t len) {
         return 1;
     }
     remember_message(line, len);
+    save_turn_state();
     reply(line);
     return 1;
 }
