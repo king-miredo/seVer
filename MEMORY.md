@@ -428,8 +428,11 @@ as the change that makes a note stale.
   the palette to 16 gray levels with GRAY4, color mode writes RGB32.
 - `programs/c/archaic/` test volume needs `permissions` with
   `archaic=network` to skip the Allow/Deny prompt; a fresh volume tests the
-  prompt. WRP 4.16.0 on the test host has no `lv` form item with value 2, so
-  Archaic's drag path is off; live updates still work on tall slice pages.
+  prompt. WRP 4.16.0 sends an `lv=2` hidden form item when the form request
+  has `sl=1` (slice mode); `lv=2` turns on drag. The black rectangle after
+  Reload is the inverted Live button. Drag was verified with a local page:
+  a black box followed the pointer and live updates redrew it. A plain
+  `GET /` without `sl=1` has no `lv` item, so check the form with `?sl=1`.
   Under Xvfb `:99` the 640x360 guest screen is centered at (192,204); the
   Archaic close box is around (812..828, 204..220). `sver --run` leaves the
   desktop running after the app exits, so a closed app does not end `sver`.

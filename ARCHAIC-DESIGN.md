@@ -207,8 +207,11 @@ The first port is in `programs/c/archaic/`. It builds with
 - resizing the window with the host right edge redraws the page at the new
   width and sends WRP a new picture request;
 - closing the window ends the app and leaves the desktop running.
-- Drag is built but not checked: WRP 4.16.0 on the test host did not put an
-  `lv` item with value 2 in its form, so Archaic's drag path stays off.
+- Drag works: WRP 4.16.0 sends an `lv=2` hidden form field when the form
+  is requested with `sl=1` (slice mode), and the black rectangle after
+  Reload in the form is Archaic's inverted Live button, not a missing
+  control. A drag on a local test page moved a black box with the pointer,
+  and live updates redrew it.
 
 Known limits of this first unit:
 
@@ -220,5 +223,5 @@ Known limits of this first unit:
 - The app is installed by `scripts/build-all-image.sh` when the C cross
   compiler is present.
 
-Next: check drag against a WRP that offers `lv=2`, and test back/stop/reload
-and more picture types.
+Next: test back/stop/reload and more picture types, and add an invert op
+to the draw engine so the pressed and Live buttons show their labels.
