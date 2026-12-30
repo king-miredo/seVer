@@ -135,6 +135,7 @@ struct App {
     scroll_y: i32,
     color_gray: u32,
     color_rgb: u32,
+    full_redraw: bool,
 }
 
 impl App {
@@ -167,6 +168,7 @@ impl App {
             scroll_y: 0,
             color_gray: 15,
             color_rgb: 0x00ff_ffff,
+            full_redraw: true,
         }
     }
 
@@ -1074,6 +1076,8 @@ impl App {
     fn on_resize(&mut self, width: u32, height: u32) -> bool {
         self.width = width;
         self.height = height;
+        // The host clears the client surface on resize.
+        self.full_redraw = true;
         let cancelled = self.cancel_stroke();
         self.clamp_scroll();
         cancelled
@@ -1118,17 +1122,25 @@ impl App {
     fn draw(&mut self, window: &Window, list: &mut DrawList) -> bool {
         let handle = window.handle();
         self.clamp_scroll();
-        list.begin(handle);
-        list.fill(0, 0, self.width, self.height, gray(15));
-        if list.submit().is_err() {
-            return false;
+        // Clear the whole window only for the first frame and after a resize.
+        // Other redraws keep the static areas and repaint just the view.
+        if self.full_redraw {
+            list.begin(handle);
+            list.fill(0, 0, self.width, self.height, gray(15));
+            if list.submit().is_err() {
+                return false;
+            }
+            self.full_redraw = false;
         }
         let view = self.view_rect();
         let zoom = self.zoom();
         let origin = self.image_origin(view, zoom);
         let (ox, oy) = origin;
         let (vx, vy, vw, vh) = view;
-        if let Some((sx, sy, sw, sh)) = self.visible_source(view, zoom, origin) {
+        let white = gray(15);
+        let visible = self.visible_source(view, zoom, origin);
+        // Draw the image first, so a redraw never shows a blank frame.
+        if let Some((sx, sy, sw, sh)) = visible {
             let ok = self
                 .canvas()
                 .for_each_strip(sx, sy, sw, sh, |x, y, w, h, data, format| {
@@ -1148,6 +1160,26 @@ impl App {
             if !ok {
                 return false;
             }
+        }
+        // Fill the view around the visible image, not the whole window.
+        list.begin(handle);
+        if let Some((sx, sy, sw, sh)) = visible {
+            let view_right = vx + vw as i32;
+            let view_bottom = vy + vh as i32;
+            let ix0 = (ox + sx as i32 * zoom).clamp(vx, view_right);
+            let iy0 = (oy + sy as i32 * zoom).clamp(vy, view_bottom);
+            let ix1 = (ox + (sx + sw) as i32 * zoom).clamp(vx, view_right);
+            let iy1 = (oy + (sy + sh) as i32 * zoom).clamp(vy, view_bottom);
+            let middle_h = (iy1 - iy0) as u32;
+            list.fill(vx, vy, vw, (iy0 - vy) as u32, white);
+            list.fill(vx, iy1, vw, (view_bottom - iy1) as u32, white);
+            list.fill(vx, iy0, (ix0 - vx) as u32, middle_h, white);
+            list.fill(ix1, iy0, (view_right - ix1) as u32, middle_h, white);
+        } else {
+            list.fill(vx, vy, vw, vh, white);
+        }
+        if list.submit().is_err() {
+            return false;
         }
         // Border around the visible image, clipped to the view.
         list.begin(handle);

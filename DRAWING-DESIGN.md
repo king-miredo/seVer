@@ -141,9 +141,12 @@ clamp to the nearest edge.
 - **Drawing input:** the pointer maps to a source pixel through the zoom
   and scroll offset. A drag that leaves the image clamps to the nearest
   edge. Palette and control clicks never draw.
-- **Rendering:** the app draws a neutral background, a 1-pixel border around
-  the image, the visible image pixels, the palette row and the current
-  color mark. Native controls stay above the app surface as usual.
+- **Rendering:** on each redraw the app draws the visible image strips
+  first, then the neutral background only in the view around the image,
+  then the 1-pixel border, the palette row and the current color mark. A
+  full-window background is drawn only on the first frame and after a
+  resize, so a redraw never flashes a blank white frame. Native controls
+  stay above the app surface as usual.
 - **Strips:** each visible image strip carries at most 12 KiB of pixel data.
   The app uses an SDK draw-list buffer of 28 KiB (4 KiB op area and 24 KiB
   data area), so one strip plus its ops fits, and the whole list stays well
