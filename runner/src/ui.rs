@@ -3041,24 +3041,18 @@ impl UiService {
                 let mut value = 0u32;
                 if len <= TERMINAL_TEXT_MAX && mode & !terminal_mode::MASK == 0 {
                     if let Some(index) = self.find_window(handle) {
-                        let kind = find_control(&self.windows[index], id)
-                            .map(|slot| self.windows[index].controls[slot].kind);
-                        if kind == Some(control_kind::TERMINAL) {
+                        let slot = find_control(&self.windows[index], id).filter(|&slot| {
+                            self.windows[index].controls[slot].kind == control_kind::TERMINAL
+                        });
+                        if let Some(slot) = slot {
                             let mut text = vec![0u8; len];
                             if len > 0 {
                                 ram_read_bytes(bus, stage_pa, &mut text[..len]);
                             }
                             if terminal_text_valid(&text) {
-                                let rows = text_area_rows(
-                                    self.windows[index].controls
-                                        [find_control(&self.windows[index], id).unwrap()]
-                                    .h,
-                                );
-                                let cols = text_area_cols(
-                                    self.windows[index].controls
-                                        [find_control(&self.windows[index], id).unwrap()]
-                                    .w,
-                                );
+                                let control = &self.windows[index].controls[slot];
+                                let rows = text_area_rows(control.h);
+                                let cols = text_area_cols(control.w);
                                 let pos = ensure_terminal(&mut self.terminals, handle, id);
                                 terminal_apply_write(
                                     &mut self.terminals[pos],

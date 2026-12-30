@@ -49,9 +49,10 @@ memory. So the check goes by bug class, not by file.
 - [x] 6. ABI drift. Add one test that compares the `abi/` constants with the
   C headers and the kernel syscall table. (Checked 2026-12-30; no drift found;
   test added; see findings.)
-- [ ] 7. Hygiene greps. `unwrap`/`expect`/`panic` in runner paths that handle
+- [x] 7. Hygiene greps. `unwrap`/`expect`/`panic` in runner paths that handle
   app or host input; ignored `Result`; `as` casts that truncate lengths or
-  addresses.
+  addresses. (Checked 2026-12-30; no defect found; two unwraps removed; see
+  findings.)
 - [ ] 8. `ui.rs` refactor. Split the 18,461-line file into smaller modules
   with no behavior change, in units that each build and pass tests. This is
   a refactor agreed by the user on 2026-12-30. Do it after the audit classes
@@ -312,3 +313,60 @@ Not covered: constants that exist only in `abi/` and in no C header (for
 
 Verification: `cargo test --manifest-path abi/Cargo.toml` passes (34 unit
   tests and 1 drift test).
+
+### 7. Hygiene greps (checked 2026-12-30)
+
+No new defect found. Scans covered `runner/src`, `vm/src`, `kernel/src` and
+`sdk/src`, with test modules left out.
+
+`unwrap`, `expect`, `panic!`, `unreachable!`:
+
+- Runner input paths: removed two `find_control(...).unwrap()` calls in
+  `TERMINAL_WRITE` in `runner/src/ui.rs`. The arm now uses the control slot
+  from its filtered lookup. Behavior is unchanged.
+- Other hits are guarded invariants: `share.rs` checks `base` is `Some`;
+  `app.rs` checks the install target; `debug.rs` and `main.rs` expect a
+  window that `show_frame` just opened, and the step call sends no
+  breakpoints; `vm/src/bus.rs` checks `files` and `net` at the start of the
+  operation; `vm/src/engine.rs` resolves a surface before use and does not
+  remove it during the draw; `vm/src/machine.rs` checks the image size
+  before load; `vm/src/cpu.rs` `unreachable!` arms are fixed by the
+  instruction match (CSR `funct3`, load and store lengths).
+- Kernel and SDK have no hits.
+
+Ignored `Result` and `let _ =`:
+
+- `runner/src/image.rs`: free, close and temp-file removal in error and
+  drop paths are best effort. A failed metadata flush during cleanup can
+  leave a block marked used on disk; the image is already in error state.
+- `runner/src/net.rs`: socket timeout and `shutdown` calls are best effort.
+- `runner/src/main.rs`: SDL `sync` and `set_size` calls are ignored. The
+  `ui.service` result is a `bool` that says "show the frame" and the caller
+  always renders and presents on its own schedule.
+- Kernel closes in cleanup and the settings preview revert are best effort.
+  `files::close` clears the process slot before it looks at the result.
+  In `apps::child_exited`, `write_pid` follows the `wait_user` buffer check;
+  no other actor can change the sleeping parent's memory.
+- Known limits (not fixed): `ui.rs` ignores a failed save of the
+  `permissions` file after a permission answer, so the answer is used but
+  not kept on disk. The SDL errors from `sync`/`set_size` are not shown;
+  SDL reports them again at the next event poll.
+
+`as` casts that could cut a length or address:
+
+- `vm/src/bus.rs` `args[2] as u16` for the net port runs after
+  `net::valid_port` (1 to 65535); the kernel checks the port too.
+- `runner/src/ui.rs` menu counts and lengths (`title_len`, `item_count`,
+  `label_len`, `menu_count`) are checked against 31, 16 and 8 before the
+  `as u8` casts. UI request lengths and stage offsets are checked against
+  control, title and file-path limits first.
+- `runner/src/image.rs` `name.len() as u16` is bounded by `PATH_MAX` (255)
+  through `valid_name`; node sizes and offsets are bounded by the image
+  block count and file limits.
+- Kernel casts are bounded by page counts, table sizes, `FILE_IO_MAX`,
+  `NET_IO_MAX`, `RAM_SIZE` (2 GiB) and the ABI limits.
+- `runner/src/theme.rs` width and height `as u8` casts are in the test
+  helper `gray_image` only.
+
+Verification: `cd runner && cargo test --release terminal` (2 tests) and
+`cargo check --release` pass.
