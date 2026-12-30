@@ -176,4 +176,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: write `ARCHAIC-DESIGN.md` with the port routes and tradeoffs and get user agreement, then the Archaic browser port (step 13), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: get user agreement on `ARCHAIC-DESIGN.md` (route, scope, app id, WRP address, font), then the Archaic browser port (step 13), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
