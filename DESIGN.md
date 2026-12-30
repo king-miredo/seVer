@@ -368,6 +368,7 @@ The runner is the only part that knows the host OS. The same disk image runs on 
 - Built: plain TCP socket API `net_open(host, port)`, `net_state`, `net_send`, `net_recv` and `net_close` through the host network bridge (see Networking and Permissions). UDP and HTTPS are later, if needed.
 - Built: global `network=on|off` switch in `settings`, default on, with a check box on the Settings Apps page.
 - The host bridge can carry higher-level calls later, e.g. `http_get(url)` returning bytes.
+- Archaic browser port (decided 2026-12-29): route A, the upstream C core in `programs/c/archaic/` with seVer display and network adapters, stock WRP at `127.0.0.1:8080`, 6x13 mask-bit text, no self-update. Design, limits and test status are in `ARCHAIC-DESIGN.md`.
 
 ## Sound details
 

@@ -1,7 +1,8 @@
 # Archaic browser for seVer: design and port routes
 
-Status: proposal, December 2026. Nothing is built. Get the user's choice of
-route and scope before port work starts.
+Status: decided 2026-12-29. Route A and the first-port scope are agreed. The
+first port is in `programs/c/archaic/` and is not yet in the stock image build
+list.
 
 ## What Archaic is
 
@@ -82,13 +83,14 @@ seVer, and no HTTPS inside the guest.
 | **B. Rewrite in Rust** | A new `no_std` Rust app on `sver-sdk` with the global allocator. Rewrite HTML parsing, form handling, HTTP, GIF/ABM/ABM3/AB8 decoders, layout, WRP slicing and live updates. | Memory-safe, one toolchain, clean SDK use, direct control of windows and events. | Largest amount of new code and bugs; must re-create the upstream behaviour, form rules and picture tests. Delays a working browser and drifts from upstream. |
 | **C. Host-assisted WRP changes** | Extend WRP so it sends decoded tiles, seVer draw data, or changed rectangles over a long poll. The guest client does less decoding and redraws only changed parts. | Less guest CPU; live changes and small updates are cheap; the client gets simpler. | Needs changes in WRP and a matching client, so stock WRP no longer works. WRP already runs on the host and the guest CPU is expected to be fast enough. Treat this as an optional later step, not the first port. |
 
-**Recommendation: route A.** Archaic was designed for small systems with one
-display file and one network file. The seVer C runtime and heap allocator now
-cover its needs, and stock WRP is the compatibility target. A Rust rewrite
-(route B) can follow later if the C core becomes hard to maintain. Partial
-updates over HTTP (the "Changed tiles over HTTP" idea in upstream
-`PARTIAL-UPDATES.md`) are a separate WRP feature and stay out of the first
-port.
+**Decision: route A** (agreed 2026-12-29). Archaic was designed for small
+systems with one display file and one network file. The seVer C runtime and
+heap allocator cover its needs, and stock WRP is the compatibility target.
+The user chose route A so that updating stays simple: copy the new
+upstream core files and rebuild, instead of moving changes into a Rust
+rewrite by hand. Partial updates over HTTP (the "Changed tiles over HTTP"
+idea in upstream `PARTIAL-UPDATES.md`) are a separate WRP feature and stay
+out of the first port.
 
 ## First port shape (route A)
 
@@ -102,8 +104,8 @@ port.
   mode (16-tone gray in gray mode, RGB32 in color mode). Keep upstream limits
   for the first test; raise them later only after measuring.
 - **Display adapter (`g_` functions).** Create a resizable window (start at
-  632x351 client pixels or the current screen size less window chrome; set
-  minimum size). Map `g_open`, `g_close`, `g_title`, `g_flush` to window
+  632x320 client pixels; this fits the 640x360 screen with window chrome and
+  the task bar; set minimum size 300x180). Map `g_open`, `g_close`, `g_title`, `g_flush` to window
   syscalls, and `g_ms` to `clock_millis`. `g_event` reads window events:
   press, release and move become `E_DOWN`, `E_UP`, `E_MOVE`; keys become
   `E_KEY`; resize becomes `E_SIZE`; close becomes `E_QUIT`. There is no
@@ -144,12 +146,12 @@ port.
   `REMOTE` display (DMD 5620), all non-seVer display and network files, and
   the `n_` select integration. Keep the candle logo and WRP form drawing.
 - **Memory.** The process image holds the C runtime, core, font and static
-  tables. Picture pixels and slices use `malloc` from the heap. For a
-  632x351 frame: an 8-bit slice is about 222 KB, 4 slices about 888 KB, and
-  an RGB32 screen copy about 888 KB; about 2 MB of heap covers the common
-  case, with more needed for wider slices (`MAXW` 2048). A 640x360 RGB32
-  buffer is 922 KB. Measure real use with the debugger; raise guest RAM to
-  32 MiB for large windows if needed.
+  tables. The built `archaic.elf` is about 122 KB. Picture pixels and slices
+  use `malloc` from the heap. For a 632x320 frame: an 8-bit slice is about
+  202 KB, 4 slices about 808 KB, and an RGB32 screen copy about 808 KB; about
+  2 MB of heap covers the common case, with more needed for wider slices
+  (`MAXW` 2048). A 640x360 RGB32 buffer is 922 KB. Measure real use with the
+  debugger; raise guest RAM to 32 MiB for large windows if needed.
 
 ## Test plan
 
@@ -170,19 +172,42 @@ port.
 4. Measure decode time, strip blit time and memory use on the target. Only
    then decide whether host-assisted changes or partial updates are needed.
 
-## Decisions needed
+## Agreed decisions (2026-12-29)
 
-1. **Route:** A (port the C core, recommended), B (Rust rewrite), or another
-   mix?
-2. **Scope:** stock WRP with its form, slices, live updates and drag; drop
-   self-update; no RFB/VNC and no partial-update WRP changes in the first port.
-   Agree?
-3. **App id and folder:** `archaic` in `programs/c/archaic/` (or another
-   path/id)?
+1. **Route:** A. Port the upstream C core and keep updating by copying the
+   non-platform files from upstream and rebuilding. Do not rewrite in Rust.
+2. **Scope:** stock WRP with its form, slices, live updates and drag. Drop
+   self-update (seVer does not distribute builds through upstream). No
+   RFB/VNC and no partial-update WRP changes in the first port.
+3. **App id and folder:** `archaic` in `programs/c/archaic/`.
 4. **Default WRP address:** `127.0.0.1:8080` over the host bridge, with the
-   address box for changes. Save it in a volume file or not?
-5. **Font:** keep upstream 6x13 by mask blits (recommended), or use seVer
-   `TEXT` with 8x16 Unifont and accept layout changes?
+   address box for changes. Keep the address in memory for the run; do not
+   save it in a volume file for now.
+5. **Font:** keep upstream 6x13 by mask blits so the layout matches upstream.
+6. **Start size:** 632x320 client pixels. An earlier 632x351 start did not
+   fit the 640x360 screen with the window frame and task bar.
 
-After agreement, implement in small verified units with a commit per unit, and
-keep status in `ROADMAP.md` and facts in `MEMORY.md`.
+## Current status
+
+The first port is in `programs/c/archaic/`. It builds with
+`make -C programs/c/archaic`. Verified under Xvfb against WRP 4.16.0 on
+`127.0.0.1:8080` with a Brave backend:
+
+- the WRP form draws in gray and color modes;
+- typing `https://example.com` and pressing Return loads the page picture;
+- tall pages load slices; Page Down scrolls with `COPY` and fetches the
+  new slice;
+- `livework` and the upstream live/drag paths are built, but live updates
+  and drag are not yet checked by hand.
+
+Known limits of this first unit:
+
+- The draw engine has no invert op. `g_invert` draws a black fill, so a
+  pressed button does not show its label.
+- The WRP address is not saved to a volume file.
+- The network adapter polls with a short `window_wait_event_timeout` wait;
+  there is no `select()` wake file.
+- The app is not in `scripts/build-all-image.sh` yet.
+
+Next: check the remaining test-plan items (live updates, drag, resize,
+Allow/Deny prompt, unreachable WRP, close and exit) in small verified units.

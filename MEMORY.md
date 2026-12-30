@@ -414,6 +414,22 @@ as the change that makes a note stale.
   done by the host, not the app. Host window placement on Wayland is deferred;
   the runner resizes in place.
 
+- Archaic port facts: the C core files in `programs/c/archaic/` are copied
+  from `archaic-original-source/archaic/src/`; keep them unchanged when
+  possible so updates are a copy and rebuild. `main.c` only changes the
+  `updon` default to 0. `g_sver.c` writes its own 16 KiB draw list (ops in
+  the first 1024 bytes, data after) because the C header list is 8 KiB; the
+  kernel staging limit is 16 KiB. Always keep two words for the END op
+  (`ops + words + 2 <= DATA_BASE/4`), or the engine drops the whole list.
+  MASK_BLIT bits are LSB-first; font6x13 and `g_bits` rows are MSB-first, so
+  `g_sver.c` reverses them. A window must fit the guest screen less chrome
+  and task bar: on 640x360 the largest start that fits is 636x326; the port
+  uses 632x320. WRP alpha/AB8 pictures come through `g_pix`; gray mode maps
+  the palette to 16 gray levels with GRAY4, color mode writes RGB32.
+- `programs/c/archaic/` test volume needs `permissions` with
+  `archaic=network` to skip the Allow/Deny prompt; a fresh volume tests the
+  prompt.
+
 ## Known disagreements already settled
 
 - Lua was dropped on 2026-12-24 (Goals and milestone 9 removed).

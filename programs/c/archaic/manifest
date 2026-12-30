@@ -1,0 +1,4 @@
+name=Archaic
+entry=archaic.elf
+category=network
+perm=network

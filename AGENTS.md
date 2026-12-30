@@ -108,6 +108,7 @@ cargo build --release -p sver-runner         # build ./target/release/sver (need
 make -C programs/c/hello-app                 # C desktop app -> dist/apps/hello-app/
 make -C programs/c/ustm-chat                 # USTM-1 Chat C app -> dist/apps/ustm-chat/
 make -C programs/c/ustm-chat-fp              # fixed-point variant -> dist/apps/ustm-chat-fp/
+make -C programs/c/archaic                  # Archaic browser port -> dist/apps/archaic/
 ```
 
 Build the kernel and apps, then run with a folder volume:
