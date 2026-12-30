@@ -15,7 +15,7 @@ kernel="$root/kernel/target/riscv32i-unknown-none-elf/release/kernel"
 seconds=${SVER_BUDGET_SECONDS:-5}
 clockspeed=${SVER_BUDGET_CLOCKSPEED:-4M}
 frame_apps="balls breakout"
-other_apps="editor files controls settings shell monitor"
+other_apps="editor files controls settings shell monitor draw"
 
 mkdir -p "$tmp"
 rm -rf "$vol"

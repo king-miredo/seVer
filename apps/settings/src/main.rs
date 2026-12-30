@@ -987,6 +987,7 @@ fn trusted_app(id: &[u8]) -> bool {
         b"balls"
             | b"breakout"
             | b"controls"
+            | b"draw"
             | b"editor"
             | b"files"
             | b"monitor"

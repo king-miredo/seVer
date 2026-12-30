@@ -1,0 +1,4 @@
+name=Draw
+entry=draw.elf
+category=tool
+icon=icon.svi

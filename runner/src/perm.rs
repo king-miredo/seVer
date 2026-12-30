@@ -13,10 +13,11 @@ use sver_vm::syscall::ERR_DENIED;
 use sver_vm::{FileDecision, FileGuard, NetDecision, NetGuard};
 
 /// Stock app ids that hold every capability with no answer needed.
-pub const TRUSTED: [&[u8]; 8] = [
+pub const TRUSTED: [&[u8]; 9] = [
     b"balls",
     b"breakout",
     b"controls",
+    b"draw",
     b"editor",
     b"files",
     b"monitor",
