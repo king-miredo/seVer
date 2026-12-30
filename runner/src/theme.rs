@@ -464,4 +464,45 @@ mod tests {
         };
         assert!(CloseArt::new(too_tall).is_none());
     }
+
+    #[test]
+    fn hostile_svi_and_manifest_bytes_never_panic() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 32) as u32
+        };
+        for case in 0..600 {
+            let len = (next() as usize) % 600;
+            let mut bytes: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            if case % 3 == 0 && len >= 4 {
+                bytes[..4].copy_from_slice(b"SVI1");
+            }
+            if let Some(image) = SviImage::parse(&bytes) {
+                let x = next() % (image.width + 4);
+                let y = next() % (image.height + 4);
+                let w = next() % (image.width + 4);
+                let h = next() % (image.height + 4);
+                let _ = image.crop(x, y, w, h);
+                let _ = image.pixel(next(), next());
+            }
+            let _ = parse_manifest(&bytes);
+        }
+        // Every truncation and single-byte change of a valid image is safe.
+        let good = gray_image(5, 3, |x, y| (x + y) as u8);
+        for cut in 0..good.len() {
+            if let Some(image) = SviImage::parse(&good[..cut]) {
+                assert!(image.pixels.len() >= image.width as usize * image.height as usize);
+            }
+        }
+        for byte in 0..good.len() {
+            let mut bad = good.clone();
+            bad[byte] ^= 0x5a;
+            if let Some(image) = SviImage::parse(&bad) {
+                let _ = image.crop(0, 0, image.width + 1, image.height + 1);
+            }
+        }
+    }
 }

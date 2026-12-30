@@ -34,10 +34,11 @@ memory. So the check goes by bug class, not by file.
 - [x] 2. Stack use. Check the kernel boot stack (16 KiB) and runner threads
   for large locals or arrays. Add a cheap size check or debug guard if
   practical. (Guard added 2026-12-30; see findings.)
-- [ ] 3. Parsers of untrusted bytes. Manifests, ELF, draw lists, UI channel
+- [x] 3. Parsers of untrusted bytes. Manifests, ELF, draw lists, UI channel
   words from apps, theme/SVI1 files, folder/image paths, and Archaic's HTML
   and image decoders. Goal: bad input kills an app or returns an error. It
-  must never panic the runner or halt the kernel.
+  must never panic the runner or halt the kernel. (Checked 2026-12-30; see
+  findings.)
 - [ ] 4. Concurrency and lifetimes in the runner. Background threads in
   `TcpNet`, frame clock, SDL events, shared buffers. Check races, shutdown,
   join and lock order.
@@ -129,3 +130,57 @@ What came out of this check:
 - Check: a temporary test build that zeroed the canary after painting it
   printed `kernel: stack overflow` and exited with code 1 on a volume with
   apps. The normal build boots with only `kernel: boot` and exit code 0.
+
+### 3. Parsers of untrusted bytes (checked 2026-12-30)
+
+No new defect found. The items checked:
+
+- Kernel manifests and ELF (`kernel/src/apps.rs`): `read_manifest` checks
+  the file size, UTF-8 and keys; `load_elf_stream` checks the header, class,
+  byte order, machine, program-header table and each segment before a copy.
+  Bad values return an error and the app starts no process.
+- Draw lists (`vm/src/engine.rs`, `vm/src/bus.rs`, `kernel/src/window.rs`):
+  the kernel checks size and word count before staging; the engine
+  validates every opcode, count, rectangle and list offset, clamps blits to
+  the surface, and returns an error on a bad list.
+- UI channel (`kernel/src/window.rs`, `runner/src/ui.rs`): every request
+  checks the handle, lengths and stage bounds; text and titles are cut to
+  their fixed buffers; bad control ids, parents and types are rejected.
+  `ram_read_bytes`/`ram_write_bytes` zero or drop words outside RAM instead
+  of indexing out of bounds.
+- Theme and SVI1 (`runner/src/theme.rs`): header magic, format, dimensions
+  and exact byte length are checked; rectangles must fit the image;
+  manifest keys, duplicates and file names are checked.
+- Folder, image and paths (`runner/src/folder.rs`, `runner/src/image.rs`,
+  `runner/src/perm.rs`): path parts reject `..`, absolute paths, separators
+  and symlinks; image reads check the superblock and node bounds.
+- Archaic decoders (`programs/c/archaic/{html,http,gif,pic,n_sver}.c`):
+  HTML tags, attributes, entities and form/option/title buffers clamp to
+  their limits; the GIF LZW decoders keep their prefix, suffix and stack
+  indexes in range; the ABM, ABM3 and AB8 readers check each byte; HTTP
+  request building stays inside its buffer.
+
+Checks run:
+
+- A host harness (`tmp/decoder_fuzz.c`, untracked) built `html.c`, `gif.c`
+  and `pic.c` with AddressSanitizer and fed 240,000 structured hostile
+  inputs (HTML tag soup, GIF with random LZW blocks, ABM/ABM3/AB8 with
+  random bodies). No sanitizer report and no crash.
+- New test `hostile_raw_requests_are_rejected_without_panic` in
+  `runner/src/ui.rs`: sends every request opcode (1 to 31) with random
+  words, bad handles and stage pointers at and above the RAM top.
+- New test `hostile_svi_and_manifest_bytes_never_panic` in
+  `runner/src/theme.rs`: random/truncated/mutated SVI1 images and
+  manifests, plus random `crop` and `pixel` calls.
+
+Small notes (not bugs through the kernel, because the kernel checks first):
+
+- Host `ram_read_bytes`/`ram_write_bytes` add the offset with plain `+`. A
+  bad raw `stage_pa` would panic in a debug build on overflow; release
+  wraps and the word read returns `Err`, which becomes zero. The kernel
+  never sends such a pointer.
+- The host `CONTROL_SET_TEXT` path does not check UTF-8; the kernel
+  `stage_text_valid` does before it stages the text.
+- Archaic's `num()` has unchecked signed overflow and the page layout can
+  overflow with huge HTML sizes. This touches only the app's own memory
+  and stays inside the app's sandbox.

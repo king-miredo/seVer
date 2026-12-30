@@ -18458,4 +18458,41 @@ mod tests {
         assert_eq!((ui.windows[0].w, ui.windows[0].h), (206, 123));
         assert_ne!(handle, 0);
     }
+
+    #[test]
+    fn hostile_raw_requests_are_rejected_without_panic() {
+        let (mut machine, request_addr, _event_addr, mut ui) = test_machine();
+        let handle = create_window_request(&mut machine, &mut ui, request_addr, 0, 200, 100, 0);
+        assert_ne!(handle, 0);
+        let handles = [0, handle, handle.wrapping_add(1), 0x7fff_ffff, 0xffff_ffff];
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut index = 1u32;
+        // Every opcode, with random fields, bad handles and stage pointers at
+        // and above the top of the RAM window.
+        for opcode in 1..=31u32 {
+            for scenario in 0..16u32 {
+                let mut words = [0u32; REQUEST_WORDS];
+                for word in words.iter_mut() {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    *word = (state >> 32) as u32;
+                }
+                words[0] = opcode;
+                words[1] = u32::MAX; // NO_APP: no app quota applies.
+                words[2] = handles[(scenario as usize + opcode as usize) % handles.len()];
+                if scenario % 4 == 0 {
+                    words[3] = 0xffff_ffff;
+                }
+                if scenario % 4 == 1 {
+                    words[REQUEST_HEADER_WORDS] = 0x8000_0000;
+                    words[REQUEST_HEADER_WORDS + 1] = 0xffff_fff0;
+                }
+                write_request(&mut machine, request_addr, index, &words);
+                let _ = ui.service(&mut machine.bus, 0);
+                index += 1;
+                assert!(ui.windows.len() < 64);
+            }
+        }
+    }
 }
