@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use sver_vm::syscall::{APP_LAUNCH, YIELD};
+use sver_vm::syscall::{APP_LAUNCH, APP_WAIT, YIELD};
 
 const PAGE: u64 = 4096;
 
@@ -170,5 +170,81 @@ fn read_only_image_pages_are_shared_between_copies() {
         free_delta(first, second),
         -(2 * PAGE as i64),
         "second copy did not share read-only text pages: {log}"
+    );
+}
+
+#[test]
+fn shared_image_pages_are_freed_when_the_last_copy_exits() {
+    // `plain` exits at once. The launcher loads two copies before either runs,
+    // then waits for both, and checks that all child pages came back.
+    let mut plain = Asm::new();
+    plain.li(8, 5000);
+    plain.label("spin");
+    plain.li(17, YIELD);
+    plain.ecall();
+    plain.addi(8, 8, -1);
+    plain.bne(8, 0, "spin");
+    plain.exit(0);
+    plain.spin();
+    let (plain_elf, _) = plain.finish_layout(1, 0);
+
+    let data = CODE_BASE + 0x1000;
+    let mut launcher = Asm::new();
+    launcher.print_ram_free("exit: before ", data);
+    let id = launcher.text("plain");
+    for marker in ["exit: first ", "exit: second "] {
+        launcher.li_target(10, Target::Str(id));
+        launcher.li(11, 5);
+        launcher.li(12, 0);
+        launcher.li(13, 0);
+        launcher.li(17, APP_LAUNCH);
+        launcher.ecall();
+        launcher.expect(0, "fail");
+        launcher.print_ram_free(marker, data);
+    }
+    for _ in 0..2 {
+        launcher.li(10, data);
+        launcher.li(11, 4);
+        launcher.li(17, APP_WAIT);
+        launcher.ecall();
+        launcher.expect(0, "fail");
+    }
+    launcher.print_ram_free("exit: after ", data);
+    launcher.print("exit: ok\n");
+    launcher.exit(0);
+    launcher.spin();
+    launcher.label("fail");
+    launcher.print("exit: FAIL\n");
+    launcher.exit(1);
+    launcher.spin();
+    let (launcher_elf, _) = launcher.finish_layout(1, 0);
+
+    let volume = temp_volume("memory-exit");
+    install_app(&volume, "plain", &app_manifest("Plain"), &plain_elf);
+    install_app(
+        &volume,
+        "launcher",
+        &app_manifest("Launcher"),
+        &launcher_elf,
+    );
+    boot(&volume, &["launcher"]);
+
+    let (status, log) = run_kernel(&volume, 2.0);
+    assert!(status.success(), "sver failed: {log}");
+    assert!(log.contains("exit: ok"), "launcher did not finish: {log}");
+    assert!(!log.contains("exit: FAIL"), "launcher failed: {log}");
+    assert!(!log.contains("kernel: panic"), "kernel panicked: {log}");
+    assert!(!log.contains("kernel: trap"), "kernel hit a trap: {log}");
+    let before = ram_free(&log, "exit: before ");
+    let first = ram_free(&log, "exit: first ");
+    let second = ram_free(&log, "exit: second ");
+    let after = ram_free(&log, "exit: after ");
+    assert!(
+        second < first,
+        "two copies did not share their text page: {log}"
+    );
+    assert_eq!(
+        after, before,
+        "shared or leaf pages leaked after both copies exited: {log}"
     );
 }

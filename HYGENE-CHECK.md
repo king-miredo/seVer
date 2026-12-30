@@ -43,8 +43,9 @@ memory. So the check goes by bug class, not by file.
   `TcpNet`, frame clock, SDL events, shared buffers. Check races, shutdown,
   join and lock order. (Two `TcpNet` lifetime bugs fixed 2026-12-30; see
   findings.)
-- [ ] 5. Memory lifetime. Shared image cache refcounts, page free on exit,
+- [x] 5. Memory lifetime. Shared image cache refcounts, page free on exit,
   rollback on out-of-memory, both heap allocators (Rust SDK and C).
+  (Checked 2026-12-30; new exit test added; see findings.)
 - [ ] 6. ABI drift. Add one test that compares the `abi/` constants with the
   C headers and the kernel syscall table.
 - [ ] 7. Hygiene greps. `unwrap`/`expect`/`panic` in runner paths that handle
@@ -229,3 +230,54 @@ Known limits (not fixed, need a design choice):
   hosts can make that many short-lived threads.
 - The permission prompt wait in `main.rs` does not include `quit_wait`.
   Quit cannot start while the prompt is open, so this has no effect today.
+
+### 5. Memory lifetime (checked 2026-12-30)
+
+No new defect found. The items checked:
+
+- Shared image cache (`kernel/src/apps.rs`): read-only pages get one
+  cache page per app table entry; the load loop maps every read-only page
+  in every copy, so each cached page has the same reference count (the
+  number of live copies). An exit drops one reference per mapped shared
+  page and frees the page at zero; the slot resets when all references are
+  zero. A failed load runs the same free walk on its page table, so a new
+  cache page or a new slot returns to the free list. A copy that fails
+  while another copy lives only lowers the count back.
+- Page free on exit (`free_user_memory`): walks all 256 user root entries
+  (image and heap), frees private pages, frees each leaf table, clears the
+  root entry, and flushes the TLB. Heap pages and empty heap tables from
+  `mem_set_size` are cleared from the page table when they are freed, so
+  the exit walk does not free them twice.
+- Out-of-memory rollback (`load_app`, `load_elf_stream`, `copy_file_chunk`,
+  `mem_set_size`): a failed load frees the pages and leaf tables it mapped
+  and clears the slot. A failed heap growth frees the new pages and empty
+  leaf tables, keeps the old size and data, and flushes the TLB. A failed
+  lazy page fault kills only that app and then frees its memory.
+- Rust heap (`sdk/src/heap.rs`): split and merge keep the block list in
+  address order; sizes are rounded with a check; growth checks the limit
+  and returns null on error; alignment padding keeps 16-byte headers
+  aligned; zero-size and double free are no-ops.
+- C heap (`programs/c/app/app_support.c`): same split/merge design; size
+  overflow guards in `malloc`, `calloc` and `realloc`; `realloc` keeps the
+  old block on failure; `memcpy` length is below the new block size.
+- Host UI state (`runner/src/ui.rs`): window close drops its controls and
+  removes list, scroll, text-area, terminal, dialog and path state for
+  that window; destroying a control removes the same state.
+
+New test: `shared_image_pages_are_freed_when_the_last_copy_exits` in
+`runner/tests/user_memory.rs`. It launches two copies of an app, shows the
+second copy shares the text page, waits for both exits, and checks that
+`ram.free` returns to its value before the launches.
+
+Existing tests checked as part of this class: `runner/tests/heap.rs`
+(growth, rounding, shrink, limit, and full rollback with exact `ram.free`)
+and the other `runner/tests/user_memory.rs` tests (lazy pages and shared
+read-only pages).
+
+Note (not a bug): calling `mem_set_size` directly while allocator blocks
+are live is documented as unsupported. The kernel frees the pages at
+once; the allocator's block list still points into that area and the app
+can fault on its next block walk. The app hurts only itself.
+
+Verification: `cargo test --release --test user_memory` (3 tests) and
+`cargo test --release --test heap` (2 tests) pass.
