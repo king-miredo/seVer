@@ -31,9 +31,9 @@ memory. So the check goes by bug class, not by file.
   net tx/rx, UI request ring, kernel event ring, terminal state, draw list
   staging, socket slots, file handles. Check the rule "write only as much as
   there is room, never drop".
-- [ ] 2. Stack use. Check the kernel boot stack (16 KiB) and runner threads
+- [x] 2. Stack use. Check the kernel boot stack (16 KiB) and runner threads
   for large locals or arrays. Add a cheap size check or debug guard if
-  practical.
+  practical. (No guard added yet; see findings.)
 - [ ] 3. Parsers of untrusted bytes. Manifests, ELF, draw lists, UI channel
   words from apps, theme/SVI1 files, folder/image paths, and Archaic's HTML
   and image decoders. Goal: bad input kills an app or returns an error. It
@@ -93,3 +93,34 @@ Small notes (not bugs through the kernel, because the kernel checks first):
 - Host `CONTROL_GET_TEXT`, `FILEDIALOG_PATH` and `TERMINAL_READ` write into
   the shared kernel staging buffer. That is safe only because the kernel
   waits for the reply in `post_and_wait`.
+
+### 2. Stack use (checked 2026-12-30)
+
+No stack bug found. The items checked:
+
+- Kernel stacks: boot stack and trap stack are 16 KiB each. They are static
+  in `.bss.stack` (`kernel/src/main.rs`).
+- Large kernel data is all static: `STATE`, window `TABLE`, request and
+  event rings, `STAGE` (16 KiB), staging buffers in `files.rs` and `net.rs`,
+  page table roots and image caches. No large value is built on the stack.
+- I built the kernel as an ELF into `tmp/kelf/` and read the frames from
+  `riscv32-linux-gnu-objdump`. The largest single frame is 1472 bytes
+  (`apps::launch_app`, which holds a `Process` temporary). Next: 960 bytes
+  (`kernel_main`), 832 (`info_text`), 704 (`load_elf`), 672
+  (`preview_theme`), 480 (`trap_handler`). The old 17 KB `Table` frame is
+  gone.
+- A rough call-depth scan stops at about 1.4 KiB because many calls are
+  tail calls or inlined. A hand sum for the deepest path (trap handler, a
+  launch syscall, ELF load, manifest parse) is under 4 KiB. That leaves
+  over 12 KiB of the 16 KiB stack.
+- Runner threads use the default stack (2 MiB). The only big local is the
+  8 KiB worker buffer in `runner/src/net.rs` on its own thread.
+
+What came out of this check:
+
+- There is no guard that catches a stack overflow. A new large local would
+  corrupt the other stack or `.bss` again, like `73b97dc`. Two cheap
+  options: (a) a compile-time assert on the size of the big kernel types,
+  (b) a stack canary word at the low end of each kernel stack, checked in
+  the timer handler. Option (b) catches any overflow size at low cost.
+  Decision waits for the user.
