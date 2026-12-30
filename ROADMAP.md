@@ -17,10 +17,14 @@ your answers are recorded there. Step 1 is done: terminal input follow, the
 pass. Step 2 is done: USTM-1 Chat is the fixed-point main app installed as
 `ustm-chat`, with `/help`, `/cls`, `/retry`, the `User: ` prompt, the context
 and ready/thinking bar, and license and notice files in the app folder;
-Archaic also ships its license and notice. Step 3 is in progress: Shell,
-USTM-1 Chat and Files are resizable with minimum sizes, and host scroll views
-adjust when a window resizes. App wheel input remains and needs a small ABI
-addition.
+Archaic also ships its license and notice. Step 3 is done: Shell, USTM-1 Chat
+and Files are resizable with minimum sizes, host scroll views adjust when a
+window resizes, and apps get wheel input as `WINDOW_EVENT_WHEEL`. Step 4 is
+done: Settings has per-page Preview, Apply, Revert and Reset, fullscreen is a
+saved settings key, and display previews time out. Step 5 is done: Archaic
+waits 120 ms after a live resize before it redraws, and Balls stays at 60 fps
+with Archaic idle or during a vertical resize drag. Step 6 (limits audit) is
+next.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
@@ -180,6 +184,13 @@ Open notes (not scheduled as steps):
 - Host launcher and packaging: `sver run` (with env or folder), `sver install <app> <volume>` and `sver pack <folder> <image>`, later a desktop entry.
 - Task bar overflow: when the task bar has too many window buttons, show a `...` button that opens a list of the remaining windows.
 - Flexible limits: replace the fixed process and window slots with RAM-based limits when the system grows past 32 slots.
+- Scheduler wake latency (from the step 5 measurements, and the user's
+  `scheduler improvements?` thought): while Archaic loads or updates a heavy
+  page, Balls still shows 60.0 fps mean, but its 1% low rises to about 26 ms
+  and its 0.1% low to about 38 ms. The kernel timer slice is
+  `TIMER_INTERVAL` = 50,000 instructions (about 20–30 ms). A smaller slice
+  (for example 10,000–20,000 instructions) is a candidate to test. Measure
+  before and after.
 - Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. USTM-1 Chat and Archaic ship `LICENSE` and a short `NOTICE` in their installed app folders; the top-level `LICENSE` and `THIRD_PARTY.md` remain release work.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
