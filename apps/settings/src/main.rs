@@ -2,15 +2,18 @@
 //!
 //! One window with four pages: Display, Desktop & Theme, Apps and About. A row
 //! of page buttons swaps the page controls; the app keeps all field values in
-//! memory. A shared bottom row has Preview, Keep, Revert, Reset and a status
-//! label. Preview shows the palette ramp, desktop, theme colors, theme sizes
-//! and theme folder art for 10 seconds and then the kernel reverts them. Keep
-//! applies mode, size, scale, ramp, theme and writes the volume file
-//! `settings`. Revert restores the saved look and fields. Reset puts the
-//! defaults into the fields without applying them. The Apps page lists
+//! memory. A shared bottom row has Preview, Apply, Revert, Reset and a status
+//! label. Preview, Apply, Revert and Reset act only on the current page. On
+//! the Display page Preview shows the mode, palette ramp, size, scale and
+//! fullscreen state for 10 seconds and then the kernel reverts them; Apply
+//! applies that page and writes the volume file `settings`. A size presets
+//! list fills the size fields from the host screen size. Revert restores the
+//! saved values of the current page, and Reset puts the defaults into the
+//! fields of the current page without applying them. The Apps page lists
 //! installed apps, their manifest `perm` names and their answer in the
 //! `permissions` file; Allow and Deny write that answer for the selected app.
 //! The About page shows version and system facts from `info_text`.
+//! The bottom row is hidden on the About page.
 
 #![no_std]
 #![no_main]
@@ -26,9 +29,12 @@ use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
-const WIN_W: u16 = 440;
-const WIN_H: u16 = 300;
+const WIN_W: u16 = 480;
+const WIN_H: u16 = 320;
 const PAGE_Y: u16 = 62;
+const BAR_Y: u16 = WIN_H - 50;
+const STATUS_Y: u16 = WIN_H - 24;
+const MAX_PRESETS: usize = 8;
 const FIELD_BUF: usize = 255;
 const LIST_BYTES: usize = 4096;
 const PERM_BYTES: usize = 4096;
@@ -67,6 +73,9 @@ const HEIGHT_ID: u32 = 33;
 const SCALE_LABEL_ID: u32 = 34;
 const SCALE_ID: u32 = 35;
 const NOW_LABEL_ID: u32 = 36;
+const FULLSCREEN_ID: u32 = 37;
+const PRESETS_ID: u32 = 38;
+const PRESETS_LABEL_ID: u32 = 39;
 
 // Desktop & Theme page controls.
 const THEME_LABEL_ID: u32 = 40;
@@ -111,7 +120,7 @@ const ABOUT_3_ID: u32 = 82;
 const ABOUT_4_ID: u32 = 83;
 const ABOUT_5_ID: u32 = 84;
 
-const DISPLAY_IDS: [u32; 17] = [
+const DISPLAY_IDS: [u32; 20] = [
     MODE_LABEL_ID,
     GRAY_ID,
     COLOR_ID,
@@ -129,6 +138,9 @@ const DISPLAY_IDS: [u32; 17] = [
     SCALE_LABEL_ID,
     SCALE_ID,
     NOW_LABEL_ID,
+    FULLSCREEN_ID,
+    PRESETS_ID,
+    PRESETS_LABEL_ID,
 ];
 
 const THEME_IDS: [u32; 29] = [
@@ -173,13 +185,13 @@ const APPS_IDS: [u32; 5] = [
 const ABOUT_IDS: [u32; 5] = [ABOUT_1_ID, ABOUT_2_ID, ABOUT_3_ID, ABOUT_4_ID, ABOUT_5_ID];
 
 const STRIP_X: i32 = 12;
-const STRIP_Y: i32 = PAGE_Y as i32 + 124;
-const STRIP_BAND_W: i32 = 20;
+const STRIP_Y: i32 = PAGE_Y as i32 + 126;
+const STRIP_BAND_W: i32 = 16;
 const STRIP_H: u32 = 14;
-const SWATCH_X: i32 = 176;
-const SWATCH_Y: i32 = PAGE_Y as i32 + 64;
-const SWATCH_W: u32 = 24;
-const SWATCH_H: u32 = 56;
+const SWATCH_X: i32 = 340;
+const SWATCH_Y: i32 = PAGE_Y as i32 + 126;
+const SWATCH_W: u32 = 16;
+const SWATCH_H: u32 = 16;
 const SWATCH_GAP: i32 = 4;
 const SWATCH_COLORS: [u32; 6] = [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff];
 
@@ -206,6 +218,8 @@ struct App {
     page: Page,
     saved: Settings,
     pending: Settings,
+    presets: [(u32, u32, u32, bool); MAX_PRESETS],
+    preset_count: usize,
     themes: [[u8; settings::THEME_NAME_MAX]; MAX_THEMES],
     theme_lens: [usize; MAX_THEMES],
     theme_count: usize,
@@ -223,6 +237,8 @@ impl App {
             page: Page::Display,
             saved: Settings::default(),
             pending: Settings::default(),
+            presets: [(0, 0, 1, false); MAX_PRESETS],
+            preset_count: 0,
             themes: [[0; settings::THEME_NAME_MAX]; MAX_THEMES],
             theme_lens: [0; MAX_THEMES],
             theme_count: 0,
@@ -330,6 +346,7 @@ fn show_display(window: &Window, pending: &Settings) {
     show_number(window, WIDTH_ID, pending.width);
     show_number(window, HEIGHT_ID, pending.height);
     show_number(window, SCALE_ID, pending.scale);
+    let _ = window.control_set_checked(FULLSCREEN_ID, pending.fullscreen);
 }
 
 fn show_theme_fields(window: &Window, pending: &Settings) {
@@ -376,6 +393,86 @@ fn show_active(window: &Window) {
     buf[len..len + count].copy_from_slice(&digits[..count]);
     len += count;
     let _ = window.control_set_text(NOW_LABEL_ID, &buf[..len]);
+}
+
+/// Ask the host for one number from `info_text`, or `None`.
+fn host_number(name: &[u8]) -> Option<u32> {
+    let mut buf = [0u8; 64];
+    let text = query(name, &mut buf);
+    settings::parse_u32(text)
+}
+
+fn host_fullscreen() -> bool {
+    host_number(b"host.fullscreen").unwrap_or(0) != 0
+}
+
+/// Fill the preset list from the host screen size. Fullscreen presets use the
+/// screen size divided by the scale; Window 75% presets use 75% of the screen
+/// size divided by the scale. A preset shows only when the guest size is at
+/// least 640x360.
+fn build_presets(app: &mut App) {
+    app.preset_count = 0;
+    let screen_w = host_number(b"host.width").unwrap_or(0);
+    let screen_h = host_number(b"host.height").unwrap_or(0);
+    if screen_w == 0 || screen_h == 0 {
+        return;
+    }
+    for &(fullscreen, percent) in &[(true, 100u32), (false, 75u32)] {
+        for scale in 1..=4u32 {
+            let width = (screen_w * percent / 100) / scale;
+            let height = (screen_h * percent / 100) / scale;
+            if width < settings::MIN_WIDTH
+                || height < settings::MIN_HEIGHT
+                || width > settings::MAX_WIDTH
+                || height > settings::MAX_HEIGHT
+                || app.preset_count >= MAX_PRESETS
+            {
+                continue;
+            }
+            app.presets[app.preset_count] = (width, height, scale, fullscreen);
+            app.preset_count += 1;
+        }
+    }
+}
+
+fn push_decimal(dst: &mut [u8], len: &mut usize, value: u32) {
+    let mut digits = [0u8; 10];
+    let count = settings::format_u32(value, &mut digits);
+    push_bytes(dst, len, &digits[..count]);
+}
+
+fn show_presets(window: &Window, app: &App) {
+    let _ = window.control_list_clear(PRESETS_ID);
+    for index in 0..app.preset_count {
+        let (width, height, scale, fullscreen) = app.presets[index];
+        let mut buf = [0u8; 64];
+        let mut len = 0usize;
+        if fullscreen {
+            push_bytes(&mut buf, &mut len, b"Fullscreen ");
+        } else {
+            push_bytes(&mut buf, &mut len, b"Window 75% ");
+        }
+        push_decimal(&mut buf, &mut len, scale);
+        push_bytes(&mut buf, &mut len, b"x - ");
+        push_decimal(&mut buf, &mut len, width);
+        push_bytes(&mut buf, &mut len, b"x");
+        push_decimal(&mut buf, &mut len, height);
+        let _ = window.control_list_add(PRESETS_ID, &buf[..len]);
+    }
+}
+
+fn create_bottom_bar(window: &Window) {
+    let _ = window.control_set(BUTTON, PREVIEW_ID, 12, BAR_Y, 64, 20, b"Preview");
+    let _ = window.control_set(BUTTON, KEEP_ID, 84, BAR_Y, 56, 20, b"Apply");
+    let _ = window.control_set(BUTTON, REVERT_ID, 148, BAR_Y, 64, 20, b"Revert");
+    let _ = window.control_set(BUTTON, RESET_ID, 220, BAR_Y, 56, 20, b"Reset");
+    let _ = window.control_set(LABEL, STATUS_ID, 12, STATUS_Y, 456, 16, b"");
+}
+
+fn remove_bottom_bar(window: &Window) {
+    for id in [PREVIEW_ID, KEEP_ID, REVERT_ID, RESET_ID, STATUS_ID] {
+        let _ = window.control_remove(id);
+    }
 }
 
 fn field_text(window: &Window, id: u32, buf: &mut [u8; FIELD_BUF]) -> Option<usize> {
@@ -612,7 +709,8 @@ fn remove_page_controls(window: &Window, page: Page) {
     }
 }
 
-fn create_display_page(window: &Window, pending: &Settings) {
+fn create_display_page(window: &Window, app: &mut App) {
+    build_presets(app);
     let y = PAGE_Y;
     let _ = window.control_set(LABEL, MODE_LABEL_ID, 12, y + 2, 120, 16, b"Screen mode");
     let _ = window.control_set(RADIO, GRAY_ID, 12, y + 20, 64, 16, b"Gray");
@@ -620,20 +718,24 @@ fn create_display_page(window: &Window, pending: &Settings) {
     let _ = window.control_set_group(GRAY_ID, MODE_GROUP);
     let _ = window.control_set_group(COLOR_ID, MODE_GROUP);
     let _ = window.control_set(LABEL, DARK_LABEL_ID, 12, y + 44, 36, 16, b"Dark");
-    let _ = window.control_set(TEXT_FIELD, DARK_ID, 52, y + 42, 100, 18, b"");
+    let _ = window.control_set(TEXT_FIELD, DARK_ID, 58, y + 42, 94, 18, b"");
     let _ = window.control_set(LABEL, MID_LABEL_ID, 12, y + 66, 36, 16, b"Mid");
-    let _ = window.control_set(TEXT_FIELD, MID_ID, 52, y + 64, 100, 18, b"");
+    let _ = window.control_set(TEXT_FIELD, MID_ID, 58, y + 64, 94, 18, b"");
     let _ = window.control_set(LABEL, LIGHT_LABEL_ID, 12, y + 88, 40, 16, b"Light");
-    let _ = window.control_set(TEXT_FIELD, LIGHT_ID, 52, y + 86, 100, 18, b"");
-    let _ = window.control_set(LABEL, TEST_LABEL_ID, 176, y + 44, 140, 16, b"Test colors");
-    let _ = window.control_set(LABEL, SIZE_LABEL_ID, 12, y + 144, 32, 16, b"Size");
-    let _ = window.control_set(TEXT_FIELD, WIDTH_ID, 46, y + 140, 48, 18, b"");
-    let _ = window.control_set(LABEL, X_LABEL_ID, 98, y + 144, 10, 16, b"x");
-    let _ = window.control_set(TEXT_FIELD, HEIGHT_ID, 110, y + 140, 48, 18, b"");
-    let _ = window.control_set(LABEL, SCALE_LABEL_ID, 162, y + 144, 40, 16, b"Scale");
-    let _ = window.control_set(TEXT_FIELD, SCALE_ID, 204, y + 140, 32, 18, b"");
-    let _ = window.control_set(LABEL, NOW_LABEL_ID, 242, y + 144, 190, 16, b"");
-    show_display(window, pending);
+    let _ = window.control_set(TEXT_FIELD, LIGHT_ID, 58, y + 86, 94, 18, b"");
+    let _ = window.control_set(LABEL, PRESETS_LABEL_ID, 176, y + 2, 200, 16, b"Size presets");
+    let _ = window.control_set(LIST, PRESETS_ID, 176, y + 20, 292, 100, b"");
+    show_presets(window, app);
+    let _ = window.control_set(LABEL, TEST_LABEL_ID, 272, y + 127, 64, 16, b"Colors");
+    let _ = window.control_set(LABEL, SIZE_LABEL_ID, 12, y + 150, 32, 16, b"Size");
+    let _ = window.control_set(TEXT_FIELD, WIDTH_ID, 46, y + 146, 48, 18, b"");
+    let _ = window.control_set(LABEL, X_LABEL_ID, 98, y + 150, 10, 16, b"x");
+    let _ = window.control_set(TEXT_FIELD, HEIGHT_ID, 110, y + 146, 48, 18, b"");
+    let _ = window.control_set(LABEL, SCALE_LABEL_ID, 164, y + 150, 40, 16, b"Scale");
+    let _ = window.control_set(TEXT_FIELD, SCALE_ID, 206, y + 146, 32, 18, b"");
+    let _ = window.control_set(CHECKBOX, FULLSCREEN_ID, 252, y + 146, 110, 20, b"Fullscreen");
+    let _ = window.control_set(LABEL, NOW_LABEL_ID, 12, y + 172, 240, 16, b"");
+    show_display(window, &app.pending);
     show_active(window);
 }
 
@@ -1184,36 +1286,12 @@ fn create_about_page(window: &Window) {
 
 fn create_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
     match app.page {
-        Page::Display => create_display_page(window, &app.pending),
+        Page::Display => create_display_page(window, app),
         Page::Theme => create_theme_page(window, app, raw),
         Page::Apps => create_apps_page(window, app, raw),
         Page::About => create_about_page(window),
     }
     let _ = window.control_set_text(HEADING_ID, app.page.title());
-}
-
-fn show_current(window: &Window, app: &App) {
-    match app.page {
-        Page::Display => show_display(window, &app.pending),
-        Page::Theme => show_theme_fields(window, &app.pending),
-        Page::Apps => {
-            let _ = window.control_set_checked(APPS_NETWORK_ID, app.pending.network);
-        }
-        Page::About => {}
-    }
-}
-
-fn read_current(window: &Window, app: &mut App) -> Result<(), &'static [u8]> {
-    let mut pending = app.pending;
-    let result = match app.page {
-        Page::Display => read_display(window, &mut pending),
-        Page::Theme => read_theme(window, &mut pending),
-        Page::Apps | Page::About => Ok(()),
-    };
-    if result.is_ok() {
-        app.pending = pending;
-    }
-    result
 }
 
 fn select_theme(window: &Window, app: &mut App, index: u32) {
@@ -1231,66 +1309,187 @@ fn select_theme(window: &Window, app: &mut App, index: u32) {
     show_theme_now(window, &app.pending);
 }
 
+fn copy_display(dst: &mut Settings, src: &Settings) {
+    dst.mode = src.mode;
+    dst.dark = src.dark;
+    dst.mid = src.mid;
+    dst.light = src.light;
+    dst.width = src.width;
+    dst.height = src.height;
+    dst.scale = src.scale;
+    dst.fullscreen = src.fullscreen;
+}
+
+fn copy_theme(dst: &mut Settings, src: &Settings) {
+    dst.theme = src.theme;
+    dst.theme_name = src.theme_name;
+    dst.theme_name_len = src.theme_name_len;
+}
+
+fn copy_apps(dst: &mut Settings, src: &Settings) {
+    dst.network = src.network;
+}
+
 fn do_preview(window: &Window, app: &mut App) {
-    if let Err(message) = read_current(window, app) {
-        set_status(window, message);
-        return;
-    }
-    let ramp = app.pending.ramp();
-    let ramp_result = syscall::display_preview_ramp(&ramp);
-    let theme_result =
-        window.theme_preview(&app.pending.theme.to_words(), app.pending.theme_name());
-    if ramp_result == 0 && theme_result.is_ok() {
-        set_status(window, b"preview (reverts after 10 s)");
-    } else {
-        set_status(window, b"preview failed");
+    match app.page {
+        Page::Display => {
+            if let Err(message) = read_display(window, &mut app.pending) {
+                set_status(window, message);
+                return;
+            }
+            let pending = app.pending;
+            let ramp = pending.ramp();
+            let result = syscall::display_preview(
+                &ramp,
+                pending.width,
+                pending.height,
+                pending.scale,
+                pending.mode,
+                pending.fullscreen,
+            );
+            if result == 0 {
+                show_active(window);
+                set_status(window, b"preview (reverts after 10 s)");
+            } else if result == ERR_NO_FIT {
+                set_status(window, b"does not fit on this screen");
+            } else {
+                set_status(window, b"preview failed");
+            }
+        }
+        Page::Theme => {
+            if let Err(message) = read_theme(window, &mut app.pending) {
+                set_status(window, message);
+                return;
+            }
+            let pending = app.pending;
+            match window.theme_preview(&pending.theme.to_words(), pending.theme_name()) {
+                Ok(()) => set_status(window, b"preview (reverts after 10 s)"),
+                Err(_) => set_status(window, b"preview failed"),
+            }
+        }
+        Page::Apps => set_status(window, b"nothing to preview"),
+        Page::About => {}
     }
 }
 
-fn do_keep(window: &Window, app: &mut App) {
-    if let Err(message) = read_current(window, app) {
-        set_status(window, message);
-        return;
-    }
-    let pending = app.pending;
-    let geometry = syscall::display_set_geometry(pending.width, pending.height, pending.scale);
-    if geometry == ERR_NO_FIT {
-        set_status(window, b"does not fit on this screen");
-        return;
-    }
-    if geometry != 0 {
-        set_status(window, b"apply failed");
-        return;
-    }
-    let mode_result = syscall::display_set_mode(pending.mode);
-    let ramp = pending.ramp();
-    let ramp_result = syscall::display_set_ramp(&ramp);
-    let theme_result = window.theme_set(&pending.theme.to_words(), pending.theme_name());
-    if mode_result == 0 && ramp_result == 0 && theme_result.is_ok() {
-        app.saved = pending;
-        show_active(window);
-        if save_settings(&pending) {
-            set_status(window, b"saved");
-        } else {
-            set_status(window, b"applied, save failed");
+fn do_apply(window: &Window, app: &mut App) {
+    match app.page {
+        Page::Display => {
+            if let Err(message) = read_display(window, &mut app.pending) {
+                set_status(window, message);
+                return;
+            }
+            let pending = app.pending;
+            let geometry =
+                syscall::display_set_geometry(pending.width, pending.height, pending.scale);
+            if geometry == ERR_NO_FIT {
+                set_status(window, b"does not fit on this screen");
+                return;
+            }
+            if geometry != 0 {
+                set_status(window, b"apply failed");
+                return;
+            }
+            if syscall::display_set_fullscreen(pending.fullscreen) != 0 {
+                set_status(window, b"apply failed");
+                return;
+            }
+            let mode_result = syscall::display_set_mode(pending.mode);
+            let ramp = pending.ramp();
+            let ramp_result = syscall::display_set_ramp(&ramp);
+            if mode_result == 0 && ramp_result == 0 {
+                copy_display(&mut app.saved, &pending);
+                show_active(window);
+                if save_settings(&app.saved) {
+                    set_status(window, b"saved");
+                } else {
+                    set_status(window, b"applied, save failed");
+                }
+            } else {
+                set_status(window, b"apply failed");
+            }
         }
-    } else {
-        set_status(window, b"apply failed");
+        Page::Theme => {
+            if let Err(message) = read_theme(window, &mut app.pending) {
+                set_status(window, message);
+                return;
+            }
+            let pending = app.pending;
+            if window
+                .theme_set(&pending.theme.to_words(), pending.theme_name())
+                .is_ok()
+            {
+                copy_theme(&mut app.saved, &pending);
+                if save_settings(&app.saved) {
+                    set_status(window, b"saved");
+                } else {
+                    set_status(window, b"applied, save failed");
+                }
+            } else {
+                set_status(window, b"apply failed");
+            }
+        }
+        Page::Apps => {
+            app.pending.network = window
+                .control_get_checked(APPS_NETWORK_ID)
+                .unwrap_or(app.pending.network);
+            copy_apps(&mut app.saved, &app.pending);
+            if save_settings(&app.saved) {
+                set_status(window, b"saved");
+            } else {
+                set_status(window, b"save failed");
+            }
+        }
+        Page::About => {}
     }
 }
 
 fn do_revert(window: &Window, app: &mut App) {
-    let ramp = app.saved.ramp();
-    let _ = syscall::display_set_ramp(&ramp);
-    let _ = window.theme_set(&app.saved.theme.to_words(), app.saved.theme_name());
-    app.pending = app.saved;
-    show_current(window, app);
-    set_status(window, b"reverted");
+    let saved = app.saved;
+    match app.page {
+        Page::Display => {
+            copy_display(&mut app.pending, &saved);
+            let _ = syscall::display_set_geometry(saved.width, saved.height, saved.scale);
+            let _ = syscall::display_set_fullscreen(saved.fullscreen);
+            let _ = syscall::display_set_mode(saved.mode);
+            let ramp = saved.ramp();
+            let _ = syscall::display_set_ramp(&ramp);
+            show_display(window, &app.pending);
+            show_active(window);
+            set_status(window, b"reverted");
+        }
+        Page::Theme => {
+            copy_theme(&mut app.pending, &saved);
+            let _ = window.theme_set(&saved.theme.to_words(), saved.theme_name());
+            show_theme_fields(window, &app.pending);
+            set_status(window, b"reverted");
+        }
+        Page::Apps => {
+            copy_apps(&mut app.pending, &saved);
+            let _ = window.control_set_checked(APPS_NETWORK_ID, app.pending.network);
+            set_status(window, b"reverted");
+        }
+        Page::About => {}
+    }
 }
 
 fn do_reset(window: &Window, app: &mut App) {
-    app.pending = Settings::default();
-    show_current(window, app);
+    let defaults = Settings::default();
+    match app.page {
+        Page::Display => {
+            copy_display(&mut app.pending, &defaults);
+            show_display(window, &app.pending);
+        }
+        Page::Theme => {
+            copy_theme(&mut app.pending, &defaults);
+            show_theme_fields(window, &app.pending);
+        }
+        Page::Apps => {
+            copy_apps(&mut app.pending, &defaults);
+            let _ = window.control_set_checked(APPS_NETWORK_ID, app.pending.network);
+        }
+        Page::About => {}
+    }
     set_status(window, b"defaults (not applied)");
 }
 
@@ -1337,15 +1536,12 @@ pub extern "C" fn sver_main() -> ! {
     let _ = window.control_set(BUTTON, PAGE_APPS_ID, 236, 8, 60, 20, b"Apps");
     let _ = window.control_set(BUTTON, PAGE_ABOUT_ID, 300, 8, 64, 20, b"About");
     let _ = window.control_set(LABEL, HEADING_ID, 12, 38, 300, 16, b"Display");
-    let _ = window.control_set(BUTTON, PREVIEW_ID, 12, 250, 64, 20, b"Preview");
-    let _ = window.control_set(BUTTON, KEEP_ID, 84, 250, 56, 20, b"Keep");
-    let _ = window.control_set(BUTTON, REVERT_ID, 148, 250, 64, 20, b"Revert");
-    let _ = window.control_set(BUTTON, RESET_ID, 220, 250, 56, 20, b"Reset");
-    let _ = window.control_set(LABEL, STATUS_ID, 12, 276, 416, 16, b"");
+    create_bottom_bar(&window);
 
     let saved = load_settings().unwrap_or(Settings::default());
     app.saved = saved;
     app.pending = saved;
+    app.pending.fullscreen = host_fullscreen();
     app.page = Page::Display;
     create_page(&window, app, raw);
     set_status(&window, b"ready");
@@ -1371,8 +1567,17 @@ pub extern "C" fn sver_main() -> ! {
                                 _ => Page::Display,
                             };
                             if page != app.page {
-                                remove_page_controls(&window, app.page);
+                                let old = app.page;
+                                remove_page_controls(&window, old);
                                 app.page = page;
+                                if page == Page::About {
+                                    remove_bottom_bar(&window);
+                                } else if old == Page::About {
+                                    create_bottom_bar(&window);
+                                }
+                                if page == Page::Display {
+                                    app.pending.fullscreen = host_fullscreen();
+                                }
                                 create_page(&window, app, raw);
                                 set_status(&window, b"ready");
                             }
@@ -1383,7 +1588,7 @@ pub extern "C" fn sver_main() -> ! {
                             redraw = true;
                         }
                         KEEP_ID => {
-                            do_keep(&window, app);
+                            do_apply(&window, app);
                             redraw = true;
                         }
                         REVERT_ID => {
@@ -1420,6 +1625,13 @@ pub extern "C" fn sver_main() -> ! {
                         set_status(&window, b"mode not applied");
                         redraw = true;
                         changed = true;
+                    } else if control == FULLSCREEN_ID {
+                        app.pending.fullscreen = window
+                            .control_get_checked(FULLSCREEN_ID)
+                            .unwrap_or(false);
+                        set_status(&window, b"changed (not applied)");
+                        redraw = true;
+                        changed = true;
                     } else if is_display_field(control) {
                         match read_display(&window, &mut app.pending) {
                             Ok(()) => set_status(&window, b"changed (not applied)"),
@@ -1444,7 +1656,29 @@ pub extern "C" fn sver_main() -> ! {
                     }
                 }
                 Ok(Some(Event::Select { control, data })) => {
-                    if control == THEME_LIST_ID {
+                    if control == PRESETS_ID {
+                        let index = data as usize;
+                        if index < app.preset_count {
+                            let (width, height, scale, fullscreen) = app.presets[index];
+                            app.pending.width = width;
+                            app.pending.height = height;
+                            app.pending.scale = scale;
+                            app.pending.fullscreen = fullscreen;
+                            show_display(&window, &app.pending);
+                            let mut msg = [0u8; 64];
+                            let mut len = 0usize;
+                            push_bytes(&mut msg, &mut len, b"preset ");
+                            push_decimal(&mut msg, &mut len, width);
+                            push_bytes(&mut msg, &mut len, b"x");
+                            push_decimal(&mut msg, &mut len, height);
+                            push_bytes(&mut msg, &mut len, b" at ");
+                            push_decimal(&mut msg, &mut len, scale);
+                            push_bytes(&mut msg, &mut len, b"x (not applied)");
+                            set_status(&window, &msg[..len]);
+                            redraw = true;
+                            changed = true;
+                        }
+                    } else if control == THEME_LIST_ID {
                         select_theme(&window, app, data);
                         set_status(&window, b"theme changed (not applied)");
                         changed = true;

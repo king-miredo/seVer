@@ -34,12 +34,15 @@ pub mod name {
     /// Host milliseconds the guest CPU was not idle since boot. Format:
     /// decimal.
     pub const CPU_BUSY_MS: &[u8] = b"cpu.busy_ms";
-    /// Usable host screen width in physical pixels, 0 when unknown. Answered
-    /// by the runner. Format: decimal.
+    /// Host screen width (the whole host display) in physical pixels, 0 when
+    /// unknown. Answered by the runner. Format: decimal.
     pub const HOST_WIDTH: &[u8] = b"host.width";
-    /// Usable host screen height in physical pixels, 0 when unknown. Answered
-    /// by the runner. Format: decimal.
+    /// Host screen height (the whole host display) in physical pixels, 0 when
+    /// unknown. Answered by the runner. Format: decimal.
     pub const HOST_HEIGHT: &[u8] = b"host.height";
+    /// Host window fullscreen state: `1` when fullscreen and `0` when
+    /// windowed. Answered by the runner. Format: decimal.
+    pub const HOST_FULLSCREEN: &[u8] = b"host.fullscreen";
     /// seVer version string (the runner package version, for example
     /// `0.1.0`). Answered by the runner.
     pub const SVER_VERSION: &[u8] = b"sver.version";
@@ -51,7 +54,7 @@ mod tests {
 
     #[test]
     fn names_fit_the_limit_and_are_distinct() {
-        let names: [&[u8]; 13] = [
+        let names: [&[u8]; 14] = [
             name::SCREEN_WIDTH,
             name::SCREEN_HEIGHT,
             name::SCREEN_SCALE,
@@ -64,6 +67,7 @@ mod tests {
             name::CPU_BUSY_MS,
             name::HOST_WIDTH,
             name::HOST_HEIGHT,
+            name::HOST_FULLSCREEN,
             name::SVER_VERSION,
         ];
         for (index, &entry) in names.iter().enumerate() {

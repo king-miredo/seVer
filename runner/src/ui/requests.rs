@@ -257,6 +257,20 @@ impl UiService {
                 }
                 Reply { token: 0, value }
             }
+            request::SET_FULLSCREEN => {
+                let value = match words[3] {
+                    0 => {
+                        self.request_fullscreen(false);
+                        1
+                    }
+                    1 => {
+                        self.request_fullscreen(true);
+                        1
+                    }
+                    _ => 0,
+                };
+                Reply { token: 0, value }
+            }
             request::MENUBAR_SET => {
                 let len = words[3] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
@@ -990,6 +1004,11 @@ impl UiService {
                         info::name::HOST_HEIGHT => {
                             let height = bus.read32(HOST_DISPLAY_HEIGHT).unwrap_or(0);
                             let len = format_decimal(u64::from(height), &mut answer);
+                            &answer[..len]
+                        }
+                        info::name::HOST_FULLSCREEN => {
+                            let fullscreen = u64::from(bus.host_fullscreen());
+                            let len = format_decimal(fullscreen, &mut answer);
                             &answer[..len]
                         }
                         info::name::SVER_VERSION => env!("CARGO_PKG_VERSION").as_bytes(),

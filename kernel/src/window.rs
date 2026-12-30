@@ -1342,6 +1342,27 @@ pub fn set_theme_nowait(words: &[u32; THEME_WORDS], id: &[u8]) {
     post_request(&theme_request(words, id));
 }
 
+/// Build a `SET_FULLSCREEN` request. `arg0` is 1 for fullscreen or 0 for
+/// windowed.
+fn fullscreen_request(on: bool) -> [u32; REQUEST_WORDS] {
+    request_header(request::SET_FULLSCREEN, 0, 0, on as u32, 0, 0, 0)
+}
+
+/// Ask the host to set the window fullscreen state. Returns 0 or an error.
+pub fn set_fullscreen(on: bool) -> u32 {
+    if post_and_wait(&fullscreen_request(on)) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Ask the host to set the window fullscreen state without waiting. Used by
+/// the timer interrupt to restore an expired preview.
+pub fn set_fullscreen_nowait(on: bool) {
+    post_request(&fullscreen_request(on));
+}
+
 /// Set the menu bar of the window owned by `owner` from the user bytes at
 /// `ptr`, length `len`. A zero length clears the menu bar. Returns 0 or an
 /// error.

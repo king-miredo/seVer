@@ -462,6 +462,10 @@ pub mod request {
     /// capacity is too small (the pending line stays), or `ERR_NOT_FOUND`
     /// when there is no pending line.
     pub const TERMINAL_READ: u32 = 31;
+    /// Set the host window fullscreen state. `arg0` is 1 for fullscreen or 0
+    /// for windowed. The host replies 1 when it accepts the request and 0 when
+    /// `arg0` is not 0 or 1. The runner applies the state on its next poll.
+    pub const SET_FULLSCREEN: u32 = 32;
 }
 
 /// Request data word index of the parent control id in `CONTROL_SET`.
@@ -562,6 +566,7 @@ mod tests {
         assert_eq!(request::CONTROL_FOCUS, 29);
         assert_eq!(request::TERMINAL_WRITE, 30);
         assert_eq!(request::TERMINAL_READ, 31);
+        assert_eq!(request::SET_FULLSCREEN, 32);
         assert_eq!(control_kind::SLIDER, 9);
         assert_eq!(FRAME_MARGIN_MS, 6);
     }

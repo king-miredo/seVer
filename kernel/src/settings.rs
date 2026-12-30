@@ -48,11 +48,20 @@ static GEOMETRY: GeometryCell = GeometryCell(UnsafeCell::new(Geometry {
     host_height: 0,
 }));
 
-/// An active ramp preview waiting to be reverted.
+/// The display state a preview restores on a timeout or app exit.
+#[derive(Clone, Copy)]
+struct SavedDisplay {
+    ramp: [u32; DISPLAY_RAMP_ENTRIES],
+    mode: u32,
+    fullscreen: bool,
+    requested: Option<(u32, u32, u32)>,
+}
+
+/// An active display preview waiting to be reverted.
 #[derive(Clone, Copy)]
 pub(crate) struct Preview {
-    pub(crate) saved: [u32; DISPLAY_RAMP_ENTRIES],
-    pub(crate) until: u64,
+    saved: SavedDisplay,
+    until: u64,
 }
 
 /// The current theme descriptor and theme folder id, and an optional preview
@@ -433,7 +442,8 @@ pub(crate) fn get_scale() -> u32 {
 /// `display_set_geometry` syscall. Lowers the scale to fit the host screen.
 /// Returns `ERR_NO_FIT` and changes nothing when the size does not fit the
 /// host screen at scale 1. On success the requested geometry is remembered
-/// for refits when the host display area changes.
+/// for refits when the host display area changes. Cancels any active display
+/// preview.
 pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     if width == 0
         || height == 0
@@ -450,6 +460,9 @@ pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     else {
         return ERR_NO_FIT;
     };
+    unsafe {
+        (*STATE.0.get()).preview = None;
+    }
     let state = unsafe { &mut *GEOMETRY.0.get() };
     state.requested = Some((width, height, scale));
     state.host_width = host_width;
@@ -458,12 +471,16 @@ pub(crate) fn set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     0
 }
 
-/// `display_set_mode` syscall.
+/// `display_set_mode` syscall. Cancels any active display preview.
 pub(crate) fn set_mode(mode: u32) -> u32 {
     if mode != DISPLAY_MODE_GRAY && mode != DISPLAY_MODE_COLOR {
         return ERR_BAD_COMMAND;
     }
+    unsafe {
+        (*STATE.0.get()).preview = None;
+    }
     write32(DISPLAY_MODE, mode);
+    write32(DISPLAY_PRESENT, 1);
     0
 }
 
@@ -476,22 +493,116 @@ pub(crate) fn set_ramp(root_pa: u32, ptr: u32) -> u32 {
     let state = unsafe { &mut *STATE.0.get() };
     state.preview = None;
     write_ramp(&ramp);
+    write32(DISPLAY_PRESENT, 1);
     0
 }
 
-/// `display_preview_ramp` syscall. The first preview saves the current ramp;
-/// later previews keep that saved ramp and move the deadline.
-pub(crate) fn preview_ramp(root_pa: u32, ptr: u32) -> u32 {
-    let ramp = match copy_ramp(root_pa, ptr) {
-        Some(ramp) => ramp,
-        None => return ERR_BAD_BUFFER,
+/// True when the host says the window is fullscreen.
+fn host_fullscreen() -> bool {
+    let mut text = [0u8; 8];
+    let len = crate::window::host_info_text(b"host.fullscreen", &mut text);
+    len == 1 && text[0] == b'1'
+}
+
+/// The display state a new preview must restore.
+fn saved_display() -> SavedDisplay {
+    SavedDisplay {
+        ramp: read_ramp(),
+        mode: read32(DISPLAY_MODE),
+        fullscreen: host_fullscreen(),
+        requested: unsafe { (*GEOMETRY.0.get()).requested },
+    }
+}
+
+/// Restore a saved display state: fullscreen state, mode, ramp, size and
+/// scale. The host request does not wait, so the timer interrupt can call it.
+fn apply_saved(saved: &SavedDisplay) {
+    crate::window::set_fullscreen_nowait(saved.fullscreen);
+    write32(DISPLAY_MODE, saved.mode);
+    write_ramp(&saved.ramp);
+    let (host_width, host_height) = host_area();
+    let geometry = unsafe { &mut *GEOMETRY.0.get() };
+    geometry.requested = saved.requested;
+    geometry.host_width = host_width;
+    geometry.host_height = host_height;
+    if let Some((width, height, scale)) = saved.requested {
+        if let Some((fit_width, fit_height, fit_scale)) =
+            abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+        {
+            apply_geometry(fit_width, fit_height, fit_scale);
+        }
+    }
+    write32(DISPLAY_PRESENT, 1);
+}
+
+/// `display_set_fullscreen` syscall. Cancels any active display preview.
+pub(crate) fn set_fullscreen(on: u32) -> u32 {
+    if on > 1 {
+        return ERR_BAD_COMMAND;
+    }
+    let result = crate::window::set_fullscreen(on == 1);
+    if result == 0 {
+        unsafe {
+            (*STATE.0.get()).preview = None;
+        }
+    }
+    result
+}
+
+/// `display_preview` syscall. `packed_size` is `(height << 16) | width` and
+/// `flags` holds the mode in bit 0 (0 gray, 1 color) and the fullscreen state
+/// in bit 1. The first preview saves the current ramp, mode, fullscreen state
+/// and remembered geometry; later previews keep those saved values and move
+/// the deadline. Returns 0 or an error; on error nothing changes.
+pub(crate) fn preview_display(
+    root_pa: u32,
+    ramp_ptr: u32,
+    packed_size: u32,
+    scale: u32,
+    flags: u32,
+) -> u32 {
+    let width = packed_size & 0xffff;
+    let height = packed_size >> 16;
+    let mode = flags & 1;
+    if flags & !3 != 0
+        || (mode != DISPLAY_MODE_GRAY && mode != DISPLAY_MODE_COLOR)
+        || width == 0
+        || height == 0
+        || width > abi_settings::MAX_WIDTH
+        || height > abi_settings::MAX_HEIGHT
+        || scale == 0
+        || scale > abi_settings::MAX_SCALE
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let Some(ramp) = copy_ramp(root_pa, ramp_ptr) else {
+        return ERR_BAD_BUFFER;
     };
-    let state = unsafe { &mut *STATE.0.get() };
-    let saved = match state.preview {
-        Some(preview) => preview.saved,
-        None => read_ramp(),
+    let (host_width, host_height) = host_area();
+    let Some((fit_width, fit_height, fit_scale)) =
+        abi_settings::fit_geometry(width, height, scale, host_width, host_height)
+    else {
+        return ERR_NO_FIT;
     };
+    let fullscreen = flags & 2 != 0;
+    let saved = {
+        let state = unsafe { &*STATE.0.get() };
+        match state.preview {
+            Some(preview) => preview.saved,
+            None => saved_display(),
+        }
+    };
+    if crate::window::set_fullscreen(fullscreen) != 0 {
+        return ERR_BAD_COMMAND;
+    }
+    write32(DISPLAY_MODE, mode);
     write_ramp(&ramp);
+    let geometry = unsafe { &mut *GEOMETRY.0.get() };
+    geometry.requested = Some((width, height, scale));
+    geometry.host_width = host_width;
+    geometry.host_height = host_height;
+    apply_geometry(fit_width, fit_height, fit_scale);
+    let state = unsafe { &mut *STATE.0.get() };
     state.preview = Some(Preview {
         saved,
         until: now_millis() + abi_settings::PREVIEW_SECONDS * 1000,
@@ -499,11 +610,35 @@ pub(crate) fn preview_ramp(root_pa: u32, ptr: u32) -> u32 {
     0
 }
 
-/// Revert a ramp preview whose time is up. Called on each timer interrupt.
+/// `display_preview_ramp` syscall. The first preview saves the current display
+/// state; later previews keep that saved state and move the deadline.
+pub(crate) fn preview_ramp(root_pa: u32, ptr: u32) -> u32 {
+    let ramp = match copy_ramp(root_pa, ptr) {
+        Some(ramp) => ramp,
+        None => return ERR_BAD_BUFFER,
+    };
+    let saved = {
+        let state = unsafe { &*STATE.0.get() };
+        match state.preview {
+            Some(preview) => preview.saved,
+            None => saved_display(),
+        }
+    };
+    write_ramp(&ramp);
+    write32(DISPLAY_PRESENT, 1);
+    let state = unsafe { &mut *STATE.0.get() };
+    state.preview = Some(Preview {
+        saved,
+        until: now_millis() + abi_settings::PREVIEW_SECONDS * 1000,
+    });
+    0
+}
+
+/// Revert a display preview whose time is up. Called on each timer interrupt.
 pub(crate) fn check_preview(state: &mut State) {
     if let Some(preview) = state.preview {
         if now_millis() >= preview.until {
-            write_ramp(&preview.saved);
+            apply_saved(&preview.saved);
             state.preview = None;
         }
     }
@@ -513,7 +648,7 @@ pub(crate) fn check_preview(state: &mut State) {
 /// Revert an active preview at once, when its app exits.
 pub(crate) fn cancel_preview(state: &mut State) {
     if let Some(preview) = state.preview.take() {
-        write_ramp(&preview.saved);
+        apply_saved(&preview.saved);
     }
     cancel_theme_preview();
 }

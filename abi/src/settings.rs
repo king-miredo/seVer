@@ -230,6 +230,8 @@ pub struct Settings {
     pub height: u32,
     /// Host pixel scale, `MIN_SCALE` to `MAX_SCALE`.
     pub scale: u32,
+    /// True to start the host window fullscreen at boot.
+    pub fullscreen: bool,
     /// Flat theme fallback values.
     pub theme: Theme,
     /// Active theme folder id, or zeros when none is selected.
@@ -266,6 +268,7 @@ impl Settings {
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             scale: DEFAULT_SCALE,
+            fullscreen: false,
             theme: Theme::default(),
             theme_name,
             theme_name_len,
@@ -486,6 +489,14 @@ pub fn parse(bytes: &[u8]) -> Option<Settings> {
                 }
                 settings.scale = value;
             }
+        } else if key == b"fullscreen" {
+            settings.fullscreen = if value == b"on" {
+                true
+            } else if value == b"off" {
+                false
+            } else {
+                return None;
+            };
         } else if key == b"ramp" {
             let mut parts = value.split(|&byte| byte == b',');
             let dark = parse_hex_color(parts.next()?)?;
@@ -608,6 +619,15 @@ pub fn format(settings: &Settings, out: &mut [u8]) -> usize {
         && push(
             out,
             &mut len,
+            if settings.fullscreen {
+                b"\nfullscreen=on"
+            } else {
+                b"\nfullscreen=off"
+            },
+        )
+        && push(
+            out,
+            &mut len,
             if settings.network {
                 b"\nnetwork=on"
             } else {
@@ -698,7 +718,7 @@ mod tests {
         let mut text = [0u8; SETTINGS_MAX];
         let len = format(&settings, &mut text);
         let mut expected =
-            b"mode=color\nramp=102030,abcdef,fedcba\nwidth=960\nheight=600\nscale=2\nnetwork=on\n"
+            b"mode=color\nramp=102030,abcdef,fedcba\nwidth=960\nheight=600\nscale=2\nfullscreen=off\nnetwork=on\n"
                 .to_vec();
         expected.extend_from_slice(theme_text);
         assert_eq!(&text[..len], &expected[..]);
@@ -710,7 +730,7 @@ mod tests {
         };
         let len = format(&two, &mut text);
         let mut expected =
-            b"mode=color\nramp=102030,fedcba\nwidth=960\nheight=600\nscale=2\nnetwork=on\n"
+            b"mode=color\nramp=102030,fedcba\nwidth=960\nheight=600\nscale=2\nfullscreen=off\nnetwork=on\n"
                 .to_vec();
         expected.extend_from_slice(theme_text);
         assert_eq!(&text[..len], &expected[..]);
@@ -824,6 +844,24 @@ mod tests {
             Theme::from_words(&Theme::default().to_words()),
             Some(Theme::default())
         );
+    }
+
+    #[test]
+    fn fullscreen_key_defaults_off_and_round_trips() {
+        assert!(!Settings::default().fullscreen);
+        assert!(!parse(b"").unwrap().fullscreen);
+        assert!(!parse(b"fullscreen=off\n").unwrap().fullscreen);
+        let on = parse(b"fullscreen=on\n").unwrap();
+        assert!(on.fullscreen);
+        assert_eq!(parse(b"fullscreen=yes\n"), None);
+        let mut text = [0u8; SETTINGS_MAX];
+        let len = format(&on, &mut text);
+        assert!(
+            text[..len]
+                .windows(14)
+                .any(|window| window == b"\nfullscreen=on")
+        );
+        assert_eq!(parse(&text[..len]), Some(on));
     }
 
     #[test]

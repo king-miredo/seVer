@@ -249,6 +249,20 @@ pub const MEM_GET_SIZE: u32 = 61;
 /// stay unchanged. Returns the rounded size, `ERR_BAD_COMMAND` when the size
 /// is larger than `USER_HEAP_MAX_SIZE`, or `ERR_NO_SPACE` when RAM runs out.
 pub const MEM_SET_SIZE: u32 = 62;
+/// Show a preview of the display. `a0` is the 16-entry color ramp (16
+/// `0x00RRGGBB` words), `a1` is the screen size packed `(height << 16) |
+/// width`, `a2` is the host pixel scale (1 to `DISPLAY_MAX_SCALE`), and `a3`
+/// holds the mode in bit 0 (0 gray, 1 color) and the fullscreen state in bit
+/// 1 (0 windowed, 1 fullscreen). The first preview saves the current ramp,
+/// mode, fullscreen state, size, scale and remembered geometry; the kernel
+/// restores them after `settings::PREVIEW_SECONDS` seconds. Later previews
+/// keep the saved values and restart the time. Returns 0, `ERR_BAD_BUFFER`,
+/// `ERR_BAD_COMMAND`, or `ERR_NO_FIT` when the size does not fit the host
+/// screen at scale 1; then nothing changes.
+pub const DISPLAY_PREVIEW: u32 = 63;
+/// Set the host window fullscreen state from `a0` (0 windowed, 1 fullscreen).
+/// Cancels any active display preview. Returns 0 or an error.
+pub const DISPLAY_SET_FULLSCREEN: u32 = 64;
 
 /// The user buffer is not readable/writable or the range overflows.
 pub const ERR_BAD_BUFFER: u32 = u32::MAX;
@@ -786,6 +800,28 @@ pub fn display_get_scale() -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn display_set_geometry(width: u32, height: u32, scale: u32) -> u32 {
     call(DISPLAY_SET_GEOMETRY, width, height, scale, 0)
+}
+
+/// Show a display preview: ramp, size, scale, mode and fullscreen state.
+/// Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_preview(
+    ramp: &[u32; crate::DISPLAY_RAMP_ENTRIES],
+    width: u32,
+    height: u32,
+    scale: u32,
+    mode: u32,
+    fullscreen: bool,
+) -> u32 {
+    let size = ((height & 0xffff) << 16) | (width & 0xffff);
+    let flags = (mode & 1) | ((fullscreen as u32) << 1);
+    call(DISPLAY_PREVIEW, ramp.as_ptr() as u32, size, scale, flags)
+}
+
+/// Set the host window fullscreen state. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn display_set_fullscreen(fullscreen: bool) -> u32 {
+    call(DISPLAY_SET_FULLSCREEN, fullscreen as u32, 0, 0, 0)
 }
 
 /// Ask for one fact as text. `name` is a query name from `crate::info::name`

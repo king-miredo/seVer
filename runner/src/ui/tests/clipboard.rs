@@ -74,6 +74,71 @@ use super::*;
     }
 
     #[test]
+    fn service_answers_host_fullscreen_and_stores_fullscreen_requests() {
+        use sver_vm::Machine;
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        let mut ui = UiService::new();
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            0,
+            b"host.fullscreen",
+            255,
+        );
+        assert_eq!(length, 1);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 1)[..], b"0");
+        machine.bus.set_host_fullscreen(true);
+        let length = info_query(
+            &mut machine,
+            &mut ui,
+            request_addr,
+            stage_addr,
+            1,
+            b"host.fullscreen",
+            255,
+        );
+        assert_eq!(length, 1);
+        assert_eq!(&stage_bytes(&machine, stage_addr, 1)[..], b"1");
+        // SET_FULLSCREEN accepts 0 and 1, rejects other values, and stores
+        // the requested state for the runner poll.
+        let mut words = [0u32; REQUEST_WORDS];
+        words[0] = request::SET_FULLSCREEN;
+        words[3] = 0;
+        write_request(&mut machine, request_addr, 2, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            1
+        );
+        assert_eq!(ui.take_fullscreen_request(), Some(false));
+        words[3] = 1;
+        write_request(&mut machine, request_addr, 3, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(ui.take_fullscreen_request(), Some(true));
+        words[3] = 2;
+        write_request(&mut machine, request_addr, 4, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        assert_eq!(
+            machine
+                .bus
+                .read_ram32(request_addr + (RING_REPLY_VALUE as u32) * 4)
+                .unwrap(),
+            0
+        );
+        assert_eq!(ui.take_fullscreen_request(), None);
+    }
+
+    #[test]
     fn clipboard_requests_read_and_write_the_host_clipboard() {
         use std::cell::RefCell;
         use std::rc::Rc;

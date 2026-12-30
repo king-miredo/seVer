@@ -377,7 +377,15 @@ impl HostWindow {
     /// F11 toggles fullscreen. The window uses the whole host display in
     /// fullscreen and returns to framebuffer size times pixel scale after.
     fn toggle_fullscreen(&mut self) {
-        let want = !self.fullscreen;
+        self.set_fullscreen_state(!self.fullscreen);
+    }
+
+    /// Set the window fullscreen state, from F11 or from a guest request.
+    /// Does nothing when the state is already the wanted value.
+    fn set_fullscreen_state(&mut self, want: bool) {
+        if want == self.fullscreen {
+            return;
+        }
         if self.window.set_fullscreen(want).is_err() {
             return;
         }
@@ -572,19 +580,15 @@ fn picture_origin(
     )
 }
 
-/// Host screen area in host physical pixels for the fit rule. Windowed, this
-/// is the usable area (the screen minus host panels); fullscreen, it is the
-/// whole host display. Returns `None` when SDL cannot report a display (for
-/// example, no display server).
-fn host_display_area(fullscreen: bool) -> Option<(u32, u32)> {
+/// Host screen size (the whole host display) in host physical pixels for the
+/// fit rule, the `info_text` host queries and the Settings size presets.
+/// Windowed and fullscreen use the same value. Returns `None` when SDL cannot
+/// report a display (for example, no display server).
+fn host_display_area() -> Option<(u32, u32)> {
     let sdl = sdl3::init().ok()?;
     let video = sdl.video().ok()?;
     let display = video.get_primary_display().ok()?;
-    let bounds = if fullscreen {
-        display.get_bounds().ok()?
-    } else {
-        display.get_usable_bounds().ok()?
-    };
+    let bounds = display.get_bounds().ok()?;
     // On Wayland, SDL reports the display content scale as 1.0 for a scaled
     // desktop and reports usable bounds in scaled points. A high-pixel-density
     // window gives the real window display scale, which turns points into host
@@ -707,7 +711,7 @@ fn prepare_machine(config: &Config) -> Result<Machine, String> {
         (Some(base), None) => machine.bus.set_host_files(base),
     }
     machine.load_flat(&image).map_err(|e| e.to_string())?;
-    if let Some((width, height)) = host_display_area(config.fullscreen) {
+    if let Some((width, height)) = host_display_area() {
         machine.bus.set_host_display(width, height);
     }
     let boot_width = if config.size_given {
@@ -768,6 +772,19 @@ fn run(config: Config) -> Result<u8, String> {
 
 fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
     let mut machine = prepare_machine(config)?;
+    // `--fullscreen` forces fullscreen for one run. Otherwise the saved
+    // `fullscreen` key in the settings file opens the window fullscreen.
+    let saved_fullscreen = machine
+        .bus
+        .ui_read(
+            std::str::from_utf8(sver_vm::settings::SETTINGS_PATH).unwrap_or("settings"),
+            sver_vm::settings::SETTINGS_MAX,
+        )
+        .ok()
+        .and_then(|bytes| sver_vm::settings::parse(&bytes))
+        .is_some_and(|settings| settings.fullscreen);
+    let mut fullscreen = config.fullscreen || saved_fullscreen;
+    machine.bus.set_host_fullscreen(fullscreen);
     machine.bus.set_clock_source(Some(clock::monotonic_millis));
     let mut ui = ui::UiService::new();
     machine
@@ -855,6 +872,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                 machine.bus.set_wall_time(seconds, offset_minutes);
                 machine.bus.set_monotonic_millis(clock::monotonic_millis());
                 let _ = ui.service(&mut machine.bus, minute);
+                apply_fullscreen_request(&mut window, &mut machine, &mut ui, &mut fullscreen);
                 if ui.take_exit_request() {
                     return Ok(0);
                 }
@@ -869,7 +887,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     &mut pixels,
                     &mut machine.bus,
                     &mut ui,
-                    config.fullscreen,
+                    fullscreen,
                     minute,
                     stats,
                 )?;
@@ -922,6 +940,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     return Ok(0);
                 }
                 let _ = ui.service(&mut machine.bus, minute);
+                apply_fullscreen_request(&mut window, &mut machine, &mut ui, &mut fullscreen);
                 if ui.take_exit_request() {
                     return Ok(0);
                 }
@@ -932,7 +951,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     &mut pixels,
                     &mut machine.bus,
                     &mut ui,
-                    config.fullscreen,
+                    fullscreen,
                     minute,
                     stats,
                 )?;
@@ -947,6 +966,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     return Ok(0);
                 }
                 let _ = ui.service(&mut machine.bus, minute);
+                apply_fullscreen_request(&mut window, &mut machine, &mut ui, &mut fullscreen);
                 if ui.take_exit_request() {
                     return Ok(0);
                 }
@@ -957,7 +977,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     &mut pixels,
                     &mut machine.bus,
                     &mut ui,
-                    config.fullscreen,
+                    fullscreen,
                     minute,
                     stats,
                 )?;
@@ -982,6 +1002,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                     machine.bus.set_wall_time(seconds, offset_minutes);
                     machine.bus.set_monotonic_millis(clock::monotonic_millis());
                     let _ = ui.service(&mut machine.bus, minute);
+                    apply_fullscreen_request(&mut window, &mut machine, &mut ui, &mut fullscreen);
                     if ui.take_exit_request() {
                         return Ok(0);
                     }
@@ -992,7 +1013,7 @@ fn run_machine(config: &Config, stats: &mut Stats) -> Result<u8, String> {
                         &mut pixels,
                         &mut machine.bus,
                         &mut ui,
-                        config.fullscreen,
+                        fullscreen,
                         minute,
                         stats,
                     )?;
@@ -1051,17 +1072,34 @@ fn show_due_frame(
     Ok(())
 }
 
-/// Poll the host window. When F11 changed the fullscreen state, give the
-/// guest the new host display area so its fit rule can refit on the next
-/// timer interrupt.
+/// Poll the host window. When F11 changed the fullscreen state, tell the
+/// guest through the `host.fullscreen` info query and keep the host display
+/// registers current.
 fn poll_host_window(window: &mut HostWindow, machine: &mut Machine) -> bool {
     let redraw = window.poll();
     if window.take_fullscreen_change() {
-        if let Some((width, height)) = host_display_area(window.fullscreen()) {
+        machine.bus.set_host_fullscreen(window.fullscreen());
+        if let Some((width, height)) = host_display_area() {
             machine.bus.set_host_display(width, height);
         }
     }
     redraw
+}
+
+/// Apply a fullscreen state requested by the guest through the kernel.
+fn apply_fullscreen_request(
+    window: &mut Option<HostWindow>,
+    machine: &mut Machine,
+    ui: &mut ui::UiService,
+    fullscreen: &mut bool,
+) {
+    if let Some(want) = ui.take_fullscreen_request() {
+        *fullscreen = want;
+        machine.bus.set_host_fullscreen(want);
+        if let Some(win) = window.as_mut() {
+            win.set_fullscreen_state(want);
+        }
+    }
 }
 
 /// True when a key is a host shortcut: fullscreen (F11) or launcher (F1).

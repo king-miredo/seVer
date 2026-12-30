@@ -1080,6 +1080,8 @@ pub struct UiService {
     quit_deadline: Option<Instant>,
     /// The host UI asked the runner to exit.
     exit_requested: bool,
+    /// Fullscreen state requested by the guest, waiting for the runner poll.
+    fullscreen_request: Option<bool>,
 }
 
 /// List selection and items in a UI snapshot.

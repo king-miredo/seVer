@@ -18,7 +18,7 @@ A small virtual computer. The design uses a 16-level gray display by default, wi
   - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
   - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
-  - `apps/settings/` - settings app: pages for Display, Desktop & Theme, Apps and About, with preview, keep, revert and reset.
+  - `apps/settings/` - settings app: pages for Display, Desktop & Theme, Apps and About, with per-page preview, apply, revert and reset.
   - `apps/shell/` - shell app: one terminal control for output and command input, with built-in file and app commands.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
@@ -251,14 +251,15 @@ physical pixel. Scale N shows each framebuffer pixel as an N×N block of host
 pixels, with crisp pixels on scaled displays. The guest framebuffer,
 coordinates and input stay unchanged.
 
-`--fullscreen` starts the host window in fullscreen, and F11 toggles fullscreen
-while running. Fullscreen is not saved in the `settings` file. In fullscreen
+`--fullscreen` starts the host window in fullscreen for one run, and the
+`fullscreen=on` key in the volume `settings` file starts it fullscreen at boot.
+F11 toggles fullscreen while running and does not write the file. In fullscreen
 the window uses the whole host display. The runner fills it black and centers
 the guest screen at the pixel scale in use, with black bars on the spare
-sides. F11 is a host key and does not reach the guest. While fullscreen, the
-fit rule uses the whole host display, so a larger scale can fit; when the
-window is windowed again, the fit uses the usable host area. The kernel refits
-the current screen when the area changes.
+sides. F11 is a host key and does not reach the guest. The fit rule uses the
+host screen size (the whole host display) windowed and fullscreen; the Settings
+size presets leave room for host panels. The kernel refits the current screen
+when the host screen size changes.
 
 ```sh
 sver [--ram <bytes>] [--max-steps <n>] [--time-limit <seconds>] [--warmup <seconds>] [--size <W>x<H>] [--scale <n>] [--fullscreen] [--color | --gray] [--clockspeed <rate>] [--max-fps <n>] [--stats] [--stats-file <file>] [--folder <dir>] [--image <file>] [--share <dir> | --share-image <file>] [--run <app>]... <program.bin>
@@ -303,13 +304,11 @@ sver image <mkimage <image> | import <image> <folder> | export <image> <folder> 
 - `--scale` sets an integer pixel scale from 1 to 8 for one run and overrides
   the scale in the volume `settings` file. `--scale 2` doubles the window size
   and each framebuffer pixel; mouse input maps back to framebuffer pixels. The
-  runner lowers the scale to fit the host screen (the whole display in
-  fullscreen). The scaled window must be at most 8192 pixels per side.
-- `--fullscreen` starts the host window in fullscreen. F11 toggles fullscreen
-  while running. The option is not saved in the `settings` file and also works
-  in `sver debug`. A window that is larger than the windowed fit area when it
-  leaves fullscreen stays at its size, cut off at the display edge, until the
-  screen size is set again.
+  runner lowers the scale to fit the host screen. The scaled window must be at
+  most 8192 pixels per side.
+- `--fullscreen` starts the host window in fullscreen for one run and
+  overrides the `fullscreen` key in the volume `settings` file. F11 toggles
+  fullscreen while running. The option also works in `sver debug`.
 - `--color` starts in color mode for one run and overrides `mode` in the volume
   `settings` file. It also works in `sver debug`.
 - `--gray` starts in gray mode for one run and overrides `mode` in the volume
@@ -749,38 +748,46 @@ to start it. Click an app again to start another copy. Use `--run <app>`
 (repeatable) to start apps at boot for debug and tests; boot apps start
 first. At boot the kernel reads the volume file `settings` (plain
 text `mode=gray` or `mode=color`, `ramp=rrggbb,rrggbb[,rrggbb]`, `width=N`,
-`height=N`, `scale=N` and `network=on|off`) and sets the screen size, scale,
-mode and palette before apps start; a missing or bad file means 640x360 at scale 1, gray mode
+`height=N`, `scale=N`, `fullscreen=on|off` and `network=on|off`) and sets the
+screen size, scale, mode, palette and host fullscreen state before apps start; a missing or bad file means 640x360 at scale 1, gray mode, a window
 and a black-to-white palette. `--color` and `--gray` override the mode for one
 run without changing the file. Settings has one window with four pages. The
 `Display`, `Desktop & Theme`, `Apps` and `About` buttons at the top switch
-pages. The bottom row has `Preview`, `Keep`, `Revert`, `Reset` and a status
-label. The `Display` page has `Gray` and `Color` radio buttons in one group,
-`Dark`, `Mid` and `Light` hex color fields (blank `Mid` means two colors), a
-palette strip, a `Test colors` row of fixed RGB swatches, `Size` width and
-height fields, a `Scale` field and a `now WxH xS` label for the size and scale
-in use. The swatches show their colors in color mode and gray levels in gray
-mode, so the active mode is easy to see. The `Desktop & Theme` page has a
+pages. The bottom row has `Preview`, `Apply`, `Revert`, `Reset` and a status
+label; it is hidden on the `About` page. The `Display` page has `Gray` and
+`Color` radio buttons in one group, `Dark`, `Mid` and `Light` hex color fields
+(blank `Mid` means two colors), a `Size presets` list, a palette strip, a
+`Colors` row of fixed RGB swatches, `Size` width and height fields, a `Scale`
+field, a `Fullscreen` check box and a `now WxH xS` label for the size and scale
+in use. The preset list has rows `Fullscreen 1x - WxH` to `Fullscreen 4x` and
+`Window 75% 1x - WxH` to `Window 75% 4x`: fullscreen rows divide the host
+screen size by the scale, window rows divide 75% of the host screen size by
+the scale, and a row shows only when the result is at least 640x360. A row pick
+fills the size fields and the fullscreen check box. The swatches show their
+colors in color mode and gray levels in gray mode, so the active mode is easy
+to see. The `Desktop & Theme` page has a
 theme list filled from the folders in `themes/` with `(none)` first, and
 fields for the desktop color, border width, title bar height, task bar height
 and the other theme color keys. Color fields take a gray level 0 to 15 or six
 hex digits. The `Apps` page lists installed apps with their id, requested `perm` names and
 the answer from the `permissions` file. `Allow` and `Deny` write the answer
 for the selected app. The page also has an `Allow network access (all apps)`
-check box for the global `network` key (`on` or `off`); `Keep` saves it. The
+check box for the global `network` key (`on` or `off`); `Apply` saves it. The
 `About` page shows
 the seVer version, screen facts, RAM size, process slots and host screen size.
-`Preview` shows the palette, desktop, theme colors, sizes and theme folder art
-for 10 seconds and then the kernel restores the saved values. Edits during a
-preview stay un-previewed until you click `Preview` again. `Keep` applies
-mode, size, scale, palette, desktop and theme and saves them to `settings`;
-the size and scale change at once with no restart. Width and height are 640
-to 8192 and the scale is 1 to 8. If the requested size does not fit the host
-screen at scale 1, `Keep` changes nothing and shows `does not fit on this
-screen`; when the host lowers the scale to fit, the `now` label shows the
-scale in use. `Revert` restores the saved look and loads the saved values into
-the fields. When a preview runs out, the look returns to the saved values and
-the fields stay as typed. `Reset` puts the defaults into the fields without
+`Preview`, `Apply`, `Revert` and `Reset` act only on the current page.
+`Preview` on the Display page shows the mode, palette, size, scale and
+fullscreen state for 10 seconds and then the kernel restores the saved values;
+on the Desktop & Theme page it shows the theme for 10 seconds. Edits during a
+preview stay un-previewed until you click `Preview` again. `Apply` applies the
+current page and saves it to `settings`; the size and scale change at once
+with no restart. Width and height are 640 to 8192 and the scale is 1 to 8. If
+the requested size does not fit the host screen at scale 1, `Apply` changes
+nothing and shows `does not fit on this screen`; when the host lowers the
+scale to fit, the `now` label shows the scale in use. `Revert` restores the
+saved values of the current page and loads them into its fields. When a
+preview runs out, the look returns to the saved values and the fields stay as
+typed. `Reset` puts the defaults of the current page into its fields without
 applying them. The task bar at the bottom has a `seVer`
 button, one button per open window and the local clock in `HH:MM` form. Click
 a task bar button to focus and raise that window. Drag a window by its title bar, click to focus it, and

@@ -477,6 +477,7 @@ pub struct Bus {
     ui_wake_millis: u64,
     host_display_width: u32,
     host_display_height: u32,
+    host_fullscreen: bool,
     boot_width: u32,
     boot_height: u32,
     boot_scale: u32,
@@ -547,6 +548,7 @@ impl Bus {
             ui_wake_millis: 0,
             host_display_width: 0,
             host_display_height: 0,
+            host_fullscreen: false,
             boot_width: 0,
             boot_height: 0,
             boot_scale: 0,
@@ -560,11 +562,23 @@ impl Bus {
         self.ui_wake_millis
     }
 
-    /// Set the usable host screen size in host physical pixels for the fit
-    /// rule. 0 means unknown.
+    /// Set the host screen size (the whole host display) in host physical
+    /// pixels for the fit rule, the `info_text` host queries and the Settings
+    /// size presets. 0 means unknown.
     pub fn set_host_display(&mut self, width: u32, height: u32) {
         self.host_display_width = width;
         self.host_display_height = height;
+    }
+
+    /// Set whether the host window is fullscreen. The host UI service answers
+    /// the `host.fullscreen` info query from this value.
+    pub fn set_host_fullscreen(&mut self, fullscreen: bool) {
+        self.host_fullscreen = fullscreen;
+    }
+
+    /// True when the host window is fullscreen.
+    pub fn host_fullscreen(&self) -> bool {
+        self.host_fullscreen
     }
 
     /// Set the command-line screen overrides the kernel reads at boot. 0 means

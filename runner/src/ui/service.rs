@@ -68,7 +68,19 @@ impl UiService {
             notice: None,
             quit_deadline: None,
             exit_requested: false,
+            fullscreen_request: None,
         }
+    }
+
+    /// Ask the runner to set the host window fullscreen state on its next
+    /// poll. Called from the `SET_FULLSCREEN` request.
+    pub fn request_fullscreen(&mut self, fullscreen: bool) {
+        self.fullscreen_request = Some(fullscreen);
+    }
+
+    /// True once with the fullscreen state requested since the last call.
+    pub fn take_fullscreen_request(&mut self) -> Option<bool> {
+        self.fullscreen_request.take()
     }
 
     /// Set app names or ids to start when the kernel app table becomes ready.
