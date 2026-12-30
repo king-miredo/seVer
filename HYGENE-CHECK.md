@@ -1,0 +1,95 @@
+# HYGENE-CHECK.md - seVer health check plan
+
+This file records the full check plan agreed on 2026-12-30. It is a work
+list and a log of findings. Design decisions stay in `DESIGN.md`. Status
+stays in `ROADMAP.md`.
+
+## Why this check
+
+Two recent bugs were in seams that tests did not cover:
+
+1. Network receive ring (`fc8b052`): the worker read more bytes than the ring
+   had room for and dropped the rest.
+2. Kernel boot stack overflow (`73b97dc`): `window::init` put a 17 KB table
+   on a 16 KiB stack.
+
+New software (Archaic, USTM-1, network, memory on demand) adds these kinds of
+seams: buffers with two sides, threads, parsers of untrusted bytes and tight
+memory. So the check goes by bug class, not by file.
+
+## Rules
+
+- Each real bug is its own fix plus a regression test, like `fc8b052`.
+- Do not change the ABI, memory map or ISA without a yes.
+- Test tools need no new crates. Use a fixed seed for pseudo-random input.
+- Record each finding under its class with date, file and result.
+- Mark a class done only when every item is checked.
+
+## Classes and order
+
+- [x] 1. Capacity and ring buffers. Audit every ring and fixed buffer: host
+  net tx/rx, UI request ring, kernel event ring, terminal state, draw list
+  staging, socket slots, file handles. Check the rule "write only as much as
+  there is room, never drop".
+- [ ] 2. Stack use. Check the kernel boot stack (16 KiB) and runner threads
+  for large locals or arrays. Add a cheap size check or debug guard if
+  practical.
+- [ ] 3. Parsers of untrusted bytes. Manifests, ELF, draw lists, UI channel
+  words from apps, theme/SVI1 files, folder/image paths, and Archaic's HTML
+  and image decoders. Goal: bad input kills an app or returns an error. It
+  must never panic the runner or halt the kernel.
+- [ ] 4. Concurrency and lifetimes in the runner. Background threads in
+  `TcpNet`, frame clock, SDL events, shared buffers. Check races, shutdown,
+  join and lock order.
+- [ ] 5. Memory lifetime. Shared image cache refcounts, page free on exit,
+  rollback on out-of-memory, both heap allocators (Rust SDK and C).
+- [ ] 6. ABI drift. Add one test that compares the `abi/` constants with the
+  C headers and the kernel syscall table.
+- [ ] 7. Hygiene greps. `unwrap`/`expect`/`panic` in runner paths that handle
+  app or host input; ignored `Result`; `as` casts that truncate lengths or
+  addresses.
+- [ ] 8. `ui.rs` refactor. Split the 18,461-line file into smaller modules
+  with no behavior change, in units that each build and pass tests. This is
+  a refactor agreed by the user on 2026-12-30. Do it after the audit classes
+  so the audit is not confused by moved code (or earlier if the user asks).
+
+## Findings
+
+### 1. Capacity and ring buffers (checked 2026-12-30)
+
+No new defect found. The items checked:
+
+- Host net (`runner/src/net.rs`): the worker reads at most the room in the
+  rx ring (fix `fc8b052`); `send` accepts bytes only up to the tx room and
+  returns the count, so the app sees a partial write and can retry.
+- Kernel net (`kernel/src/net.rs`): socket slots are 8 per process; `lookup`
+  rejects fd 0 and fd above the limit; `send`/`recv` clamp to `NET_IO_MAX`.
+- UI request ring: the kernel posts only when `write - read < REQUEST_SLOTS`
+  and rings the doorbell while full. The host drains slots in order, writes
+  the reply value before the reply token and before `read`. `post_and_wait`
+  waits for `read`, so it never sees an older reply.
+- Event ring: the host drops a whole event when the ring is full (comment
+  says so); the kernel queue drops a whole event when 32 events wait for one
+  window (comment says so). Key releases are not sent to apps, so a drop does
+  not leave a stuck key state. Noted as a known limit, not a defect.
+- Terminal state: output trimmed to `TERMINAL_TEXT_MAX` on write and on
+  commit; input capped at `TERMINAL_LINE_MAX` by `terminal_insert`; history
+  capped at `TERMINAL_HISTORY_MAX`.
+- Draw list staging: `submit_draw` checks non-zero, word multiple and
+  `STAGE_BYTES` (16 KiB) before the copy; the engine validates the list.
+- Clipboard and info: both sides cap at `clip::TEXT_MAX` (8192) and
+  `info::TEXT_MAX` (255).
+- File handles: 8 per process; `lookup` uses `.get`, so 0 and out-of-range
+  give `ERR_BAD_FD`.
+- Text controls: length and append length checked against the control limit
+  before any copy; list items capped at `LIST_ITEMS_MAX` (256).
+- Cleanup: process exit closes file, socket and window handles for that
+  process only.
+
+Small notes (not bugs through the kernel, because the kernel checks first):
+
+- Host `CONTROL_LIST_ADD` clamps `len` to `CONTROL_TEXT_MAX` instead of
+  rejecting a larger value. A raw ring request would get a cut item.
+- Host `CONTROL_GET_TEXT`, `FILEDIALOG_PATH` and `TERMINAL_READ` write into
+  the shared kernel staging buffer. That is safe only because the kernel
+  waits for the reply in `post_and_wait`.
