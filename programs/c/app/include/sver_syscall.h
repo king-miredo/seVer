@@ -130,6 +130,7 @@ static inline int sver_is_error(uint32_t value) {
 #define SVER_EVENT_FILE_DIALOG 10u
 #define SVER_EVENT_RESIZE 11u
 #define SVER_EVENT_INPUT  12u
+#define SVER_EVENT_WHEEL  13u
 
 /* Size of one window event record in bytes: 4 words. */
 #define SVER_EVENT_BYTES 16u

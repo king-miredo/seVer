@@ -593,6 +593,19 @@ int g_event(Event *e, int wait) {
                 return 1;
             }
             break;
+        case SVER_EVENT_WHEEL: {
+            int delta = (int)rec[3];
+            if (delta != 0) {
+                e->type = E_SCROLL;
+                e->x = 0;
+                e->y = -delta;
+                e->w = 0;
+                e->h = 0;
+                e->key = S_STEP;
+                return 1;
+            }
+            break;
+        }
         default:
             break;
         }

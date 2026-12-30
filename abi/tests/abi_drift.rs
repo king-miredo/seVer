@@ -617,6 +617,14 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
         &mut checked,
         syscall_defs,
         "sver_syscall.h",
+        "SVER_EVENT_WHEEL",
+        syscall::WINDOW_EVENT_WHEEL,
+    );
+    expect(
+        &mut checks,
+        &mut checked,
+        syscall_defs,
+        "sver_syscall.h",
         "SVER_EVENT_BYTES",
         syscall::WINDOW_EVENT_BYTES,
     );

@@ -364,7 +364,8 @@ impl UiService {
     /// Scroll the surface under the pointer by the queued mouse wheel steps.
     /// Lists, text areas, terminals, the file dialog list and the launcher
     /// scroll by `WHEEL_STEP` rows per notch; scroll areas scroll by
-    /// `WHEEL_STEP` keyboard steps. Apps get no wheel input yet.
+    /// `WHEEL_STEP` keyboard steps. Other native controls swallow the wheel.
+    /// Over the client background the window gets a `WINDOW_EVENT_WHEEL`.
     pub(super) fn  poll_wheel(&mut self, bus: &mut Bus, event_addr: u32) {
         let delta = bus.take_wheel_delta();
         if delta == 0 {
@@ -417,7 +418,25 @@ impl UiService {
         }
         let client_x = mx - window.client_left(&theme);
         let client_y = my - window.client_top(&theme);
+        if client_x < 0
+            || client_y < 0
+            || client_x >= window.client_w as i32
+            || client_y >= window.client_h as i32
+        {
+            return;
+        }
         let Some(slot) = self.control_at(index, client_x, client_y) else {
+            push_event(
+                bus,
+                event_addr,
+                window.handle,
+                [
+                    WINDOW_EVENT_WHEEL,
+                    client_x as u32,
+                    client_y as u32,
+                    delta as u32,
+                ],
+            );
             return;
         };
         let control = window.controls[slot];

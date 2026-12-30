@@ -275,3 +275,56 @@ fn wheel_scrolls_file_dialog_list_and_launcher() {
     wheel_at(&mut machine, &mut ui, lx, ly, 1);
     assert_eq!(ui.launcher.as_ref().unwrap().scroll, 6);
 }
+
+#[test]
+fn wheel_over_app_background_queues_wheel_event() {
+    let (mut machine, request_addr, event_addr, mut ui) = test_machine();
+    let first = create_window_request(&mut machine, &mut ui, request_addr, 0, 120, 120, 0);
+    assert_ne!(first, 0);
+    let second = create_window_request(&mut machine, &mut ui, request_addr, 1, 80, 80, 0);
+    assert_ne!(second, 0);
+    // A button covers client (8, 8) to (48, 28) in the first window.
+    control_request(
+        &mut machine,
+        request_addr,
+        2,
+        first,
+        control_kind::BUTTON,
+        1,
+        8,
+        8,
+        40,
+        20,
+        0,
+        0,
+        0,
+        0,
+    );
+    let _ = ui.service(&mut machine.bus, 0);
+    // The first window is not focused. Its lower client point is outside the
+    // second window and the button. One window is at (40, 40), border 1:
+    // its client top is at (41, 56).
+    let bx = 41 + 10;
+    let by = 56 + 100;
+    wheel_at(&mut machine, &mut ui, bx, by, -2);
+    let event = last_event_of(&machine, event_addr, WINDOW_EVENT_WHEEL);
+    assert_eq!(&event[..5], &[first, WINDOW_EVENT_WHEEL, 10, 100, -2i32 as u32]);
+    // Over the button the wheel is swallowed and no new event is queued.
+    let write = machine
+        .bus
+        .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+        .unwrap();
+    wheel_at(&mut machine, &mut ui, 41 + 20, 57 + 15, 1);
+    let after = machine
+        .bus
+        .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+        .unwrap();
+    assert_eq!(after, write);
+    // Over the title bar the wheel is swallowed too.
+    wheel_at(&mut machine, &mut ui, 41 + 20, 41, -1);
+    let after = machine
+        .bus
+        .read_ram32(event_addr + (RING_WRITE as u32) * 4)
+        .unwrap();
+    assert_eq!(after, write);
+}

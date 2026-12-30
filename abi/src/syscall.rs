@@ -346,6 +346,12 @@ pub const WINDOW_EVENT_RESIZE: u32 = 11;
 /// A terminal input line was submitted. Word 1 is the control id; words 2
 /// and 3 are 0. Read the line with `terminal_read`.
 pub const WINDOW_EVENT_INPUT: u32 = 12;
+/// The mouse wheel turned over the client area with no control under the
+/// pointer. Word 1 is signed client X, word 2 is signed client Y and word 3
+/// is the signed number of whole wheel notches, positive up. Queue to the
+/// window even when it is not focused. No event is sent while a menu, notice,
+/// launcher, dialog or file dialog blocks input.
+pub const WINDOW_EVENT_WHEEL: u32 = 13;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.

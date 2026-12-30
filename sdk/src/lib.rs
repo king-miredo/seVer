@@ -33,7 +33,7 @@ mod imp {
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
         WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY,
         WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
-        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, is_error,
+        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, WINDOW_EVENT_WHEEL, is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -323,6 +323,14 @@ mod imp {
         /// control id; read the line with `terminal_read`.
         Input {
             control: u32,
+        },
+        /// The mouse wheel turned over the client area with no control under
+        /// the pointer. `x` and `y` are client coordinates and `delta` is the
+        /// signed number of whole notches, positive up.
+        Wheel {
+            x: i32,
+            y: i32,
+            delta: i32,
         },
     }
 
@@ -829,6 +837,11 @@ mod imp {
                     height: record[2],
                 },
                 WINDOW_EVENT_INPUT => Event::Input { control: record[1] },
+                WINDOW_EVENT_WHEEL => Event::Wheel {
+                    x: record[1] as i32,
+                    y: record[2] as i32,
+                    delta: record[3] as i32,
+                },
                 _ => return Ok(None),
             };
             Ok(Some(event))

@@ -472,6 +472,7 @@ mod tests {
         assert_eq!(MEM_SET_SIZE, 62);
         assert_eq!(WINDOW_EVENT_RESIZE, 11);
         assert_eq!(WINDOW_EVENT_INPUT, 12);
+        assert_eq!(WINDOW_EVENT_WHEEL, 13);
         assert_eq!(FILE_OPEN, 8);
         assert_eq!(FILE_READ, 9);
         assert_eq!(FILE_WRITE, 10);
