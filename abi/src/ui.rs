@@ -79,9 +79,9 @@ pub const CONTROL_TEXT_MAX: usize = 255;
 /// Largest text area text length in bytes.
 pub const TEXT_AREA_TEXT_MAX: usize = 8192;
 /// Largest terminal output text length in bytes.
-pub const TERMINAL_TEXT_MAX: usize = 16384;
+pub const TERMINAL_TEXT_MAX: usize = 32768;
 /// Largest terminal input line length in bytes.
-pub const TERMINAL_LINE_MAX: usize = 1024;
+pub const TERMINAL_LINE_MAX: usize = 4096;
 /// Number of submitted lines a terminal keeps for recall.
 pub const TERMINAL_HISTORY_MAX: usize = 32;
 /// Largest dialog title length in bytes.
@@ -520,8 +520,8 @@ mod tests {
         assert_eq!(control_kind::ROW, 10);
         assert_eq!(control_kind::COLUMN, 11);
         assert_eq!(control_kind::TERMINAL, 12);
-        assert_eq!(TERMINAL_TEXT_MAX, 16384);
-        assert_eq!(TERMINAL_LINE_MAX, 1024);
+        assert_eq!(TERMINAL_TEXT_MAX, 32768);
+        assert_eq!(TERMINAL_LINE_MAX, 4096);
         assert_eq!(TERMINAL_HISTORY_MAX, 32);
         assert_eq!(terminal_mode::CLEAR, 1);
         assert_eq!(terminal_mode::MASK, 1);

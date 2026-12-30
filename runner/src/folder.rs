@@ -309,6 +309,21 @@ mod tests {
     }
 
     #[test]
+    fn open_limit_reuses_closed_handles() {
+        let folder = TempFolder::new("open-limit");
+        let mut files = folder.open();
+        files.create("one.txt").unwrap();
+        let mut handles = Vec::new();
+        for _ in 0..FILE_MAX_OPEN {
+            handles.push(files.open("one.txt", false).unwrap());
+        }
+        assert_eq!(files.open("one.txt", false), Err(FileError::NoSpace));
+        let first = handles[0];
+        assert_eq!(files.close(first), Ok(()));
+        assert_eq!(files.open("one.txt", false), Ok(first));
+    }
+
+    #[test]
     fn create_truncates_and_modes_are_enforced() {
         let folder = TempFolder::new("modes");
         let mut files = folder.open();

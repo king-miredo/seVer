@@ -48,8 +48,8 @@ seVer, and no HTTPS inside the guest.
   minimum host RAM is 512 MB. The default guest screen is 640x360.
 - **Pictures.** Apps never touch the framebuffer. A picture goes through
   `draw_submit` as an `IMAGE_BLIT` or `MASK_BLIT` draw list. The kernel stages
-  each list in 16 KiB. A 640x360 RGB32 frame is 921,600 bytes, so a whole frame
-  cannot go in one list. Draw it in strips or tiles, each with about 12 KiB or
+  each list in 32 KiB; Archaic keeps its own 16 KiB draw list. A 640x360 RGB32
+  frame is 921,600 bytes, so a whole frame cannot go in one list. Draw it in strips or tiles, each with about 12 KiB or
   less of pixel data. `IMAGE_BLIT` takes format 0 (4-bit gray, two pixels per
   byte, low nibble first) or format 1 (32-bit `0x00RRGGBB`). There is no
   transparency. `COPY` can copy rectangles within one window surface, so

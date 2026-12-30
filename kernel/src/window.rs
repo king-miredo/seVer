@@ -35,8 +35,9 @@ use sver_abi::ui::{
 /// Number of open windows, one per process slot.
 const MAX_WINDOWS: usize = 32;
 const TITLE_MAX: usize = 31;
-/// Maximum draw list length accepted through `DRAW_SUBMIT` for now.
-const STAGE_BYTES: usize = 16384;
+/// Maximum draw list length accepted through `DRAW_SUBMIT` for now. The same
+/// static buffer stages terminal writes and other window requests.
+const STAGE_BYTES: usize = 32768;
 /// Words in one window event record.
 const EVENT_WORDS_APP: usize = 4;
 /// Events queued per window. New events are dropped when the queue is full.

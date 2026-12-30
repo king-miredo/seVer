@@ -57,7 +57,7 @@ pub mod kind {
 }
 
 /// Maximum number of open files in the host file bridge.
-pub const FILE_MAX_OPEN: usize = 16;
+pub const FILE_MAX_OPEN: usize = 32;
 /// Maximum bytes per read, write or list call.
 pub const FILE_IO_MAX: usize = 4096;
 /// Maximum path length in bytes (excluding any NUL).

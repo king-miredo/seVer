@@ -43,8 +43,8 @@
 /* Limits from the UI service. */
 #define SVER_CONTROL_TEXT_MAX    255u
 #define SVER_TEXT_AREA_TEXT_MAX  8192u
-#define SVER_TERMINAL_TEXT_MAX   16384u
-#define SVER_TERMINAL_LINE_MAX   1024u
+#define SVER_TERMINAL_TEXT_MAX   32768u
+#define SVER_TERMINAL_LINE_MAX   4096u
 #define SVER_WINDOW_TITLE_MAX    31u
 
 /* Create a window. Returns the window handle or SVER_ERR_*. */

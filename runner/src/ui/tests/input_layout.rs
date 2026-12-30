@@ -1078,9 +1078,10 @@ use super::*;
         assert_eq!(terminal.pending, None);
         push_key(&mut machine, &mut ui, key_event(0, key_code::UP, 0));
         assert_eq!(value(&ui), "x");
-        // Output trimming keeps at most 16384 bytes and drops whole lines.
+        // Output trimming keeps at most TERMINAL_TEXT_MAX bytes and drops whole lines.
         let mut lines = Vec::new();
-        for _ in 0..100 {
+        let line_count = TERMINAL_TEXT_MAX / 100;
+        for _ in 0..line_count {
             lines.extend_from_slice(&[b'a'; 99]);
             lines.push(b'\n');
         }

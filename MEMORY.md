@@ -275,8 +275,8 @@ as the change that makes a note stale.
 - Terminal state (`TerminalState` in `terminals`) is separate from the
   control: output and input line, selection in combined text coordinates,
   one pending line, 32-entry history with draft recall, scroll and follow
-  flag. Output is at most `TERMINAL_TEXT_MAX` (16384); the input line is at
-  most `TERMINAL_LINE_MAX` (1024). Output text rejects control characters
+  flag. Output is at most `TERMINAL_TEXT_MAX` (32768); the input line is at
+  most `TERMINAL_LINE_MAX` (4096). Output text rejects control characters
   other than newline and tab. Ctrl+Tab inserts a literal tab in text fields,
   text areas and terminals; paste keeps tab bytes in those controls.
   `CONTROL_MAX` is 64 controls per window; a Settings page with many
@@ -428,8 +428,9 @@ as the change that makes a note stale.
   possible so updates are a copy and rebuild. `main.c` only changes the
   `updon` default to 0. `g_sver.c` writes its own 16 KiB draw list (ops in
   the first 1024 bytes, data after) because the C header list is 8 KiB; the
-  kernel staging limit is 16 KiB. Always keep two words for the END op
-  (`ops + words + 2 <= DATA_BASE/4`), or the engine drops the whole list.
+  kernel staging limit is 32 KiB, and g_sver still caps its own list at 16 KiB.
+  Always keep two words for the END op (`ops + words + 2 <= DATA_BASE/4`), or
+  the engine drops the whole list.
   MASK_BLIT bits are LSB-first; font6x13 and `g_bits` rows are MSB-first, so
   `g_sver.c` reverses them. A window must fit the guest screen less chrome
   and task bar: on 640x360 the largest start that fits is 636x326; the port

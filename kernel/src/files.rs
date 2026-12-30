@@ -21,7 +21,7 @@ use crate::{
 
 /// File descriptors per process. Each entry holds a host bridge handle; 0
 /// means the slot is free.
-pub const MAX_FDS: usize = 8;
+pub const MAX_FDS: usize = 16;
 
 #[repr(align(4))]
 struct Staging<const N: usize>([u8; N]);
