@@ -13,7 +13,10 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub use sver_abi as abi;
+pub mod paint;
 
 /// Pull the SDK startup into the link. The linker script sets `ENTRY(_start)`.
 #[macro_export]
@@ -135,6 +138,8 @@ mod imp {
     pub struct DrawList {
         base: *mut u8,
         words: usize,
+        total_bytes: usize,
+        data_base: usize,
         data: usize,
     }
 
@@ -143,6 +148,22 @@ mod imp {
             Self {
                 base: buffer.as_mut_ptr().cast::<u8>(),
                 words: 0,
+                total_bytes: LIST_WORDS * 4,
+                data_base: DATA_BASE,
+                data: 0,
+            }
+        }
+
+        /// Use a larger static word buffer. The first 4 KiB hold the header,
+        /// clips and ops; the rest holds text and image data. The whole list
+        /// must stay within the 32 KiB kernel staging limit.
+        pub fn with_buffer(buffer: &'static mut [u32]) -> Self {
+            let total_bytes = buffer.len() * 4;
+            Self {
+                base: buffer.as_mut_ptr().cast::<u8>(),
+                words: 0,
+                total_bytes,
+                data_base: DATA_BASE.min(total_bytes / 2),
                 data: 0,
             }
         }
@@ -209,7 +230,7 @@ mod imp {
 
         fn push_data(&mut self, bytes: &[u8]) -> u32 {
             self.data = (self.data + 3) & !3;
-            let offset = DATA_BASE + self.data;
+            let offset = self.data_base + self.data;
             for (index, &byte) in bytes.iter().enumerate() {
                 unsafe {
                     core::ptr::write_volatile(self.base.add(offset + index), byte);
@@ -230,17 +251,40 @@ mod imp {
             );
         }
 
+        /// Copy a bitmap rectangle to the target surface with `IMAGE_BLIT`.
+        /// `format` is 0 for 4-bit gray (low nibble first) or 1 for RGB32;
+        /// `scale` is 1 to 16.
+        pub fn image_blit(
+            &mut self,
+            x: i32,
+            y: i32,
+            w: u32,
+            h: u32,
+            data: &[u8],
+            format: u32,
+            scale: u32,
+        ) {
+            let offset = self.push_data(data);
+            self.push_op(
+                op::IMAGE_BLIT,
+                &[x as u32, y as u32, w, h, offset, format, scale],
+            );
+        }
+
         /// Finish the list and submit it to the kernel. Returns the draw status
         /// code on error.
         pub fn submit(&mut self) -> Result<(), u32> {
             self.push_op(op::END, &[]);
-            // Text data sits at DATA_BASE, so with no text the list ends
-            // right after END and the padding is not sent.
+            // Data sits at data_base, so with no data the list ends right
+            // after END and the padding is not sent.
             let length = if self.data == 0 {
                 self.words * 4
             } else {
-                DATA_BASE + ((self.data + 3) & !3)
+                self.data_base + ((self.data + 3) & !3)
             };
+            if length > self.total_bytes {
+                return Err(sver_abi::draw::status::BAD_BUFFER);
+            }
             let list = unsafe { core::slice::from_raw_parts(self.base as *const u32, length / 4) };
             let status = syscall::draw_submit(list);
             if status == 0 { Ok(()) } else { Err(status) }
