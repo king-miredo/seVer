@@ -158,16 +158,17 @@ fn read_only_image_pages_are_shared_between_copies() {
     let before = ram_free(&log, "launcher: before ");
     let first = ram_free(&log, "launcher: first ");
     let second = ram_free(&log, "launcher: second ");
-    // Two copies coexist. The first copy allocated two text pages and one
-    // private data page; the second copy allocated only its data page.
+    // Two copies coexist. The first copy allocated one leaf page table, two
+    // shared text pages and one private data page. The second copy allocated
+    // its own leaf page table and only its data page; the text pages are shared.
     assert_eq!(
         free_delta(before, first),
-        -(3 * PAGE as i64),
+        -(4 * PAGE as i64),
         "first copy did not allocate its image pages as expected: {log}"
     );
     assert_eq!(
         free_delta(first, second),
-        -(PAGE as i64),
+        -(2 * PAGE as i64),
         "second copy did not share read-only text pages: {log}"
     );
 }

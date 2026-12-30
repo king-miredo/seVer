@@ -37,7 +37,8 @@ use sver_abi::syscall::{
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
 use sver_abi::{
-    TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, halt,
+    TIMER_MTIMECMP_HI, TIMER_MTIMECMP_LO, TIMER_MTIME_HI, TIMER_MTIME_LO, USER_ROOT_ENTRIES,
+    halt,
 };
 use sver_abi::ui::{UI_WAKE_MILLIS_HI, UI_WAKE_MILLIS_LO};
 
@@ -88,6 +89,8 @@ const PTE_X: u32 = 1 << 3;
 const PTE_U: u32 = 1 << 4;
 const PTE_A: u32 = 1 << 6;
 const PTE_D: u32 = 1 << 7;
+/// Software PTE bit: the page is a shared read-only image page.
+pub(crate) const PTE_SHARED: u32 = 1 << 8;
 
 /// Saved registers and return PC for one process.
 ///
@@ -137,12 +140,6 @@ struct Process {
     exit_overflow: u32,
     /// User address for the child id while the process sleeps in `app_wait`.
     wait_pid_ptr: u32,
-    /// Physical base addresses of the process user pages. 0 means the page
-    /// is a lazy zero page that no access has touched yet.
-    user_pages: [u32; USER_PAGES_PER_PROC],
-    /// Permission flags for each user page: 0 when the page is outside the
-    /// app image, else PTE_R, PTE_W and PTE_X bits.
-    page_flags: [u8; USER_PAGES_PER_PROC],
     /// Shared image cache slot for read-only pages, or `NO_IMAGE_CACHE`.
     image_cache: u8,
     fds: [u32; files::MAX_FDS],
@@ -173,8 +170,6 @@ impl Process {
             exit_count: 0,
             exit_overflow: 0,
             wait_pid_ptr: 0,
-            user_pages: [0; USER_PAGES_PER_PROC],
-            page_flags: [0; USER_PAGES_PER_PROC],
             image_cache: NO_IMAGE_CACHE,
             fds: [0; files::MAX_FDS],
             sockets: [0; net::MAX_SOCKETS],
@@ -254,7 +249,6 @@ impl PageTable {
 }
 
 static ROOT_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
-static L0_TABLES: [PageTable; MAX_PROCS] = [const { PageTable::new() }; MAX_PROCS];
 
 /// Set the boot stack, clear `.bss`, then enter the Rust kernel entry.
 #[unsafe(naked)]
@@ -486,6 +480,65 @@ fn copy_frame(dst: *mut TrapFrame, src: *const TrapFrame) {
 /// Build a Sv32 leaf or pointer PTE from a physical address and flags.
 fn pte(pa: u32, flags: u32) -> u32 {
     ((pa >> 12) << 10) | flags
+}
+
+/// Flush cached translations after a page-table change.
+pub(crate) fn flush_tlb() {
+    unsafe {
+        asm!("sfence.vma", options(nomem, nostack));
+    }
+}
+
+/// Leaf table base address for user page `page_va`, when the root entry
+/// points to a leaf table. Returns `None` for a missing entry, an entry that
+/// is a superpage, or an entry outside user space.
+fn user_leaf_table(root_pa: u32, page_va: u32) -> Option<u32> {
+    let l1_index = (page_va >> 22) & 0x3ff;
+    if !USER_ROOT_ENTRIES.contains(&(l1_index as usize)) {
+        return None;
+    }
+    let entry = read32(root_pa + l1_index * 4);
+    if entry & PTE_V == 0 || entry & (PTE_R | PTE_W | PTE_X) != 0 {
+        return None;
+    }
+    let ppn = entry >> 10;
+    if ppn >= 0x10_0000 {
+        return None;
+    }
+    Some(ppn << 12)
+}
+
+/// Physical address of the leaf PTE word for user page `page_va`, or `None`
+/// when the root entry has no leaf table.
+pub(crate) fn user_pte_addr(root_pa: u32, page_va: u32) -> Option<u32> {
+    let table = user_leaf_table(root_pa, page_va)?;
+    Some(table + ((page_va >> 12) & 0x3ff) * 4)
+}
+
+/// Like `user_pte_addr`, but allocate and zero a leaf table from RAM when the
+/// root entry is empty. Returns `None` when the entry is a superpage, outside
+/// user space, or no page is free.
+pub(crate) fn ensure_user_pte_addr(root_pa: u32, page_va: u32) -> Option<u32> {
+    let l1_index = (page_va >> 22) & 0x3ff;
+    if !USER_ROOT_ENTRIES.contains(&(l1_index as usize)) {
+        return None;
+    }
+    let entry = read32(root_pa + l1_index * 4);
+    let table = if entry & PTE_V == 0 {
+        let table = mem::alloc_zeroed_page()?;
+        write32(root_pa + l1_index * 4, pte(table, PTE_V));
+        table
+    } else {
+        if entry & (PTE_R | PTE_W | PTE_X) != 0 {
+            return None;
+        }
+        let ppn = entry >> 10;
+        if ppn >= 0x10_0000 {
+            return None;
+        }
+        ppn << 12
+    };
+    Some(table + ((page_va >> 12) & 0x3ff) * 4)
 }
 
 /// Make the timer interrupt pending now, so the first idle trap starts queued
@@ -1103,18 +1156,13 @@ fn translate_user_write_page(root_pa: u32, page_va: u32) -> Option<u32> {
         return Some(pa as u32);
     }
 
-    let l0_ppn = l1 >> 10;
-    if l0_ppn >= 0x10_0000 {
-        return None;
-    }
-    let l0_addr = (l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4;
-    let mut l0 = read32(l0_addr);
-    let mut flags = l0 & 0xff;
-    if flags & PTE_V == 0 {
+    let pte_addr = user_pte_addr(root_pa, page_va)?;
+    let mut l0 = read32(pte_addr);
+    if l0 & PTE_V == 0 {
         crate::apps::ensure_user_page(root_pa, page_va, true)?;
-        l0 = read32(l0_addr);
-        flags = l0 & 0xff;
+        l0 = read32(pte_addr);
     }
+    let flags = l0 & 0xff;
     if flags & PTE_V == 0
         || flags & PTE_R == 0
         || flags & PTE_W == 0
@@ -1156,18 +1204,13 @@ fn translate_user_read_page(root_pa: u32, page_va: u32) -> Option<u32> {
     }
 
     // Pointer to a level-0 table.
-    let l0_ppn = l1 >> 10;
-    if l0_ppn >= 0x10_0000 {
-        return None;
-    }
-    let l0_addr = (l0_ppn << 12) + ((page_va >> 12) & 0x3ff) * 4;
-    let mut l0 = read32(l0_addr);
-    let mut flags = l0 & 0xff;
-    if flags & PTE_V == 0 {
+    let pte_addr = user_pte_addr(root_pa, page_va)?;
+    let mut l0 = read32(pte_addr);
+    if l0 & PTE_V == 0 {
         crate::apps::ensure_user_page(root_pa, page_va, false)?;
-        l0 = read32(l0_addr);
-        flags = l0 & 0xff;
+        l0 = read32(pte_addr);
     }
+    let flags = l0 & 0xff;
     if flags & PTE_V == 0 || flags & PTE_R == 0 || flags & PTE_U == 0 {
         return None;
     }
