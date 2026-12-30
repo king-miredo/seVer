@@ -29,7 +29,8 @@ limits are in the `DESIGN.md` table, terminal text and the input line are
 draw staging is 32 KiB. The image cache slots already match the process
 limit, the 16 MiB image and 512-byte manifest are far from full, and open
 sockets stay at 8 per process and 16 in the bridge. Step 7 (accessibility
-pass) is next.
+pass) is deferred for now; step 8 (apps) is next, starting with the drawing
+app.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
