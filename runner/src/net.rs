@@ -59,6 +59,30 @@ impl TcpNet {
     fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Conn> {
         shared.lock().unwrap_or_else(|error| error.into_inner())
     }
+
+    /// Record a connection only after its worker thread started. A failed
+    /// start must not keep the handle slot.
+    fn register<T>(
+        &mut self,
+        handle: u32,
+        shared: Shared,
+        spawned: std::io::Result<T>,
+    ) -> Result<u32, NetError> {
+        spawned.map_err(|_| NetError::Io)?;
+        self.conns.insert(handle, shared);
+        Ok(handle)
+    }
+}
+
+impl Drop for TcpNet {
+    fn drop(&mut self) {
+        // Tell every worker to stop and close its socket. The workers are
+        // detached, so a connect in progress ends at its timeout.
+        for shared in self.conns.values() {
+            let mut conn = TcpNet::lock(shared);
+            conn.closed = true;
+        }
+    }
 }
 
 fn connect(host: &str, port: u16) -> Option<TcpStream> {
@@ -181,14 +205,12 @@ impl HostNet for TcpNet {
             .find(|handle| !self.conns.contains_key(handle))
             .ok_or(NetError::NoSpace)?;
         let shared: Shared = Arc::new(Mutex::new(Conn::new()));
-        self.conns.insert(handle, Arc::clone(&shared));
         let host = host.to_string();
         let worker_shared = Arc::clone(&shared);
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name(format!("net-{handle}"))
-            .spawn(move || worker(worker_shared, host, port))
-            .map_err(|_| NetError::Io)?;
-        Ok(handle)
+            .spawn(move || worker(worker_shared, host, port));
+        self.register(handle, shared, spawned)
     }
 
     fn state(&mut self, handle: u32) -> Result<NetStatus, NetError> {
@@ -364,5 +386,49 @@ mod tests {
         assert!(matches!(net.state(handle), Err(NetError::BadHandle)));
         assert!(matches!(net.open("127.0.0.1", 0), Err(NetError::BadPort)));
         assert!(matches!(net.close(99), Err(NetError::BadHandle)));
+    }
+
+    #[test]
+    fn failed_worker_start_does_not_keep_the_handle_slot() {
+        let mut net = TcpNet::new();
+        let shared: Shared = Arc::new(Mutex::new(Conn::new()));
+        let failed = net.register(1, shared, Err::<(), _>(std::io::Error::other("no thread")));
+        assert!(matches!(failed, Err(NetError::Io)));
+        assert!(!net.conns.contains_key(&1));
+        // The same slot is free for the next start.
+        let shared: Shared = Arc::new(Mutex::new(Conn::new()));
+        let handle = net.register(1, shared, Ok(()));
+        assert_eq!(handle, Ok(1));
+        assert!(net.conns.contains_key(&1));
+    }
+
+    #[test]
+    fn drop_closes_worker_sockets() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut buffer = [0u8; 8];
+            let count = stream.read(&mut buffer).unwrap();
+            assert_eq!(count, 0, "worker socket was not closed on drop");
+        });
+        let mut net = TcpNet::new();
+        let handle = net.open("127.0.0.1", port).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = net.state(handle).unwrap();
+            if status.open {
+                break;
+            }
+            assert!(!status.error, "connect failed");
+            assert!(std::time::Instant::now() < deadline, "connect timeout");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Drop without close: the worker must still shut its socket down.
+        drop(net);
+        server.join().unwrap();
     }
 }

@@ -39,9 +39,10 @@ memory. So the check goes by bug class, not by file.
   and image decoders. Goal: bad input kills an app or returns an error. It
   must never panic the runner or halt the kernel. (Checked 2026-12-30; see
   findings.)
-- [ ] 4. Concurrency and lifetimes in the runner. Background threads in
+- [x] 4. Concurrency and lifetimes in the runner. Background threads in
   `TcpNet`, frame clock, SDL events, shared buffers. Check races, shutdown,
-  join and lock order.
+  join and lock order. (Two `TcpNet` lifetime bugs fixed 2026-12-30; see
+  findings.)
 - [ ] 5. Memory lifetime. Shared image cache refcounts, page free on exit,
   rollback on out-of-memory, both heap allocators (Rust SDK and C).
 - [ ] 6. ABI drift. Add one test that compares the `abi/` constants with the
@@ -184,3 +185,47 @@ Small notes (not bugs through the kernel, because the kernel checks first):
 - Archaic's `num()` has unchecked signed overflow and the page layout can
   overflow with huge HTML sizes. This touches only the app's own memory
   and stays inside the app's sandbox.
+
+### 4. Concurrency and lifetimes in the runner (checked 2026-12-30)
+
+Two real bugs found and fixed in `runner/src/net.rs` (`TcpNet`):
+
+- A failed worker thread start kept the connection handle in the map. The
+  app got an error, but the slot stayed taken with `connecting` set forever.
+  After 8 failed starts, every new network open returned `NoSpace`. Fix:
+  `TcpNet::register` inserts the connection only after a good spawn. Test:
+  `failed_worker_start_does_not_keep_the_handle_slot`.
+- Dropping `TcpNet` did not tell the workers to stop. Each worker kept its
+  socket open until the remote side closed it. Fix: `Drop for TcpNet` sets
+  `closed` on every connection, so each worker shuts its socket down at the
+  next loop step. Test: `drop_closes_worker_sockets`.
+
+The other items checked, no defect found:
+
+- `TcpNet` worker: one `Arc<Mutex<Conn>>` per connection. The mutex covers
+  only short buffer work; no blocking socket call holds the lock. There is
+  no nested lock, so no lock-order problem. A poisoned mutex is recovered.
+- A read uses only the room left in `rx`; `rx` only shrinks while the read
+  runs. The main thread removes a handle from the map before it sets
+  `closed`, and a reused handle gets a new `Conn`, so old and new workers
+  share no state.
+- Kernel process exit closes the app's sockets (`net::close_owned_by`), so
+  a normal app exit stops its workers.
+- Frame clock (`FramePace` in `ui.rs`): plain `Instant` data on the main
+  loop; no thread. `grid_after` skips late slots with bounds; waits are
+  clamped by the run loop.
+- SDL events and clipboard: all called on the main thread. The `Sdl`
+  handles used by the window and the clipboard share one reference count.
+- `SharedPermissions` is `Rc<RefCell<..>>` and stays on the main thread.
+  `TcpNet` threads touch only their own `Conn`.
+- `debug.rs` has no thread besides `TcpNet`; the monitor uses the same
+  main-loop calls.
+
+Known limits (not fixed, need a design choice):
+
+- Workers are detached. `close` and `Drop` set `closed` but do not join.
+  A worker in name lookup or `connect_timeout` (up to 20 s) lives until the
+  lookup or connect ends. A guest that opens and closes many unreachable
+  hosts can make that many short-lived threads.
+- The permission prompt wait in `main.rs` does not include `quit_wait`.
+  Quit cannot start while the prompt is open, so this has no effect today.
