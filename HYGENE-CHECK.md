@@ -46,8 +46,9 @@ memory. So the check goes by bug class, not by file.
 - [x] 5. Memory lifetime. Shared image cache refcounts, page free on exit,
   rollback on out-of-memory, both heap allocators (Rust SDK and C).
   (Checked 2026-12-30; new exit test added; see findings.)
-- [ ] 6. ABI drift. Add one test that compares the `abi/` constants with the
-  C headers and the kernel syscall table.
+- [x] 6. ABI drift. Add one test that compares the `abi/` constants with the
+  C headers and the kernel syscall table. (Checked 2026-12-30; no drift found;
+  test added; see findings.)
 - [ ] 7. Hygiene greps. `unwrap`/`expect`/`panic` in runner paths that handle
   app or host input; ignored `Result`; `as` casts that truncate lengths or
   addresses.
@@ -281,3 +282,33 @@ can fault on its next block walk. The app hurts only itself.
 
 Verification: `cargo test --release --test user_memory` (3 tests) and
 `cargo test --release --test heap` (2 tests) pass.
+
+### 6. ABI drift (checked 2026-12-30)
+
+No drift found. New test
+`abi_constants_match_c_headers_and_kernel_syscall_table` in
+`abi/tests/abi_drift.rs`. It reads the C headers and `kernel/src/main.rs`,
+evaluates the C number macros and checks:
+
+- Syscall numbers 0 to 62: `abi/src/syscall.rs`, `SVER_SYSCALL_*` in
+  `programs/c/app/include/sver_syscall.h`, and every arm of `handle_syscall`
+  in `kernel/src/main.rs`. The test checks missing and extra names and
+  duplicate numbers.
+- Error codes, window events, dialog kinds, dialog buttons and the clip,
+  info, theme and file-dialog limits in `sver_syscall.h`.
+- Draw list magic, version, opcodes and image formats in `sver_draw.h`.
+- File open modes, entry kinds and record sizes in `sver_file.h`.
+- Input masks, shifts, flags, key codes and mouse bits in `sver_input.h`.
+- Heap map constants in `sver_mem.h`, net flags and limits in `sver_net.h`.
+- Control kinds, flags, anchors, text modes and terminal limits in
+  `sver_window.h`.
+- Device map and display/timer addresses in `programs/c/include/sver.h`.
+- Every define with an ABI prefix in these headers has a check. An unknown
+  one fails the test.
+
+Not covered: constants that exist only in `abi/` and in no C header (for
+  example draw opcodes 3 and 6, or the host bridge register maps). Archaic
+  uses the shared app headers, so it is covered through them.
+
+Verification: `cargo test --manifest-path abi/Cargo.toml` passes (34 unit
+  tests and 1 drift test).
