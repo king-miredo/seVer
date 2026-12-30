@@ -1,6 +1,6 @@
 # Drawing app - Design
 
-Draft for review (2026-12-30). Items marked Proposed wait for a yes.
+Decided (2026-12-30).
 
 The drawing app edits SVI1 images: icons, sprites, theme art and general
 pixel art. It is a stock app with its own window. It is separate from the
@@ -12,7 +12,7 @@ No guest ABI or memory-map change. The app uses the existing window,
 control, draw, file, dialog and key syscalls. It draws its canvas into its
 own window surface with the normal draw engine.
 
-## App identity and window (proposed)
+## App identity and window
 
 - **Folder and id:** `apps/draw/`, id `draw`.
 - **Name and category:** name `Draw`, category `tool`.
@@ -24,27 +24,29 @@ own window surface with the normal draw engine.
 - **Window:** starts at 480x300 client pixels. It is resizable with a
   400x240 minimum. On a 640x360 screen it fits with room to spare.
 - **Layout:**
-  - A menu bar: `File` (`New`, `Open`, `Save`, `Save as`, `Close`) and
-    `Edit` (`Undo`, `Redo`).
+  - A menu bar: `File` (`New gray`, `New RGB`, `Open`, `Save`, `Save as`,
+    `Close`), `Edit` (`Undo`, `Redo`) and `View` (`Zoom in`, `Zoom out`,
+    `100%`).
   - A top tool row: a radio group for `Pencil`, `Line`, `Rect`, `Fill` and
     `Pick`, then `Undo` and `Redo` buttons. The checked radio shows the
     current tool.
   - A canvas view area in the middle. It fills the space between the tool
     row and the bottom bars. The app draws the canvas here.
-  - A palette row drawn by the app at the bottom: 16 swatches and a
-    selection mark. A click on a swatch picks that color. For a color
-    image, a native `Color...` button sits at the right end of this row
-    and opens the host RGB picker. It is removed for a gray image.
+  - A bottom-right button row: `Color...`, `Zoom -` and `Zoom +`. `Color...`
+    opens the host gray picker for a gray image and the host RGB picker for
+    a color image. `Zoom -` and `Zoom +` step through the zoom levels.
+  - A palette row drawn by the app at the bottom left: 16 swatches and a
+    selection mark. A click on a swatch picks that color.
   - A status label at the bottom: the path or `untitled`, the image size
     and format, and a short status message (`saved`, `modified`, and so
     on).
-- **Resize:** the tool row and bottom bars stay at their edges. The canvas
+- **Resize:** the tool row and bottom rows stay at their edges. The canvas
   view area and the app-drawn background follow the new client size.
-- **Input:** mouse events in the canvas area edit the image. A click on a
-  palette swatch picks a color. Native controls handle their own clicks
-  and keys. The existing window focus and mouse capture rules apply.
+- **Input:** mouse events in the canvas area edit or pan the image. A click
+  on a palette swatch picks a color. Native controls handle their own
+  clicks and keys. The existing window focus and mouse capture rules apply.
 
-## Canvas and SVI1 files (proposed)
+## Canvas and SVI1 files
 
 - **Format:** SVI1 version 1 only, the same format as theme art and icons:
   an 8-byte header `[SVI1, version 1, format, width, height]`, then pixel
@@ -54,16 +56,19 @@ own window surface with the normal draw engine.
 - **Size:** width and height 1 to 255, the limit of the header bytes. The
   app rejects 0 and bad sizes, formats or file sizes.
 - **New image:** 128x128, filled with white (level 15 in gray format, or
-  `0x00FFFFFF` in format 1). Format follows the active screen mode: gray
-  screen uses format 0, color screen uses format 1.
+  `0x00FFFFFF` in format 1). Use `File` then `New gray` or `New RGB`.
+  `New gray` always works. `New RGB` needs the color screen mode; on a gray
+  screen it shows an alert and does nothing.
 - **Open:** keeps the file's format and size. A format 1 image on a gray
   screen shows as nearest gray, as the draw engine does for any RGB color.
-  Saving keeps the original format and RGB values. (See open question 3.)
+  Saving keeps the original format and RGB values.
 - **Save and Save as:** write the current format and size. Save with no
   path opens the host Save dialog. Save as always opens the Save dialog.
 - **Launch argument:** if the app starts with a path, it opens that file,
   or uses the path for a new blank image when the file does not exist.
-  Without an argument it starts with an untitled 128x128 image.
+  Without an argument it starts with an untitled 128x128 image. The blank
+  image format follows the screen mode: gray on a gray screen, RGB on a
+  color screen.
 - **Unsaved changes:** any pixel change sets a changed flag. New, Open and
   Close ask `Save changes?` with Yes, No and Cancel when it is set. Yes
   saves first (Save as when there is no path), No discards, Cancel stays.
@@ -73,7 +78,7 @@ own window surface with the normal draw engine.
   The largest 255x255 RGB image uses about 260 KiB. Files are read in
   4096-byte chunks by the existing file calls.
 
-## Palettes and color (proposed)
+## Palettes and color
 
 - **16-tone format:** 16 swatches for ramp levels 0 to 15. A gray image uses
   16-tone colors. In color mode the swatches follow the active ramp.
@@ -84,18 +89,19 @@ own window surface with the normal draw engine.
   light cyan `55ffff`, light red `ff5555`, light magenta `ff55ff`, yellow
   `ffff55` and white `ffffff`. `Color...` opens the host RGB picker dialog
   with the current color and accepts any `0x00RRGGBB` value.
-- **Current color:** shown by a selection mark on the swatch, or by the
-  palette border when the color comes from `Color...` or Pick. Switching
-  between a gray and a color image selects a sensible swatch for the new
-  format.
+- **Current color:** the app keeps one current gray level and one current
+  RGB color. The active format picks which one is in use. The selection
+  mark sits on the matching swatch. When a picked or typed RGB color is not
+  in the fixed palette, the palette row gets a border in that color.
 - **Pick:** reads the pixel under the click. In a gray image it selects that
   level. In a color image it selects that RGB value, including one that is
   not in the fixed palette.
 
-## Tools (proposed)
+## Tools
 
-All tools work on integer canvas pixels. Left button drags stay captured
-by the window; positions outside the canvas clamp to the nearest edge.
+All tools work on integer canvas pixels. A click must start on the image.
+Left button drags stay captured by the window; positions outside the image
+clamp to the nearest edge.
 
 - **Pencil:** 1-pixel freehand. A click paints one pixel. A drag paints a
   1-pixel line from each sample to the next so fast moves leave no gaps.
@@ -111,83 +117,92 @@ by the window; positions outside the canvas clamp to the nearest edge.
   A click on the same color does nothing. One undo step.
 - **Pick:** selects the color under the click. It does not change the
   image and adds no undo step.
+- **Preview:** Line, Rect and Pencil keep a copy of the pixel buffer from
+  the drag start. Line and Rect restore that copy and draw the current
+  shape on each drag sample. Release keeps the result when it changed;
+  Escape restores the copy. The pre-drag copy is the undo snapshot.
 - **Undo and Redo:** full snapshots of the pixel buffer, 8 steps deep.
-  Undo and Redo buttons and `Ctrl+Z` and `Ctrl+Y` (also `Ctrl+Shift+Z`)
-  work. A new edit clears the redo stack. New and Open clear both stacks.
-  Undo with no step shows `nothing to undo`; Redo with no step shows
-  `nothing to redo`.
+  Undo and Redo buttons, menu items and `Ctrl+Z` and `Ctrl+Y` (also
+  `Ctrl+Shift+Z`) work. A new edit clears the redo stack. New and Open
+  clear both stacks. Undo with no step shows `nothing to undo`; Redo with
+  no step shows `nothing to redo`.
 
-## Canvas drawing (proposed)
+## Canvas view and zoom
 
-- The canvas view is the image at 1:1 pixels, centered horizontally in the
-  view area. If the image is taller than the view area, the mouse wheel
-  scrolls it vertically by 16 pixels per notch. The 400-pixel minimum
-  window width always fits a 255-pixel image.
-- The app draws a neutral background, a 1-pixel border around the image,
-  the visible image pixels, preview shapes for Line and Rect, the palette
-  row and the current color mark. Native controls stay above the app
-  surface as usual.
-- The image goes to the surface with `IMAGE_BLIT` strips. Each strip
-  carries at most 12 KiB of pixel data so it stays well inside the 32 KiB
-  kernel staging buffer. Format 0 strips are repacked from SVI1 high-nibble
-  order to the draw engine's low-nibble order, like the host theme code.
-  Format 1 strips use RGB32 directly.
-- After each change the app redraws the affected area and calls
-  `window_present` once. No change means no present.
+- **Zoom levels:** 1x, 2x, 4x, 8x and 16x, starting at 1x. `Zoom -`,
+  `Zoom +`, the View menu and `Ctrl+-`, `Ctrl+=` (or `Ctrl++`) and `Ctrl+0`
+  change or reset the zoom. Zoom keeps the source point at the view center
+  in place when it can. New, Open and `100%` go back to 1x.
+- **Placement:** the image is centered in the view when it fits at the
+  current zoom. When it is larger than the view, scroll offsets pick the
+  visible part. The mouse wheel over the view scrolls vertically by 32
+  view pixels per notch. A right-button or middle-button drag in the view
+  pans both axes.
+- **Drawing input:** the pointer maps to a source pixel through the zoom
+  and scroll offset. A drag that leaves the image clamps to the nearest
+  edge. Palette and control clicks never draw.
+- **Rendering:** the app draws a neutral background, a 1-pixel border around
+  the image, the visible image pixels, the palette row and the current
+  color mark. Native controls stay above the app surface as usual.
+- **Strips:** each visible image strip carries at most 12 KiB of pixel data.
+  The app uses an SDK draw-list buffer of 28 KiB (4 KiB op area and 24 KiB
+  data area), so one strip plus its ops fits, and the whole list stays well
+  inside the 32 KiB kernel staging buffer. Format 0 strips are repacked
+  from SVI1 high-nibble order to the draw engine's low-nibble order, like
+  the host theme code. Format 1 strips use RGB32 directly. The draw engine
+  `IMAGE_BLIT` scale field is the zoom level, and the strip lists clip to
+  the view area.
+- After a change the app redraws and calls `window_present` once. No change
+  means no present.
 
-## Shared drawing core (proposed)
+## Shared drawing core
 
-Add one module under `sver-sdk` (`sdk/src/paint/` or `sdk/src/paint.rs`), not
-a new crate. It holds the code shared by Draw, the theme editor and the
-later image viewer:
+Add one module under `sver-sdk` (`sdk/src/paint.rs`), not a new crate. It
+holds the code shared by Draw, the theme editor and the later image viewer:
 
-- `SviImage` parse and encode, size and format checks, pixel get and set.
-- `Canvas`: width, height, format, pixels, line, rectangle, flood fill and
-  color pick helpers, plus the conversion between SVI1 nibble order and
-  draw-engine nibble order.
+- `SviImage`: parse and encode, size and format checks, pixel get and set.
+- `Canvas`: width, height, format, pixels, pixel get and set, line,
+  rectangle, flood fill and color pick helpers, plus region packing between
+  SVI1 nibble order and draw-engine nibble order.
 - `Undo`: the snapshot stack with a fixed depth.
-- A strip-blit helper that turns a visible canvas range into draw list
-  submissions.
+- `for_each_strip`: turn a visible source rectangle into strips of at most
+  12 KiB, with a callback that sends each strip to a draw list. The SDK
+  `DrawList` gets an `image_blit` method and a constructor that takes a
+  larger static word buffer.
 
 The app keeps its layout, controls, menus, dialogs, file paths and event
 loop. The theme editor adds theme rules and its own layout. The host theme
 parser stays where it is; it is host code and does not depend on the SDK.
 
-## Tests and checks (proposed)
+## Tests and checks
 
 - Unit tests for the shared core on the host: SVI1 parse and encode round
   trip for odd and even widths, high-nibble order, bad headers and bad
   sizes, pixel get and set, line, rectangle, flood fill, pick, undo and
-  redo, redo clear, and undo depth.
+  redo, redo clear, undo depth, region packing and strip splitting.
 - App and image builds, plus the stock trusted list update.
 - Xvfb check of the window: each tool, palette and `Color...`, Pick, Undo
-  and Redo, New/Open/Save/Save as, close prompt, resize and minimum size,
-  wheel scroll on a tall image, and a save/open round trip.
+  and Redo, zoom and pan, New gray and New RGB in color mode, Open/Save/
+  Save as, close prompt, resize and minimum size, and a save/open round
+  trip.
 
 ## Out of scope for the first version
 
 - Selection, move, copy and paste, layers, text, ellipse or other shapes,
-  eraser, brush size, palette editing, zoom, multiple documents and
-  animation. PNG, JPG and GIF are not drawing-app formats; GIF belongs to
-  the later image viewer. Theme rules and theme preview belong to the
-  theme editor.
+  eraser, brush size, palette editing, multiple documents and animation.
+  PNG, JPG and GIF are not drawing-app formats; GIF belongs to the later
+  image viewer. Theme rules and theme preview belong to the theme editor.
+  Sizes above 255x255 use other formats later.
 
-## Open questions
+## Answers recorded from review
 
-1. **Name and id.** Is `apps/draw`, name `Draw`, category `tool` fine, or
-   do you prefer `Paint` / `apps/paint`?
-2. **Canvas size.** Proposed: max 255x255 from the SVI1 header, new image
-   128x128, File > New always uses 128x128. Do you want a size chooser or
-   presets (for example 64, 128, 255) in the first version? Or should the
-   first version stay at 128x128?
-3. **Color image on a gray screen.** Proposed: keep the RGB format and
-   show nearest gray, so no color data is lost. The other choices are to
-   convert the image to 16-tone for editing (saving loses color) or refuse
-   to open it.
-4. **RGB palette.** Proposed: 16 fixed classic-color swatches plus
-   `Color...` with the host RGB picker. Is that enough, or do you want a
-   larger fixed palette (for example 32 colors)?
-5. **Undo depth.** Proposed: 8 snapshots. More is possible, but it uses
-   more heap on large RGB images.
-6. **View.** Proposed: 1:1 pixels with vertical wheel scroll and no zoom
-   in the first version. Zoom comes later unless you want it now.
+- Zoom is in the first version. It steps 1x, 2x, 4x, 8x and 16x.
+- On a color screen, File > New lets you pick gray or RGB. On a gray screen
+  it makes gray images only.
+- 255x255 is the canvas limit. Larger images use other formats later.
+- A color SVI1 on a gray screen shows as nearest gray and keeps its RGB
+  values when saved.
+- The 16-color RGB palette is fine.
+- Undo keeps 8 snapshots.
+- The shared `sver-sdk` paint module is the core for Draw, the theme editor
+  and the image viewer.
