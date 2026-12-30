@@ -206,7 +206,9 @@ The first port is in `programs/c/archaic/`. It builds with
 - an unreachable WRP (`127.0.0.1:9999`) shows the upstream failure box, and
   typing `127.0.0.1:8080` in that box and pressing Return connects;
 - resizing the window with the host right edge redraws the page at the new
-  width and sends WRP a new picture request;
+  width and sends WRP a new picture request. During live resize the page
+  redraws once, 120 ms after the size stops changing; the old pixels stay
+  until then;
 - closing the window ends the app and leaves the desktop running.
 - Drag works: WRP 4.16.0 sends an `lv=2` hidden form field when the form
   is requested with `sl=1` (slice mode), and the black rectangle after

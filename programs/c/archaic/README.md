@@ -27,8 +27,9 @@ pictures and sends clicks, keys and form data back.
   message that updates are not available.
 - No `select()` or file descriptor: `g_fd()` returns -1 and the network
   adapter polls with a short wait.
-- The WRP address is kept in memory for the run. The default is
-  `http://127.0.0.1:8080/`; type another address in the address box.
+- Live resize: the page is redrawn once, 120 ms after the window size stops
+  changing. The old pixels stay in place until then. Upstream target systems
+  use a resize rectangle and do not send intermediate sizes.
 
 ## Build and run
 

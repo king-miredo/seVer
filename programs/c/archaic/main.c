@@ -169,6 +169,11 @@ static char *note;		/* the next load's last status line, or 0 */
 static int resz;		/* the window's width changed: a new picture comes */
 static long rest;		/* g_ms() at that change */
 static int pwide;		/* the pending load is that new picture */
+/* Live resize sends many size events while the pointer moves. The page is
+ * redrawn once, after the size stays the same for RESIZE_MS. */
+#define RESIZE_MS 120L
+static int rdirty;		/* a redraw after a size change waits */
+static long rtime;		/* g_ms() at the last size change */
 static char num[16];
 static char BIGTAB pendurl[MAXURL], BIGTAB pendbody[MAXURL];
 static char BIGTAB lurl[MAXURL], BIGTAB lbody[MAXURL];
@@ -1255,6 +1260,20 @@ int x, y, b;
 	}
 }
 
+/* Redraw after a size change once the size stops changing for a moment. */
+static void resizeflush()
+{
+	long t;
+
+	if (!rdirty)
+		return;
+	t = g_ms();
+	if (t >= 0 && t - rtime < RESIZE_MS)
+		return;
+	rdirty = 0;
+	pg_redraw(0, 0, pg_winw, pg_winh);
+}
+
 static void event(e)
 Event *e;
 {
@@ -1315,7 +1334,11 @@ Event *e;
 			pg_top = pg_maxtop();
 		if (pg_top < 0)
 			pg_top = 0;
-		pg_redraw(0, 0, pg_winw, pg_winh);
+		rtime = g_ms();
+		if (rtime < 0)		/* no clock: draw at once */
+			pg_redraw(0, 0, pg_winw, pg_winh);
+		else
+			rdirty = 1;
 		break;
 	case E_SCROLL:
 		if (e->key == S_PAGE)
@@ -1365,6 +1388,7 @@ int ui_poll()
 	if (!pg_headless)
 		while (!stop && g_event(&e, 0))
 			event(&e);
+	resizeflush();
 #ifdef DRAG
 	/* the pointer moved in a drag: its place goes. Not if WRP answers
 	 * the question that waits there soon anyway (mshort). */
@@ -3575,6 +3599,7 @@ char **argv;
 	say(pg_msg);
 	gowrp();
 	while (!quit) {
+		resizeflush();
 		/* keys for the page first: they came before the load */
 		if (kn > 0 && !(pending && kbuf[0] == '\r')) {
 			sendkeys();
@@ -3655,7 +3680,7 @@ char **argv;
 #ifdef LIVE
 			|| pg_livebusy()
 #endif
-			? 2 : 1))
+			|| rdirty ? 2 : 1))
 			event(&e);
 		else if (pg_bpart)
 			bartick();
