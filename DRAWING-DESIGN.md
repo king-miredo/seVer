@@ -32,14 +32,14 @@ own window surface with the normal draw engine.
     current tool.
   - A canvas view area in the middle. It fills the space between the tool
     row and the bottom bars. The app draws the canvas here.
-  - A bottom-right button row: `Color...`, `Zoom -` and `Zoom +`. `Color...`
+  - A bottom-right button row: `Color`, `Zoom -` and `Zoom +`. `Color`
     opens the host gray picker for a gray image and the host RGB picker for
     a color image. `Zoom -` and `Zoom +` step through the zoom levels.
   - A palette row drawn by the app at the bottom left: 16 swatches and a
     selection mark. A click on a swatch picks that color.
-  - A status label at the bottom: the path or `untitled`, the image size
-    and format, and a short status message (`saved`, `modified`, and so
-    on).
+  - A status label at the bottom: the file name or `untitled`, the image
+    size and format, and a short status message (`saved`, `modified`, and
+    so on).
 - **Resize:** the tool row and bottom rows stay at their edges. The canvas
   view area and the app-drawn background follow the new client size.
 - **Input:** mouse events in the canvas area edit or pan the image. A click
@@ -82,12 +82,12 @@ own window surface with the normal draw engine.
 
 - **16-tone format:** 16 swatches for ramp levels 0 to 15. A gray image uses
   16-tone colors. In color mode the swatches follow the active ramp.
-- **32-bit format:** 16 fixed classic colors plus a `Color...` button. The
+- **32-bit format:** 16 fixed classic colors plus a `Color` button. The
   fixed colors are black `000000`, blue `0000aa`, green `00aa00`, cyan
   `00aaaa`, red `aa0000`, magenta `aa00aa`, brown `aa5500`, light gray
   `aaaaaa`, dark gray `555555`, light blue `5555ff`, light green `55ff55`,
   light cyan `55ffff`, light red `ff5555`, light magenta `ff55ff`, yellow
-  `ffff55` and white `ffffff`. `Color...` opens the host RGB picker dialog
+  `ffff55` and white `ffffff`. `Color` opens the host RGB picker dialog
   with the current color and accepts any `0x00RRGGBB` value.
 - **Current color:** the app keeps one current gray level and one current
   RGB color. The active format picks which one is in use. The selection
@@ -181,7 +181,7 @@ parser stays where it is; it is host code and does not depend on the SDK.
   sizes, pixel get and set, line, rectangle, flood fill, pick, undo and
   redo, redo clear, undo depth, region packing and strip splitting.
 - App and image builds, plus the stock trusted list update.
-- Xvfb check of the window: each tool, palette and `Color...`, Pick, Undo
+- Xvfb check of the window: each tool, palette and `Color`, Pick, Undo
   and Redo, zoom and pan, New gray and New RGB in color mode, Open/Save/
   Save as, close prompt, resize and minimum size, and a save/open round
   trip.
