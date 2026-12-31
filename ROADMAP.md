@@ -31,8 +31,7 @@ limit, the 16 MiB image and 512-byte manifest are far from full, and open
 sockets stay at 8 per process and 16 in the bridge. Step 7 (accessibility
 pass) is deferred for now; step 8 (apps) is under way, starting with the
 drawing app. The shared paint core and Draw app are done and checked under
-Xvfb; the design is in `DRAWING-DESIGN.md`. The theme editor app is done and
-checked under Xvfb; the design is in `THEME-EDITOR-DESIGN.md`.
+Xvfb. The theme editor app is done and checked under Xvfb.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
