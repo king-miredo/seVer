@@ -2,6 +2,8 @@
 
 A small virtual computer. The design uses a 16-level gray display by default, with an optional 32-bit color mode. See `DESIGN.md` for the design and `ROADMAP.md` for milestones and status. Open ideas are in `IDEAS.md`.
 
+See `BUILD` for how to build and run seVer.
+
 seVer is licensed under the Apache License, Version 2.0. See `LICENSE`.
 Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
 
