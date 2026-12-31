@@ -19,8 +19,9 @@ the runner and apps.
   The VM uses only the converted glyph data. `vm/font/COPYING` holds the
   GPLv2+ text for the Unifont package's non-font tools; no upstream tool
   source is included. `vm/font/make_unifont.py` is a seVer tool.
-- **USTM-1 Chat** includes the USTM-1 engine, weights and tokenizer from the
-  `ustm1-pure-c` package: `c_engine/calcseek_engine.c`,
+- **USTM-1 Chat** includes the USTM-1 engine, weights and tokenizer from
+  <https://github.com/Mingaycat/USTM-1> (the `ustm1-pure-c` package):
+  `c_engine/calcseek_engine.c`,
   `c_engine/calcseek_engine.h`, `native/calcseek_weights.c` and
   `native/calcseek_weights.h`. Upstream has no NOTICE file. See
   `programs/c/ustm-chat/NOTICE` for the changes for seVer.
