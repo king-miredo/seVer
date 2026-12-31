@@ -60,8 +60,8 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
 - sll language design is decided in `SLL-DESIGN.md` (2026-12-29). Plan steps
   20-24 were added the same day. No sll code exists yet. Step 11 now follows
   sll step 20.
-- Built-in apps: Editor, Files, Controls, Settings, Shell, Balls, Breakout,
-  Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
+- Built-in apps: Editor, Files, Controls, Draw, Theme Editor, Settings, Shell,
+  Balls, Breakout, Resource Monitor and USTM-1 Chat. USTM-1 Chat is a C desktop app in
   `programs/c/ustm-chat/`. It runs the 155,472-parameter tsundere model from
   `ustm1-pure-c.tar.gz` at about 0.7 s per token, with its greedy replies
   matching the reference. It first needed the user area raised to 256 KiB
@@ -209,7 +209,6 @@ Open notes (not scheduled as steps):
   before and after.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
-- App wheel input: the host scrolls lists, scroll areas, text areas, terminals, the file dialog list and the launcher, but apps get no wheel input yet. Archaic needs it (small ABI addition, `THOUGHTS-PLAN.md` step 3).
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
 
 ## Next step

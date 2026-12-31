@@ -18,6 +18,8 @@ Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
   - `apps/editor/` - text editor.
   - `apps/files/` - file manager.
   - `apps/controls/` - demo of host-drawn labels, buttons, a check box, two radio groups, a text field, a list, a scroll area and a confirm dialog.
+  - `apps/draw/` - drawing app.
+  - `apps/theme-edit/` - theme editor app.
   - `apps/balls/` - bouncing balls animation demo driven by the millisecond clock.
   - `apps/breakout/` - Breakout sample game: bricks, paddle, ball and border with fill and line ops and score, lives and messages with text ops, driven by the millisecond clock.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
@@ -29,9 +31,11 @@ Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
   - `programs/demo/` - draw-engine and input demo. Shows text, Japanese glyphs, shapes, scaled sprites, key echo and the mouse position.
   - `programs/c/` - C runtime (startup code, headers, support functions) for
     bare-metal programs in `programs/c/hello/` and for desktop apps, with
-    `programs/c/app/`, the `programs/c/hello-app/`, `programs/c/theme-app/` and
-    `programs/c/net-app/` examples and `programs/c/ustm-chat/` (the USTM-1
-    language model chat app).
+    `programs/c/app/`, the `programs/c/hello-app/`, `programs/c/theme-app/`,
+    `programs/c/net-app/`, `programs/c/mem-app/` and `programs/c/malloc-app/`
+    examples, `programs/c/ustm-chat/` (the USTM-1 language model chat app)
+    with `programs/c/ustm-chat-ref/` (its float reference build) and
+    `programs/c/archaic/` (the Archaic browser port).
 
 ## The VM
 
@@ -838,7 +842,7 @@ Check the 4M instruction budget of the stock apps:
 ./scripts/budget-check.sh
 ```
 
-The script builds the runner, kernel and all eight stock apps into
+The script builds the runner, kernel and all ten stock apps into
 `tmp/budget-vol`, then runs each app alone at `--clockspeed 4M` for 5 s with
 `--stats` on the dummy display driver. Balls and Breakout must reach at least
 59.8 fps with a mean frame time of at most 16.7 ms after a 0.5 s warm-up. The
