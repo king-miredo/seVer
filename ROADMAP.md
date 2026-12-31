@@ -31,8 +31,8 @@ limit, the 16 MiB image and 512-byte manifest are far from full, and open
 sockets stay at 8 per process and 16 in the bridge. Step 7 (accessibility
 pass) is deferred for now; step 8 (apps) is under way, starting with the
 drawing app. The shared paint core and Draw app are done and checked under
-Xvfb; the design is in `DRAWING-DESIGN.md`. The theme editor design is
-  decided in `THEME-EDITOR-DESIGN.md`; the app is next.
+Xvfb; the design is in `DRAWING-DESIGN.md`. The theme editor app is done and
+checked under Xvfb; the design is in `THEME-EDITOR-DESIGN.md`.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
@@ -204,7 +204,6 @@ Open notes (not scheduled as steps):
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
 - App wheel input: the host scrolls lists, scroll areas, text areas, terminals, the file dialog list and the launcher, but apps get no wheel input yet. Archaic needs it (small ABI addition, `THOUGHTS-PLAN.md` step 3).
 - Tab-capture flag: add later when an app needs Tab for indent or completion. The next free control flag bit is 26. Decide how the user leaves a control that captures Tab (Esc then Tab, Shift+Tab, or swap so Tab goes to the control and Ctrl+Tab moves focus).
-- Theme tooling: add a drawing program or generator that writes SVI1 images and theme folders, so users can make their own themes.
 
 ## Next step
 

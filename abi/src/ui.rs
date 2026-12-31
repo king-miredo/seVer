@@ -401,13 +401,14 @@ pub mod request {
     pub const CLIP_GET: u32 = 20;
     /// Apply a theme descriptor and a theme folder id. Data words
     /// `REQUEST_HEADER_WORDS` to `REQUEST_HEADER_WORDS + 15` hold the 16-word
-    /// descriptor, `arg0` is the theme id byte length (0 to 63), and data
-    /// words from `SET_THEME_ID_WORD` hold the id bytes, little-endian inside
-    /// each word. The kernel validates the descriptor and id and handles the
-    /// preview timer. The host applies the theme, loads the art for the id
-    /// when it differs from the loaded id, and replies 1 when it accepted it
-    /// or 0 when it rejected the descriptor or id. An empty id means no art
-    /// and the flat look.
+    /// descriptor, `arg0` is the theme id byte length (0 to 63), `arg1` is 0
+    /// to reload art only when the id differs from the loaded id or 1 to
+    /// reload art even when the id matches, and data words from
+    /// `SET_THEME_ID_WORD` hold the id bytes, little-endian inside each word.
+    /// The kernel validates the descriptor and id and handles the preview
+    /// timer. The host applies the theme, loads the art for the id by the
+    /// `arg1` rule, and replies 1 when it accepted it or 0 when it rejected the
+    /// descriptor or id. An empty id means no art and the flat look.
     pub const SET_THEME: u32 = 21;
     /// Ask the host for the time to the next frame draw window. A window is
     /// the `FRAME_MARGIN_MS` milliseconds before a frame deadline. The host

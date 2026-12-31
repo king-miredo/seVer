@@ -838,16 +838,23 @@ use super::*;
         let _ = ui.service(&mut machine.bus, 0);
         ui.render_if_dirty(&mut machine.bus, 0);
         assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(4));
+        // A preview request (arg1 = 1) reloads the same theme id from disk.
+        words[4] = 1;
+        write_request(&mut machine, request_addr, 3, &words);
+        let _ = ui.service(&mut machine.bus, 0);
+        ui.render_if_dirty(&mut machine.bus, 0);
+        assert_eq!(machine.bus.display().gray_pixel(40, 41), Some(13));
+        words[4] = 0;
         // An empty id drops the art and returns to the flat look.
         set_theme_request(&mut words, &AbiTheme::default(), b"");
-        write_request(&mut machine, request_addr, 3, &words);
+        write_request(&mut machine, request_addr, 4, &words);
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 1);
         assert!(ui.theme_art.id.is_empty());
         assert!(ui.theme_art.frames.is_none());
         // A bad theme id is rejected and leaves the theme alone.
         set_theme_request(&mut words, &AbiTheme::default(), b"bad id");
-        write_request(&mut machine, request_addr, 4, &words);
+        write_request(&mut machine, request_addr, 5, &words);
         let _ = ui.service(&mut machine.bus, 0);
         assert_eq!(reply_value(&machine, request_addr), 0);
     }

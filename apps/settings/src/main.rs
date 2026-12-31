@@ -993,6 +993,7 @@ fn trusted_app(id: &[u8]) -> bool {
             | b"monitor"
             | b"settings"
             | b"shell"
+            | b"theme-edit"
     )
 }
 

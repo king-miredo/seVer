@@ -239,7 +239,7 @@ impl UiService {
                     if id_valid {
                         if let Some(theme) = AbiTheme::from_words(&words16) {
                             self.theme.apply_abi(&theme);
-                            if theme_id != self.theme_art.id {
+                            if words[4] != 0 || theme_id != self.theme_art.id {
                                 self.load_theme_art(bus, &theme_id);
                             }
                             let theme = self.theme;

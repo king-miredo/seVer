@@ -1312,10 +1312,19 @@ pub fn terminal_read(
 }
 
 /// Build a `SET_THEME` request from a validated 16-word theme descriptor and
-/// theme folder id. The id length goes in header `arg0`; the id bytes start
+/// theme folder id. The id length goes in header `arg0`, the reload flag in
+/// `arg1` (1 to reload art even when the id matches), and the id bytes start
 /// at data word `SET_THEME_ID_WORD`, little-endian inside each word.
-fn theme_request(words: &[u32; THEME_WORDS], id: &[u8]) -> [u32; REQUEST_WORDS] {
-    let mut request = request_header(request::SET_THEME, 0, 0, id.len() as u32, 0, 0, 0);
+fn theme_request(words: &[u32; THEME_WORDS], id: &[u8], reload: bool) -> [u32; REQUEST_WORDS] {
+    let mut request = request_header(
+        request::SET_THEME,
+        0,
+        0,
+        id.len() as u32,
+        reload as u32,
+        0,
+        0,
+    );
     for (index, &word) in words.iter().enumerate() {
         request[REQUEST_HEADER_WORDS + index] = word;
     }
@@ -1328,7 +1337,19 @@ fn theme_request(words: &[u32; THEME_WORDS], id: &[u8]) -> [u32; REQUEST_WORDS] 
 /// Apply a validated 16-word theme descriptor and theme folder id on the
 /// host. Returns 0 or an error.
 pub fn set_theme(words: &[u32; THEME_WORDS], id: &[u8]) -> u32 {
-    let request = theme_request(words, id);
+    let request = theme_request(words, id, false);
+    if post_and_wait(&request) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Show a theme preview on the host. The reload flag makes the host reload
+/// the theme folder art even when the id matches the loaded id, so edits to
+/// one theme show at once. Returns 0 or an error.
+pub fn preview_theme(words: &[u32; THEME_WORDS], id: &[u8]) -> u32 {
+    let request = theme_request(words, id, true);
     if post_and_wait(&request) == 1 {
         0
     } else {
@@ -1340,7 +1361,7 @@ pub fn set_theme(words: &[u32; THEME_WORDS], id: &[u8]) -> u32 {
 /// waiting for the reply. Used by the timer interrupt to restore an expired
 /// preview.
 pub fn set_theme_nowait(words: &[u32; THEME_WORDS], id: &[u8]) {
-    post_request(&theme_request(words, id));
+    post_request(&theme_request(words, id, false));
 }
 
 /// Build a `SET_FULLSCREEN` request. `arg0` is 1 for fullscreen or 0 for

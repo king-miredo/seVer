@@ -87,7 +87,7 @@ Each fact has one owner. Do not copy the same fact into several docs.
 | `kernel/` | `kernel` | seVer kernel in `no_std` Rust: traps, timer switch, per-process Sv32 tables, RAM page allocator (`mem.rs`), syscalls, files (`files.rs`), settings, info and CPU accounting, app loader and table (`apps.rs`), UI request forwarder (`window.rs`). Flat binary at `0x8000_0000`. |
 | `abi/` | `sver-abi` | `no_std` contract between VM, kernel and apps: memory map, registers, syscall numbers and errors, UI channel and control contract, draw constants, settings format and host fit rule. Single source of truth. |
 | `sdk/` | `sver-sdk` | `no_std` app SDK: startup, panic, window and event wrappers, control and draw helpers, clock and wait wrappers. `sdk/template/` is the `sver app new` template. |
-| `apps/` | - | Built-in apps (`editor`, `files`, `controls`, `settings`, `shell`, `balls`, `breakout`, `monitor`, `draw`), built with `sver-sdk` and linked by `apps/app.ld`. Keep them top level: `programs/.cargo/config.toml` merges its rustflags into child crates. |
+| `apps/` | - | Built-in apps (`editor`, `files`, `controls`, `settings`, `shell`, `balls`, `breakout`, `monitor`, `draw`, `theme-edit`), built with `sver-sdk` and linked by `apps/app.ld`. Keep them top level: `programs/.cargo/config.toml` merges its rustflags into child crates. |
 | `programs/` | - | Sample programs: `hello`, `fb`, `demo`, and the C runtime, headers and examples in `programs/c/` (`hello`, `hello-app`, `theme-app`, `ustm-chat`, `ustm-chat-ref`). Shared Cargo config and linker script live here. |
 | `rt/` | `sver-rt` | `no_std` guest startup: sets the stack, clears `.bss`, calls `sver_main`. |
 | `scripts/` | - | Helper scripts for checks and images. Temporary output goes in `tmp/`. |
@@ -115,7 +115,7 @@ Build the kernel and apps, then run with a folder volume:
 
 ```sh
 cd kernel && cargo build --release && cd ..
-for app in editor files controls settings shell balls breakout monitor; do
+for app in editor files controls settings shell balls breakout monitor draw theme-edit; do
   ./target/release/sver app build apps/$app
   ./target/release/sver app install --folder /tmp/sver-share apps/$app
 done

@@ -340,7 +340,7 @@ pub(crate) fn preview_theme(root_pa: u32, ptr: u32, id_ptr: u32, id_len: u32) ->
         Ok(request) => request,
         Err(error) => return error,
     };
-    let result = apply_host_theme(&request.words, &request.id[..request.id_len]);
+    let result = crate::window::preview_theme(&request.words, &request.id[..request.id_len]);
     if result == 0 {
         let state = theme_state();
         let (saved, saved_id, saved_id_len) = match state.preview {
