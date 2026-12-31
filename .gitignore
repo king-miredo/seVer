@@ -7,3 +7,8 @@ programs/c/*/dist
 apps/*/target
 apps/*/dist
 tmp/
+/old-docs/
+/old-other/
+/archaic-original-source/
+/sll-design-doc.txt
+/still-even-more-thoughts-again.txt
