@@ -392,7 +392,7 @@ Audited 2026-12-30. Costs are for the full limit in use, not reserved space.
 - Built: plain TCP socket API `net_open(host, port)`, `net_state`, `net_send`, `net_recv` and `net_close` through the host network bridge (see Networking and Permissions). UDP and HTTPS are later, if needed.
 - Built: global `network=on|off` switch in `settings`, default on, with a check box on the Settings Apps page.
 - The host bridge can carry higher-level calls later, e.g. `http_get(url)` returning bytes.
-- Archaic browser port (decided 2026-12-29): route A, the upstream C core in `programs/c/archaic/` with seVer display and network adapters, stock WRP at `127.0.0.1:8080`, 6x13 mask-bit text, no self-update. Design, limits and test status are in `ARCHAIC-DESIGN.md`.
+- Archaic browser port (decided 2026-12-29): route A, the upstream C core in `programs/c/archaic/` with seVer display and network adapters, stock WRP at `127.0.0.1:8080`, 6x13 mask-bit text, no self-update. Current limits: one page at a time, no local history (WRP's back button is used), 30 KB HTML page limit, 2048 pixel picture width, and no HTTPS in the guest.
 
 ## Sound details
 
