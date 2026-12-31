@@ -48,8 +48,9 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
   after step 16 is in progress: the page-table core, 16 MiB user image,
   1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C and Rust
   heap allocators are done; the memory work is complete. Plan step 7 (window menu and zoom) is
-  deferred. Plan step 13 (Archaic browser port) is done. Then come steps 17/18
-  (C runtime and RVC), steps 20-24 (sll), steps 11 and 19 (speed).
+  deferred. Plan step 13 (Archaic browser port) is done. Then come steps 25-30
+  (small fixes and Archaic issues), steps 17/18 (C runtime and RVC), steps
+  20-24 (sll), steps 11 and 19 (speed).
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -152,12 +153,13 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
 - [x] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page. Verified by runner, ABI and VM tests, C build, kernel and app builds, image build, and Xvfb runs (prompt Allow/Deny, Settings Allow/Deny, stored Deny on next launch).
 - There is no Alt+Tab (by choice).
 
-## Agreed plan order (2026-12-27, updated 2026-12-29)
+## Agreed plan order (2026-12-27, updated 2026-12-30)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
 details stay in `DESIGN.md`; sll language details stay in `SLL-DESIGN.md`.
 Priority order agreed 2026-12-28: plan steps 14, 15, 9, 10, 16, 17/18, 11-13
 and 19. On 2026-12-29, sll steps 20-24 were added between step 18 and step 11.
+On 2026-12-30, steps 25-30 were added from the user's notes.
 Step 7 stays deferred. Step numbers do not change.
 
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
@@ -184,6 +186,12 @@ Step 7 stays deferred. Step numbers do not change.
 - [ ] 22. sll memory and runtime: `str` and `T[]` values, reference counting and allocator, `new[n]` with target-type inference and zeroing, bounds checks, `str + str`, string comparison, `len`, `str(x)`, and the runtime fault path for a bad index, negative size, out of memory, divide by zero and stack overflow (alert on the app's window if one exists, else one console line). Settles the `len` unit from `SLL-DESIGN.md`. Verified by compiler tests, sample programs, fault checks, the image build and an Xvfb run.
 - [ ] 23. sll error handling: `T?` and `void?`, `Error`, `sv::OK`, `sv::ERR_*`, `(Error)code`, `sv::error_text`, `fail(e)`, `?` propagation, plain-to-result conversions, `.ok` and `.error`, no bare fallible results, and the `void? main()` handler (alert with the error text, or one console line, then exit failure). Settles app error codes from `SLL-DESIGN.md`. Verified by compiler tests for handling, propagation and misuse errors, failing-call samples, the image build and an Xvfb run.
 - [ ] 24. sll `sv::` API and samples: `sv::window`, `sv::label`, `sv::button`, `sv::present`, `sv::wait_event`, `sv::event_control`, `sv::event_key`, `sv::event_x`, `sv::event_y`, `sv::EVENT_CLOSE`, `sv::EVENT_PRESS`, dialogs, files and `sv::clock_ms`; settle exact signatures, handle and event types, which calls can fail, and the manifest permissions for generated apps; add sample `.sll` programs and usage docs. Verified by sample programs, compiler tests, the image build and Xvfb runs (window, control press, events, dialog, file, clock).
+- [ ] 25. App icons and Network category: 16x16 SVI1 icons for USTM-1 Chat (`>_<` in a speech bubble) and Archaic (globe), and a `network` manifest category for Archaic and other internet apps. Verified by the image build and an Xvfb run (launcher and `seVer` menu icons, Network group).
+- [ ] 26. Buttons activate on release: a host-drawn button or a window close box activates on mouse release only when the pointer is still over it; dragging off and releasing does nothing. Verified by runner tests and an Xvfb run (press, drag off, release; press and release on the button; close box).
+- [ ] 27. Key repeat: settle how a held key repeats (for example host key-down/up pairs), then repeat held keys for text input and for list, field and menu navigation. Verified by runner tests and an Xvfb run (hold a key in a text field and in a list).
+- [ ] 28. Single-instance manifest flag: a manifest key marks an app that may run only once; launching it again raises and focuses the open window. Verified by runner tests, kernel and app builds, the image build and an Xvfb run (a second launch of a single-instance app).
+- [ ] 29. Archaic menu lines and horizontal scroll: place the dotted lines in the dropdown menus the right way, and add left/right scrolling for pages wider than the window. Verified by the C build and an Xvfb run against WRP (dropdown menu and a wide page).
+- [ ] 30. Archaic long pages and WRP: find why WRP gets stuck on very long pages when Archaic asks for slices (for example `https://en.wikipedia.org/wiki/Google`), using a WRP log and a memory reading during a hang. Fix the app side if the fault is there; otherwise fix WRP or report it upstream. Verified by a WRP log and a long page that loads and scrolls.
 
 Open notes (not scheduled as steps):
 
@@ -206,4 +214,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: the small steps 25-30 (app icons and Network category, buttons on release, key repeat, single-instance flag, Archaic menu lines and horizontal scroll, Archaic long pages), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
