@@ -8,10 +8,13 @@ list and not agent working notes.
 - Put each idea under the group that fits. Add a new group when needed.
 - Keep each entry to one idea, in one or two sentences. No dates and no
   status notes.
-- Agents add an idea only when it is new and worth keeping. Merge it into an
-  existing entry if the topic is already there. Do not add a note every turn.
-- Near-term follow-ups from a task go in `ROADMAP.md` open notes or
+- When a new idea comes up that is worth keeping and is yours to decide,
+  add an entry in the same turn. Do not drop a good idea because it is
+  outside the task or looks minor.
+- Do not add task follow-ups. Those go in `ROADMAP.md` open notes or
   `MEMORY.md`, not here.
+- Merge a duplicate into the existing entry. If there is no new idea this
+  turn, add nothing.
 - An entry stays until the user decides. A decided idea goes in `DESIGN.md`
   as a decision or in `ROADMAP.md` as a step, and leaves this file.
 

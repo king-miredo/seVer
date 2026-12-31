@@ -11,13 +11,22 @@ Keep the system small and fast. A limited system is a feature. seVer programs mu
 ## Principles
 
 - **No silent scope widening.** The user's request sets the scope. Ask before you do more.
-- **Ideas must not get dropped.** Put a new idea worth keeping in `IDEAS.md` under the right group. Add one only when the idea is new; merge it into an existing entry if the topic is already there. Do not add a note every turn and do not use dates. `IDEAS.md` holds things for the user to decide, not task follow-ups. Put near-term follow-ups in `ROADMAP.md` open notes or `MEMORY.md`. Also list problems outside the task at the end of your reply under "Not done / things I noticed".
+- **Ideas must not get dropped.** When a new idea worth keeping comes up and the user has to decide on it, add a short entry in `IDEAS.md` under the right group in the same turn. Do not drop the idea because it is outside the task or looks small. Merge it into an existing entry if the topic is already there. `IDEAS.md` holds things for the user to decide, not task follow-ups. Put near-term follow-ups in `ROADMAP.md` open notes or `MEMORY.md`. Do not add noise when there is no new idea. List problems outside the task at the end of your reply under "Not done / things I noticed".
 - **Simple first, but check the future.** Pick the simple option unless it makes later work harder. Say when a simple option has a known future cost.
 - **Robust core.** Real tests for CPU, MMU, traps and devices. No ad-hoc code that only works for one demo.
 - **Record decisions.** Decisions go in `DESIGN.md`. Status goes in `ROADMAP.md`. Do not leave a decision only in chat or code.
 - **Verify what you claim.** Say what you checked and what you did not check. A UI change you did not view is unverified.
 
+## Design mode and start of work
+
+- **Design is the default.** On a turn that does not say "Start work. Go.", stay in design mode. Write a design or proposal file, answer, and ask. Do not change code or implementation files.
+- **Start code only on an explicit go.** Begin implementation only on a turn that says "Start work. Go.". "We are in design mode." means keep designing.
+- **Write the design first.** Before work starts, write a `NAME-OF-TASK-DESIGN.md` file and point the user to it. Re-read the file when context gets tight. Writing a design does not need a go; code does.
+- **User notes belong to the user.** Files the user writes have a `.txt` extension and are his. `.md` files are editable by the agent.
+
 ## Asking vs acting
+
+These rules apply to work the user has started with "Start work. Go.".
 
 - **Direct user request:** do it. Pick the smallest version that meets the goal and say what you chose.
 - **Bug fix or refactor (any number of files):** post a short list of what is wrong and what changes, with before/after when visible behavior changes, then do it. No wait. A bug fix can change visible behavior when that change is the fix itself. Ask first only for ABI, memory-map or ISA changes.
