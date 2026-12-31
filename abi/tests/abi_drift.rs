@@ -369,8 +369,8 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
     let abi_numbers = abi_syscall_numbers();
     assert_eq!(
         abi_numbers.len(),
-        65,
-        "expected syscalls 0 to 64 in abi/src/syscall.rs"
+        66,
+        "expected syscalls 0 to 65 in abi/src/syscall.rs"
     );
     let unique: BTreeSet<u32> = abi_numbers.values().copied().collect();
     assert_eq!(unique.len(), abi_numbers.len(), "duplicate syscall number");

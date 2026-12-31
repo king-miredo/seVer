@@ -49,6 +49,7 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_FILE_LIST          13u
 #define SVER_SYSCALL_FILE_CREATE        14u
 #define SVER_SYSCALL_FILE_DELETE        15u
+#define SVER_SYSCALL_FILE_MKDIR         65u
 #define SVER_SYSCALL_APP_LAUNCH         16u
 #define SVER_SYSCALL_APP_ARG            17u
 #define SVER_SYSCALL_CONTROL_SET        18u

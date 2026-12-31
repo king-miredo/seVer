@@ -40,6 +40,7 @@ pub mod op {
     pub const LIST: u32 = 6;
     pub const CREATE: u32 = 7;
     pub const DELETE: u32 = 8;
+    pub const MKDIR: u32 = 9;
 }
 
 /// Open modes for `file_open`.

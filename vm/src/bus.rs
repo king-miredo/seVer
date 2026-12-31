@@ -1606,6 +1606,22 @@ impl Bus {
                     Err(error) => file_error(error),
                 };
             }
+            file::op::MKDIR => {
+                let path = match self.guest_path(args[0], args[1]) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.file_result = error;
+                        return;
+                    }
+                };
+                if !self.gate_file(&path, true) {
+                    return;
+                }
+                self.file_result = match self.files.as_mut().unwrap().mkdir(&path) {
+                    Ok(()) => 0,
+                    Err(error) => file_error(error),
+                };
+            }
             _ => self.file_result = ERR_BAD_COMMAND,
         }
     }

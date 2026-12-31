@@ -428,3 +428,19 @@ pub fn delete(owner: usize, root_pa: u32, user_ptr: u32, len: u32) -> u32 {
     );
     if is_error(result) { result } else { 0 }
 }
+
+pub fn mkdir(owner: usize, root_pa: u32, user_ptr: u32, len: u32) -> u32 {
+    let len = match stage_path(root_pa, user_ptr, len) {
+        Ok(len) => len,
+        Err(error) => return error,
+    };
+    let result = bridge(
+        app_of(owner),
+        file::op::MKDIR,
+        path_ptr() as u32,
+        len,
+        0,
+        0,
+    );
+    if is_error(result) { result } else { 0 }
+}

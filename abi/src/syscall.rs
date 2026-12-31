@@ -49,6 +49,9 @@ pub const FILE_LIST: u32 = 13;
 pub const FILE_CREATE: u32 = 14;
 /// Delete the file at path `a0`, length `a1`. Directories are not deleted.
 pub const FILE_DELETE: u32 = 15;
+/// Create the directory at path `a0`, length `a1`. Fails when the path exists
+/// or the parent folder is missing.
+pub const FILE_MKDIR: u32 = 65;
 /// Start a new process for app id `a0`, length `a1`, with launch argument
 /// `a2`, length `a3`. Returns 0 or an error.
 pub const APP_LAUNCH: u32 = 16;
@@ -588,6 +591,12 @@ pub fn file_create(path: &[u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn file_delete(path: &[u8]) -> u32 {
     call(FILE_DELETE, path.as_ptr() as u32, path.len() as u32, 0, 0)
+}
+
+/// Create a directory. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn file_mkdir(path: &[u8]) -> u32 {
+    call(FILE_MKDIR, path.as_ptr() as u32, path.len() as u32, 0, 0)
 }
 
 /// Start a new process for app `app` (id bytes) with launch argument `arg`.

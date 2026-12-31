@@ -197,10 +197,11 @@ Host file bridge registers at `0x1000_0500`, 32-bit access only:
 | `+0x1C` | `AVAILABLE` | Read: 1 when the runner has a volume or share, else 0 |
 
 Operations: 1 open, 2 read, 3 write, 4 close, 5 stat, 6 list, 7 create, 8
-delete. The kernel file syscalls (`file_open`, `file_read`, `file_write`,
-`file_close`, `file_stat`, `file_list`, `file_create`, `file_delete`) use this
-bridge. `sver_abi::file` has the register, op, kind and error constants plus
-list record helpers. `sver_abi::syscall` has the user wrappers.
+delete, 9 mkdir. The kernel file syscalls (`file_open`, `file_read`,
+`file_write`, `file_close`, `file_stat`, `file_list`, `file_create`,
+`file_delete`, `file_mkdir`) use this bridge. `sver_abi::file` has the register,
+op, kind and error constants plus list record helpers. `sver_abi::syscall` has
+the user wrappers.
 
 Host network bridge registers at `0x1000_0900`, 32-bit access only:
 

@@ -483,6 +483,7 @@ mod tests {
         assert_eq!(FILE_LIST, 13);
         assert_eq!(FILE_CREATE, 14);
         assert_eq!(FILE_DELETE, 15);
+        assert_eq!(FILE_MKDIR, 65);
         assert_eq!(APP_LAUNCH, 16);
         assert_eq!(APP_ARG, 17);
         assert_eq!(CONTROL_SET, 18);

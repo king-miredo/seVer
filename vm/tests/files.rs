@@ -26,6 +26,7 @@ struct FakeOpen {
 
 struct FakeFiles {
     files: BTreeMap<String, Vec<u8>>,
+    dirs: Vec<String>,
     open: Vec<Option<FakeOpen>>,
 }
 
@@ -33,6 +34,7 @@ impl FakeFiles {
     fn new() -> Self {
         Self {
             files: BTreeMap::new(),
+            dirs: Vec::new(),
             open: Vec::new(),
         }
     }
@@ -134,8 +136,12 @@ impl HostFiles for FakeFiles {
             .ok_or(FileError::NotFound)
     }
 
-    fn mkdir(&mut self, _path: &str) -> Result<(), FileError> {
-        Err(FileError::Io)
+    fn mkdir(&mut self, path: &str) -> Result<(), FileError> {
+        if self.files.contains_key(path) || self.dirs.iter().any(|dir| dir == path) {
+            return Err(FileError::Io);
+        }
+        self.dirs.push(path.to_string());
+        Ok(())
     }
 
     fn stat(&mut self, path: &str) -> Result<FileStat, FileError> {
@@ -267,6 +273,10 @@ fn bridge_runs_file_operations_in_guest_memory() {
         ),
         ERR_NOT_FOUND
     );
+
+    ram(&mut bus, path_addr, b"made");
+    assert_eq!(op(&mut bus, file::op::MKDIR, [path_addr, 4, 0, 0]), 0);
+    assert_eq!(op(&mut bus, file::op::MKDIR, [path_addr, 4, 0, 0]), ERR_IO);
 }
 
 struct RecordingGuard {

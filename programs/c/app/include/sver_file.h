@@ -64,6 +64,13 @@ static inline uint32_t sver_file_delete(sver_str path) {
                         path.len, 0u, 0u);
 }
 
+/* Create a folder. Fails when the path exists or the parent is missing.
+   Returns 0 or an error. */
+static inline uint32_t sver_file_mkdir(sver_str path) {
+    return sver_syscall(SVER_SYSCALL_FILE_MKDIR, (uint32_t)(uintptr_t)path.ptr,
+                        path.len, 0u, 0u);
+}
+
 /* Read a little-endian u32 from bytes at offset. */
 static inline uint32_t sver_read_u32(const uint8_t *bytes, uint32_t offset) {
     return (uint32_t)bytes[offset] | ((uint32_t)bytes[offset + 1u] << 8) |
