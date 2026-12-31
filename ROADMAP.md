@@ -9,7 +9,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-30)
+## Current status (2026-12-31)
 
 - The more-thoughts plan from `moremorethoughts.txt` is in `THOUGHTS-PLAN.md`;
 your answers are recorded there. Step 1 is done: terminal input follow, the
@@ -44,13 +44,19 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
   9 (capabilities), 10 (bad-input pass), 14 (host redraw), 15 (USTM-1 Chat
   polish) and 16 (user memory on demand) are done. Plan step 12 is in
   progress: the host TCP network bridge is done; the OpenAI-compatible LLM
-  client app is deferred because remote models need HTTPS. The memory work
+  client app follows the TLS bridge (plan step 31) because remote models need HTTPS. The memory work
   after step 16 is in progress: the page-table core, 16 MiB user image,
   1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C and Rust
   heap allocators are done; the memory work is complete. Plan step 7 (window menu and zoom) is
   deferred. Plan step 13 (Archaic browser port) is done. Then come steps 25-30
-  (small fixes and Archaic issues), steps 17/18 (C runtime and RVC), steps
-  20-24 (sll), steps 11 and 19 (speed).
+  (small fixes and Archaic issues), step 31 (TLS socket bridge), steps 17/18
+  (C runtime and RVC), steps 20-24 (sll), steps 32/33 (porting layer), steps
+  34-39 (Rust web browser), steps 11 and 19 (speed).
+- Browser and porting plan recorded 2026-12-31: a native Rust browser (`web`,
+  no JS, minimal CSS), HTTPS/TLS in the host bridge exposed as `tls_open`,
+  Archaic stays as the full browser, a source-level C and C++ porting layer,
+  and italic text by manual font skew. Details are in `DESIGN.md`; plan steps
+  31-39 are at the end of the agreed plan order.
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -173,7 +179,7 @@ Step 7 stays deferred. Step numbers do not change.
 - [x] 9. Milestone 11 item 10: capabilities, with the default app write rule: an app may write only to `apps/<id>/files/` and its share space; other writes under `apps` and `host/` need the install permission. Six capabilities (`files`, `share`, `clipboard`, `network`, `sound`, `install`), trusted stock ids, host checks for clipboard and path operations, `permissions` answers file, modal Allow/Deny prompt (UI request, clipboard shortcuts, file operations), and the Settings Apps page with Allow/Deny. No ABI change in the last unit; earlier unit added app table perm word, `FILE_APP` and C header updates. Verified by tests, builds, image build and Xvfb runs.
 - [x] 10. Bad-input test pass: bad draw lists, bad user pointers, bad manifests and ELF files, and illegal user instructions must kill only that app. Draw-list and COPY source surface checks, kernel tests in `runner/tests/bad_input.rs` that boot the real kernel with crafted apps for bad pointers, bad manifests, bad ELF files, illegal instructions and bad accesses, and a kernel trap path that kills only the faulting app (exit code `0xFFFF_FF00`). Verified by VM and integration tests, kernel and runner builds, the image build and a smoke boot.
 - [ ] 11. BASIC interpreter app with named labels for `goto`, after sll step 20 (the first hello-window program).
-- [~] 12. Network bridge, then the OpenAI-compatible LLM client app. The host TCP network bridge is done: plain TCP socket syscalls 56-60 (`net_open`, `net_state`, `net_send`, `net_recv`, `net_close`), host bridge registers at `0x1000_0900`, `network` capability check on `net_open` with the Allow/Deny prompt, global `network=on|off` settings key with a check box on the Settings Apps page, the C headers and the `programs/c/net-app/` example. Verified by ABI, VM (FakeNet), runner and kernel tests, kernel and C builds, and an Xvfb run of `net-app` against a local TCP server (stored grant, Allow and Deny). The OpenAI-compatible LLM client app is deferred because remote models need HTTPS.
+- [~] 12. Network bridge, then the OpenAI-compatible LLM client app. The host TCP network bridge is done: plain TCP socket syscalls 56-60 (`net_open`, `net_state`, `net_send`, `net_recv`, `net_close`), host bridge registers at `0x1000_0900`, `network` capability check on `net_open` with the Allow/Deny prompt, global `network=on|off` settings key with a check box on the Settings Apps page, the C headers and the `programs/c/net-app/` example. Verified by ABI, VM (FakeNet), runner and kernel tests, kernel and C builds, and an Xvfb run of `net-app` against a local TCP server (stored grant, Allow and Deny). The OpenAI-compatible LLM client app follows the TLS bridge (plan step 31), because remote models need HTTPS.
 - [x] 13. Archaic browser port: a host proxy does the page rendering and sends image data to the app. Needs the network bridge. Route A (upstream C core). Port in `programs/c/archaic/`: build, WRP form, page load, gray/color pictures, slices and Page Down scroll, live updates, drag, resize, Allow/Deny prompt, unreachable WRP and address recovery, close/exit, back/stop/reload and picture types checked under Xvfb against WRP 4.16.0. Pressed and Live buttons use the new draw-engine `INVERT` op. The app is in `scripts/build-all-image.sh`.
 - [x] 14. Host redraw while an app is busy: show due frames at each frame deadline on every runner loop path (UI wake and step limit, not only guest idle); host input marks the screen dirty; kernel `window_present` requests a frame. The spinning-app check is `scripts/spin-check.sh`. Verified by runner tests, the Xvfb drag check (0 changed pixels before the fix) and the image build.
 - [x] 15. USTM-1 Chat polish: intro/help text that says what USTM-1 is (155,472-parameter toy tsundere language model, runs wholly on the guest CPU, can be wrong; commands `/reset`, `/greedy`, `/quit`; Esc stops a reply); a busy mark drawn in a bottom window strip while generating; events checked between tokens so Close exits and Esc stops a reply; tokens stream as they arrive. App README updated. Verified by the C build and an Xvfb run (help text, streaming, busy mark, Esc, Close).
@@ -192,6 +198,15 @@ Step 7 stays deferred. Step numbers do not change.
 - [ ] 28. Single-instance manifest flag: a manifest key marks an app that may run only once; launching it again raises and focuses the open window. Verified by runner tests, kernel and app builds, the image build and an Xvfb run (a second launch of a single-instance app).
 - [ ] 29. Archaic menu lines and horizontal scroll: place the dotted lines in the dropdown menus the right way, and add left/right scrolling for pages wider than the window. Verified by the C build and an Xvfb run against WRP (dropdown menu and a wide page).
 - [ ] 30. Archaic long pages and WRP: find why WRP gets stuck on very long pages when Archaic asks for slices (for example `https://en.wikipedia.org/wiki/Google`), using a WRP log and a memory reading during a hang. Fix the app side if the fault is there; otherwise fix WRP or report it upstream. Verified by a WRP log and a long page that loads and scrolls.
+- [ ] 31. TLS socket bridge: the host does TLS with a Rust crate (`rustls` with `webpki-roots`; default crypto backend `aws-lc-rs` without FIPS, chosen by a runner Cargo feature, with an optional pure-Rust provider feature `tls-pure`; `THIRD_PARTY.md` entry) and the guest gets a plain stream. Add `tls_open(host, port)`, which returns the same socket descriptor as `net_open`; `net_state`, `net_send`, `net_recv` and `net_close` work on it unchanged. Kernel socket descriptors and C headers updated. Same `network` capability, Allow/Deny prompt, `network=off` switch and limits. TLS 1.2/1.3, HTTP/1.1 only; no client certificate, no custom CA file and no HTTP/2 in the first version. Unblocks step 12 and the browser. Verified by tests with a local TLS server and one public HTTPS host, a guest read, builds and `THIRD_PARTY.md`.
+- [ ] 32. Porting layer, C part (after step 17): one shared C library subset and headers (`stdio`, `string`, `stdlib`, `time`, `errno`, `getenv`, basic `unistd`, and a socket/select or poll layer over the net and TLS calls), plus build support for C ports. Replace per-port copies such as Archaic's `sver_libc.c`. Do not try to run Linux binaries. Verified by building a small port and the existing C apps with the shared layer.
+- [ ] 33. Porting layer, C++ part: freestanding C++ runtime subset (`new`/`delete`, `.init_array` constructors in startup, `__cxa_atexit`, pure virtual handler), `-fno-exceptions -fno-rtti -fno-threadsafe-statics`, C++ build support with a skip note when the compiler is absent, and a small `std` subset (`string`, `vector`, `algorithm`, `map`). No threads, exceptions or RTTI. Verified by a C++ example app and a build check without a C++ compiler.
+- [ ] 34. Rust browser shell (`web`): native Rust app with a window, address field, Go, Back, Forward, Reload, Stop, history, scrolling, status line and error page; uses the TCP and TLS calls; no JS. Verified by the app build, image build and an Xvfb run against a local HTTP and HTTPS server.
+- [ ] 35. Browser HTTP and HTML: HTTP/1.1 GET, redirects, chunked transfer and gzip; HTML parser with limits; default block and inline layout with Unifont, headings, lists, links, preformatted text and basic tables; draw only visible rows under the 32 KiB draw staging limit. Verified by parser and layout tests in the app and an Xvfb run of a simple local page.
+- [ ] 36. Browser navigation and forms: links, Back/Forward history, reload and stop, GET and POST forms, in-memory cookies, page title and link targets; one window, no tabs. Verified by app tests and an Xvfb run with a local form and cookie page.
+- [ ] 37. Browser minimal CSS: inline and linked style subset (`display`, colors, alignment, `text-decoration`, `white-space`, margins and padding, basic borders, `width` and `max-width`); bold by double draw, italic by font skew and underline by line. Add a text style word or a new additive draw op; the existing `TEXT` op stays. Ignore media, positioning, flex, grid, floats, animations and web fonts. Verified by tests, the draw-engine check, Rust and C builds and an Xvfb run.
+- [ ] 38. Browser images: PNG and GIF first, with size and count limits and alt text; JPEG later. Verified by tests and an Xvfb run with local images.
+- [ ] 39. Browser comfort and size pass: text selection and copy, find in page, view source and local file open; keep binary and parser memory small and measure page load on the development host. Verified by the app build, image build and an Xvfb run.
 
 Open notes (not scheduled as steps):
 
@@ -213,4 +228,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: the small steps 26-30 (buttons on release, key repeat, single-instance flag, Archaic menu lines and horizontal scroll, Archaic long pages), then steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) is deferred until HTTPS/TLS lands. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: the small steps 26-30 (buttons on release, key repeat, single-instance flag, Archaic menu lines and horizontal scroll, Archaic long pages), then step 31 (TLS socket bridge, which unblocks step 12), steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 32/33 (porting layer), steps 34-39 (Rust web browser), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) follows the TLS bridge. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
