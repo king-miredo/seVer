@@ -2,6 +2,9 @@
 
 A small virtual computer. The design uses a 16-level gray display by default, with an optional 32-bit color mode. See `DESIGN.md` for the design and `ROADMAP.md` for milestones and status. Open ideas are in `IDEAS.md`.
 
+seVer is licensed under the Apache License, Version 2.0. See `LICENSE`.
+Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
+
 ## Layout
 
 - `abi/` - `sver-abi` crate: the `no_std` contract between programs and the VM. Memory map constants, syscall numbers and errors, and small helpers for the console, halt, framebuffer and syscalls.

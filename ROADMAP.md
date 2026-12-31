@@ -31,7 +31,9 @@ limit, the 16 MiB image and 512-byte manifest are far from full, and open
 sockets stay at 8 per process and 16 in the bridge. Step 7 (accessibility
 pass) is deferred for now; step 8 (apps) is under way, starting with the
 drawing app. The shared paint core and Draw app are done and checked under
-Xvfb. The theme editor app is done and checked under Xvfb.
+Xvfb. The theme editor app is done and checked under Xvfb. Licensing is in
+place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
+`LICENSE` and `NOTICE` in the USTM-1 Chat and Archaic app folders.
 - Runner, VM, kernel and apps work. Workspace tests pass, including the host
   TCP network bridge tests (ABI, VM, runner and kernel integration). The
   desktop has windows, a task bar, controls, dialogs, the F1 launcher and the
@@ -198,7 +200,6 @@ Open notes (not scheduled as steps):
   `TIMER_INTERVAL` = 50,000 instructions (about 20–30 ms). A smaller slice
   (for example 10,000–20,000 instructions) is a candidate to test. Measure
   before and after.
-- Licenses before release: Apache-2.0 for seVer, with a top-level `LICENSE` and a `THIRD_PARTY.md`. The Unifont font is OFL 1.1; its generator script is GPLv2+. Current Rust deps are permissive. USTM-1 Chat and Archaic ship `LICENSE` and a short `NOTICE` in their installed app folders; the top-level `LICENSE` and `THIRD_PARTY.md` remain release work.
 - A soundness pass of the code and the agent rules comes at a set point later.
 - sll open language details are listed in `SLL-DESIGN.md`; each settles with the plan step that needs it.
 - App wheel input: the host scrolls lists, scroll areas, text areas, terminals, the file dialog list and the launcher, but apps get no wheel input yet. Archaic needs it (small ABI addition, `THOUGHTS-PLAN.md` step 3).
