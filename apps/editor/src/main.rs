@@ -252,7 +252,7 @@ impl Editor {
         } else {
             &b"Save file"[..]
         };
-        if window.file_dialog(kind, title).is_ok() {
+        if window.file_dialog(kind, title, b"").is_ok() {
             self.dialog = kind;
             if kind == syscall::FILE_DIALOG_OPEN {
                 self.set_status(b"choose a file");

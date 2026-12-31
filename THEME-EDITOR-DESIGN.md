@@ -27,8 +27,8 @@ listed below.
   480x280 minimum. It fits a 640x360 screen with the task bar and title bar.
 - **Layout:**
   - A menu bar: `File` (`New theme`, `Open theme`, `Save`, `Save as`,
-    `Close`), `Edit` (`Undo`, `Redo`) and `View` (`Zoom in`, `Zoom out`,
-    `100%`, `Show split guide`).
+    `Close`), `Edit` (`Undo`, `Redo`, `Copy to other variant`) and `View`
+    (`Zoom in`, `Zoom out`, `100%`, `Show split guide`).
   - A top row: art radios `Focus`, `Unfocused`, `Close focus` and
     `Close unfocused`. The checked radio is the art in the canvas.
   - A second row: tool radios `Pencil`, `Line`, `Rect`, `Fill`, `Pick`, then
@@ -73,15 +73,13 @@ listed below.
   Draw.
 - **Limits:** the theme limit is 128x128 for frames, not 255x255 as in Draw.
   The editor rejects larger files with an alert and a reason.
-- **Open theme:** `File > Open theme` opens the host open dialog. The user
-  picks a file in `themes/<id>/` (the manifest or an art file). The dialog
-  starts in `apps/theme-edit/`, so the user goes up to `themes`. The editor
-  loads the manifest and all four art files. A missing or bad file shows an
-  alert with the reason and stays on the current theme.
-- **New theme:** `File > New theme` opens the host Save dialog. The dialog
-  starts in `apps/theme-edit/`; the user goes up to `themes`, types a new
-  theme id in the name field and submits. The dialog returns the path
-  `themes/<id>`. The editor checks the id rule, then calls `file_mkdir` (65)
+- **Open theme:** `File > Open theme` opens the host open dialog in
+  `themes/`. The user picks a file in `themes/<id>/` (the manifest or an art
+  file). The editor loads the manifest and all four art files. A missing or
+  bad file shows an alert with the reason and stays on the current theme.
+- **New theme:** `File > New theme` opens the host Save dialog in
+  `themes/`. The user types a new theme id in the name field and submits.
+  The dialog returns the path `themes/<id>`. The editor checks the id rule, then calls `file_mkdir` (65)
   on `themes/<id>`. If the call fails, for example because the path exists,
   it shows an alert with the reason and writes nothing. Then it writes a
   default manifest and four default art files:
@@ -91,8 +89,8 @@ listed below.
     level 15.
   - The default format follows the screen mode, as in Draw.
 - **Save and Save as:** `Save` writes the manifest and all four art files in
-  the current folder. `Save as` opens the Save dialog and copies the theme to
-  the chosen folder. Save runs the full theme validation first. A bad rule
+  the current folder. `Save as` opens the Save dialog in `themes/` and
+  copies the theme to the chosen folder. Save runs the full theme validation first. A bad rule
   shows an alert and writes nothing.
 - **Launch argument:** if the app starts with a path under `themes/<id>/`,
   it opens that theme. Without an argument it opens the theme named by the
@@ -115,6 +113,15 @@ listed below.
   Pick, 1 pixel wide, with drag previews, Escape cancel, clamping outside
   the image, and one undo step per stroke. Undo and Redo buttons, menu items
   and `Ctrl+Z` / `Ctrl+Y` (also `Ctrl+Shift+Z`) work on the current art.
+- **Copy to other variant:** `Edit > Copy to other variant` copies the
+  current art to its partner: focus to unfocused and back, close focus to
+  close unfocused and back. The partner gets the same pixels, size and
+  format. When the size and format match, the partner's undo stack records
+  the old art as one step; otherwise the partner's undo stack clears. When
+  the art is already the same, nothing changes and the status shows `art is
+  the same`. Otherwise the editor sets the changed flag and the status shows
+  `copied to unfocused`, `copied to focus`, `copied to close unfocused` or
+  `copied to close focus`.
 - **Palette and color:** the same as Draw. A gray art uses 16 gray swatches.
   An RGB art uses the 16 fixed RGB colors and the `Color` button for the host
   RGB picker. `Pick` selects the color under the click. A gray art on a
@@ -186,11 +193,12 @@ listed below.
   the same id loads changed art from disk. `file_mkdir` (65) is in the file
   API and has bridge, backend and kernel bad-input tests.
 - App build, image build and trusted list updates.
-- Xvfb check: open `classic`, edit each art with the tools, palette, `Color`,
-  Pick, undo and redo, inner rectangle fields and errors, split guide, zoom
-  and pan, preview with changed art and dialog, timeout, stop preview, New
-  theme, Save and Save as, close prompt, resize and minimum size, and a
-  save/open round trip.
+-   Xvfb check: open `classic`, edit each art with the tools, palette, `Color`,
+  Pick, undo and redo, copy between variants, inner rectangle fields and
+  errors, split guide, zoom and pan, preview with changed art and dialog,
+  timeout, stop preview, New theme, Save and Save as (dialogs start in
+  `themes`), close prompt, resize and minimum size, and a save/open round
+  trip.
 - Verify that the editor writes `themes/<id>/manifest` and art with its
   trusted capability and that a fresh boot loads the saved theme.
 
@@ -198,7 +206,7 @@ listed below.
 
 - Palette editing, task bar and menu bar bitmaps (the host has no bitmap
   support for them yet), multiple themes open at once, selection, move,
-  layers, text, ellipse, eraser and brush size. PNG and JPG are not theme
+  general copy and paste, layers, text, ellipse, eraser and brush size. PNG and JPG are not theme
   formats. A theme list view with thumbnails comes later if needed.
 - Art canvas resize after creation comes later. It is smart: each close
   button cell stays centered, and the title bar and borders stretch like real

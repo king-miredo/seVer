@@ -1781,6 +1781,91 @@ use super::*;
     }
 
     #[test]
+    fn service_file_dialog_start_folder_and_fallback() {
+        use sver_vm::Machine;
+        use sver_vm::input::{key_code, key_event};
+        let mut machine = Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);
+        let request_addr = 0x8001_0000u32;
+        let event_addr = 0x8001_2000u32;
+        let stage_addr = 0x8001_4000u32;
+        machine.bus.write32(UI_REQUEST_RING, request_addr).unwrap();
+        machine.bus.write32(UI_EVENT_RING, event_addr).unwrap();
+        machine.bus.set_host_files(Box::new(MockFiles {
+            dirs: vec![
+                "apps".to_string(),
+                "apps/editor".to_string(),
+                "themes".to_string(),
+                "themes/classic".to_string(),
+            ],
+            files: Vec::new(),
+            handles: Vec::new(),
+        }));
+        let mut ui = UiService::new();
+        ui.theme.border_w = 1;
+
+        let mut create = [0u32; REQUEST_WORDS];
+        create[0] = request::WINDOW_CREATE;
+        create[1] = 1;
+        create[3] = (100u32 << 16) | 200;
+        create[4] = 1;
+        create[5] = 42;
+        create[REQUEST_HEADER_WORDS] = b'T' as u32;
+        write_request(&mut machine, request_addr, 0, &create);
+        let _ = ui.service(&mut machine.bus, 0);
+        let handle = reply_value(&machine, request_addr);
+
+        let mut req_index = 1u32;
+        let dialog_request = |machine: &mut Machine,
+                              ui: &mut UiService,
+                              index: &mut u32,
+                              start: &[u8]|
+         -> u32 {
+            let title = b"Open";
+            let app_id = b"editor";
+            let mut data = Vec::new();
+            data.extend_from_slice(title);
+            data.extend_from_slice(app_id);
+            data.extend_from_slice(start);
+            write_stage_text(machine, stage_addr, &data);
+            let mut words = [0u32; REQUEST_WORDS];
+            words[0] = request::FILE_DIALOG;
+            words[1] = 1;
+            words[2] = handle;
+            words[3] = FILE_DIALOG_OPEN;
+            words[4] = title.len() as u32;
+            words[5] = app_id.len() as u32;
+            words[6] = start.len() as u32;
+            words[REQUEST_HEADER_WORDS] = stage_addr;
+            write_request(machine, request_addr, *index, &words);
+            *index += 1;
+            let _ = ui.service(&mut machine.bus, 0);
+            reply_value(machine, request_addr)
+        };
+        let close_dialog = |machine: &mut Machine, ui: &mut UiService| {
+            push_key(machine, ui, key_event(0, key_code::ESCAPE, 0));
+        };
+
+        // A valid start folder is used.
+        assert_eq!(dialog_request(&mut machine, &mut ui, &mut req_index, b"themes"), 1);
+        assert_eq!(ui.file_dialogs.len(), 1);
+        assert_eq!(ui.file_dialogs[0].dir, "themes");
+        close_dialog(&mut machine, &mut ui);
+        assert!(ui.file_dialogs.is_empty());
+
+        // Empty, missing and unsafe start folders fall back to apps/<id>.
+        for start in [&b""[..], &b"missing"[..], &b"../themes"[..], &b"themes/"[..]] {
+            assert_eq!(dialog_request(&mut machine, &mut ui, &mut req_index, start), 1);
+            assert_eq!(ui.file_dialogs[0].dir, "apps/editor");
+            close_dialog(&mut machine, &mut ui);
+        }
+
+        // A start folder over the path limit is rejected.
+        let long = [b'a'; 256];
+        assert_eq!(dialog_request(&mut machine, &mut ui, &mut req_index, &long), 0);
+        assert!(ui.file_dialogs.is_empty());
+    }
+
+    #[test]
     fn list_scroll_keeps_selection_visible() {
         let mut list = ListItems {
             window: 1,

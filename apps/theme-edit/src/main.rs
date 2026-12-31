@@ -89,6 +89,7 @@ const MENU_ZOOM_IN: u32 = 8;
 const MENU_ZOOM_OUT: u32 = 9;
 const MENU_ZOOM_RESET: u32 = 10;
 const MENU_GUIDE: u32 = 11;
+const MENU_COPY: u32 = 12;
 
 const VIEW_X: i32 = 4;
 const VIEW_Y: i32 = 52;
@@ -758,7 +759,7 @@ impl App {
         } else {
             syscall::FILE_DIALOG_SAVE
         };
-        if window.file_dialog(host_kind, title).is_ok() {
+        if window.file_dialog(host_kind, title, b"themes").is_ok() {
             self.file_dialog = state;
             self.set_status(b"choose a theme");
         } else {
@@ -1442,6 +1443,50 @@ impl App {
         true
     }
 
+    fn copy_to_other(&mut self) -> bool {
+        if self.active != Active::None {
+            return false;
+        }
+        let from = self.art;
+        let to = from ^ 1;
+        let (width, height, format, pixels) = {
+            let canvas = self.canvas[from].as_ref().expect("canvas");
+            (
+                canvas.width,
+                canvas.height,
+                canvas.format,
+                canvas.pixels.clone(),
+            )
+        };
+        let same_shape = {
+            let canvas = self.canvas[to].as_ref().expect("canvas");
+            canvas.width == width && canvas.height == height && canvas.format == format
+        };
+        if same_shape && self.canvas[to].as_ref().expect("canvas").pixels == pixels {
+            self.set_status(b"art is the same");
+            return true;
+        }
+        if same_shape {
+            let target = self.canvas[to].as_mut().expect("canvas");
+            let old = target.pixels.clone();
+            target.pixels.copy_from_slice(&pixels);
+            self.undo[to].push(old);
+        } else {
+            self.canvas[to] = Canvas::new(width, height, format, 0);
+            let target = self.canvas[to].as_mut().expect("canvas");
+            target.pixels = pixels;
+            self.undo[to].clear();
+        }
+        self.changed = true;
+        self.set_status(match to {
+            0 => b"copied to focus",
+            1 => b"copied to unfocused",
+            2 => b"copied to close focus",
+            _ => b"copied to close unfocused",
+        });
+        true
+    }
+
     fn on_change(&mut self, window: &Window, control: u32, data: u32) -> bool {
         if data == 0 {
             return false;
@@ -1499,6 +1544,7 @@ impl App {
             MENU_CLOSE => self.request_action(window, Action::Close),
             MENU_UNDO => self.undo(),
             MENU_REDO => self.redo(),
+            MENU_COPY => self.copy_to_other(),
             MENU_ZOOM_IN => self.zoom_in(),
             MENU_ZOOM_OUT => self.zoom_out(),
             MENU_ZOOM_RESET => self.reset_zoom(),
@@ -2026,7 +2072,11 @@ fn build_menubar(buf: &mut [u8]) -> usize {
         buf,
         &mut len,
         b"Edit",
-        &[(MENU_UNDO, &b"Undo"[..]), (MENU_REDO, &b"Redo"[..])],
+        &[
+            (MENU_UNDO, &b"Undo"[..]),
+            (MENU_REDO, &b"Redo"[..]),
+            (MENU_COPY, &b"Copy to other variant"[..]),
+        ],
     );
     add_menu(
         buf,

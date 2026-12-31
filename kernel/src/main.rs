@@ -802,6 +802,8 @@ fn handle_syscall(frame: *mut TrapFrame) {
     let arg1 = unsafe { (*frame).regs[11] };
     let arg2 = unsafe { (*frame).regs[12] };
     let arg3 = unsafe { (*frame).regs[13] };
+    let arg4 = unsafe { (*frame).regs[14] };
+    let arg5 = unsafe { (*frame).regs[15] };
 
     // Return to the instruction after the `ecall`.
     unsafe {
@@ -925,6 +927,8 @@ fn handle_syscall(frame: *mut TrapFrame) {
                 arg2,
                 arg3,
                 &app_id[..app_id_len],
+                arg4,
+                arg5,
             )
         }
         FILE_DIALOG_PATH => {

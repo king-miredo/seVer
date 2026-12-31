@@ -17,19 +17,26 @@ typedef struct {
 /* Make a sver_str from a NUL-terminated string (uses strlen). */
 sver_str sver_cstr(const char *text);
 
-/* Issue one system call. Number in a7, arguments in a0 to a3, result in a0. */
-static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
-                                    uint32_t a2, uint32_t a3) {
+/* Issue one system call. Number in a7, arguments in a0 to a5, result in a0. */
+static inline uint32_t sver_syscall6(uint32_t number, uint32_t a0, uint32_t a1,
+                                     uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {
     register uint32_t r_a0 __asm__("a0") = a0;
     register uint32_t r_a1 __asm__("a1") = a1;
     register uint32_t r_a2 __asm__("a2") = a2;
     register uint32_t r_a3 __asm__("a3") = a3;
+    register uint32_t r_a4 __asm__("a4") = a4;
+    register uint32_t r_a5 __asm__("a5") = a5;
     register uint32_t r_a7 __asm__("a7") = number;
     __asm__ volatile("ecall"
                      : "+r"(r_a0)
-                     : "r"(r_a1), "r"(r_a2), "r"(r_a3), "r"(r_a7)
+                     : "r"(r_a1), "r"(r_a2), "r"(r_a3), "r"(r_a4), "r"(r_a5), "r"(r_a7)
                      : "memory");
     return r_a0;
+}
+
+static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
+                                    uint32_t a2, uint32_t a3) {
+    return sver_syscall6(number, a0, a1, a2, a3, 0u, 0u);
 }
 
 /* System call numbers. */

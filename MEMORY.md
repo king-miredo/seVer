@@ -286,8 +286,13 @@ as the change that makes a note stale.
   Two tests still build it with `handles: Vec::new()`.
 - Host file dialog button ids: 0 primary, 1 Cancel, 2 New folder; overwrite
   mode uses 0 Yes, 1 No. Chosen paths live in `UiService::file_dialog_paths`
-  until the next `file_dialog` request or window close. The dialog shows
-  `host/` while a share is mounted until the `share` capability lands.
+  until the next `file_dialog` request or window close. The dialog starts in
+  the valid existing start folder from `file_dialog` (`a4`/`a5`), else
+  `apps/<id>`, else the root. The dialog shows `host/` while a share is
+  mounted until the `share` capability lands.
+- Syscall arguments use `a0` to `a5` (`a4`/`a5` are 0 in calls with four
+  arguments). `request::FILE_DIALOG` uses `words[6]` as the start folder
+  length and stages title, app id, then start folder.
 - The display clock lives in `UiService` (`FramePace`). `frame_ms` returns
   whole milliseconds to the next draw window (deadline minus
   `FRAME_MARGIN_MS` = 6 ms), at least 1, and skips an open window. `service`

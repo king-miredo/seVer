@@ -8,7 +8,8 @@ use common::*;
 use sver_vm::syscall::{
     APP_LAUNCH, APP_WAIT, CLIP_SET, CLOCK_MILLIS, CONSOLE_WRITE, CONTROL_LIST_ADD, CONTROL_SET,
     CONTROL_SET_TEXT, DIALOG_ALERT, DIALOG_REQUEST, DISPLAY_PREVIEW, DISPLAY_PREVIEW_RAMP,
-    DISPLAY_SET_RAMP, ERR_BAD_BUFFER, FILE_CREATE, FILE_DELETE, FILE_DIALOG, FILE_DIALOG_OPEN,
+    DISPLAY_SET_RAMP, ERR_BAD_BUFFER, ERR_BAD_COMMAND, FILE_CREATE, FILE_DELETE, FILE_DIALOG,
+    FILE_DIALOG_OPEN,
     FILE_DIALOG_PATH, FILE_LIST, FILE_MKDIR, FILE_OPEN, FILE_STAT, INFO_TEXT, MENUBAR_SET,
     TERMINAL_READ, TERMINAL_WRITE, THEME_SET, WINDOW_CREATE, WINDOW_GET_EVENT, WINDOW_SET_TITLE,
     YIELD,
@@ -97,6 +98,26 @@ fn bad_pointer_app() -> Vec<u8> {
         asm.sys_s0(*number, *a1, *a2, *a3);
         asm.expect(ERR_BAD_BUFFER, "fail");
     }
+    // A bad start folder pointer for file_dialog in a4 and a5.
+    asm.addi(10, 8, 0);
+    asm.li(11, FILE_DIALOG_OPEN);
+    asm.li_target(12, Target::Str(window_title));
+    asm.li(13, 3);
+    asm.li(14, BAD_WRAP);
+    asm.li(15, 4);
+    asm.li(17, FILE_DIALOG);
+    asm.ecall();
+    asm.expect(ERR_BAD_BUFFER, "fail");
+    // A start folder over the path limit is rejected.
+    asm.addi(10, 8, 0);
+    asm.li(11, FILE_DIALOG_OPEN);
+    asm.li_target(12, Target::Str(window_title));
+    asm.li(13, 3);
+    asm.li(14, DATA_BASE);
+    asm.li(15, 256);
+    asm.li(17, FILE_DIALOG);
+    asm.ecall();
+    asm.expect(ERR_BAD_COMMAND, "fail");
 
     asm.print("badptr: ok\n");
     asm.exit(0);

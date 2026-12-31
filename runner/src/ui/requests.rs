@@ -1154,11 +1154,13 @@ impl UiService {
                 let kind = words[3];
                 let title_len = words[4] as usize;
                 let app_id_len = words[5] as usize;
+                let start_len = words[6] as usize;
                 let stage_pa = words[REQUEST_HEADER_WORDS];
                 let mut value = 0u32;
                 if (kind == FILE_DIALOG_OPEN || kind == FILE_DIALOG_SAVE)
                     && title_len <= FILE_DIALOG_TITLE_MAX
                     && app_id_len <= sver_vm::ui::APP_ENTRY_ID_MAX
+                    && start_len <= FILE_PATH_MAX
                     && !self.has_open_dialog(handle)
                 {
                     if let Some(index) = self.find_window(handle) {
@@ -1174,19 +1176,43 @@ impl UiService {
                                 &mut app_id,
                             );
                         }
+                        let mut start = vec![0u8; start_len];
+                        if start_len > 0 {
+                            ram_read_bytes(
+                                bus,
+                                stage_pa.wrapping_add((title_len + app_id_len) as u32),
+                                &mut start,
+                            );
+                        }
                         let app_id = String::from_utf8_lossy(&app_id).into_owned();
-                        let candidate = if app_id.is_empty() {
+                        let start = String::from_utf8_lossy(&start).into_owned();
+                        let start_valid = !start.is_empty()
+                            && !start.starts_with('/')
+                            && start.split('/').all(|part| {
+                                !part.is_empty()
+                                    && part != "."
+                                    && part != ".."
+                                    && !part.contains('\0')
+                            });
+                        let app_candidate = if app_id.is_empty() {
                             String::new()
                         } else {
                             format!("apps/{app_id}")
                         };
-                        let dir = if !candidate.is_empty()
+                        let dir = if start_valid
                             && bus
-                                .ui_stat(&candidate)
+                                .ui_stat(&start)
                                 .map(|stat| stat.kind == FileKind::Dir)
                                 .unwrap_or(false)
                         {
-                            candidate
+                            start
+                        } else if !app_candidate.is_empty()
+                            && bus
+                                .ui_stat(&app_candidate)
+                                .map(|stat| stat.kind == FileKind::Dir)
+                                .unwrap_or(false)
+                        {
+                            app_candidate
                         } else {
                             String::new()
                         };

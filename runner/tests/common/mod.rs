@@ -213,11 +213,14 @@ impl Asm {
         });
     }
 
-    /// `li a0..a3, args` then `li a7, number` then `ecall`.
+    /// `li a0..a3, args` then `li a7, number` then `ecall`. `a4` and `a5` are
+    /// set to 0.
     pub fn sys(&mut self, number: u32, args: [u32; 4]) {
         for (index, arg) in args.iter().enumerate() {
             self.li(10 + index as u32, *arg);
         }
+        self.li(14, 0);
+        self.li(15, 0);
         self.li(17, number);
         self.ecall();
     }
@@ -228,6 +231,8 @@ impl Asm {
         self.li(11, a1);
         self.li(12, a2);
         self.li(13, a3);
+        self.li(14, 0);
+        self.li(15, 0);
         self.li(17, number);
         self.ecall();
     }

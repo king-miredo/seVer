@@ -276,10 +276,13 @@ static inline uint32_t sver_rgb_picker(uint32_t window, sver_str title, sver_str
                                      initial_color);
 }
 
-/* Open a host file dialog. The result arrives as SVER_EVENT_FILE_DIALOG. */
-static inline uint32_t sver_file_dialog(uint32_t window, uint32_t kind, sver_str title) {
-    return sver_syscall(SVER_SYSCALL_FILE_DIALOG, window, kind,
-                        (uint32_t)(uintptr_t)title.ptr, title.len);
+/* Open a host file dialog. start is the start folder; empty uses apps/<id>.
+   The result arrives as SVER_EVENT_FILE_DIALOG. */
+static inline uint32_t sver_file_dialog(uint32_t window, uint32_t kind, sver_str title,
+                                        sver_str start) {
+    return sver_syscall6(SVER_SYSCALL_FILE_DIALOG, window, kind,
+                         (uint32_t)(uintptr_t)title.ptr, title.len,
+                         (uint32_t)(uintptr_t)start.ptr, start.len);
 }
 
 /* Copy the chosen path from the last file dialog into buf. */

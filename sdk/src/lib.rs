@@ -721,10 +721,12 @@ mod imp {
         }
 
         /// Open a host file dialog. `kind` is `abi::syscall::FILE_DIALOG_OPEN`
-        /// or `abi::syscall::FILE_DIALOG_SAVE`. The result arrives as an
-        /// `Event::FileDialog` event.
-        pub fn file_dialog(&self, kind: u32, title: &[u8]) -> Result<(), u32> {
-            let result = syscall::file_dialog(self.handle, kind, title);
+        /// or `abi::syscall::FILE_DIALOG_SAVE`. `start` is the start folder;
+        /// empty uses the app folder `apps/<id>`. A missing or bad start
+        /// folder falls back to the app folder, then the root. The result
+        /// arrives as an `Event::FileDialog` event.
+        pub fn file_dialog(&self, kind: u32, title: &[u8], start: &[u8]) -> Result<(), u32> {
+            let result = syscall::file_dialog(self.handle, kind, title, start);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 

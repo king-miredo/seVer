@@ -1426,8 +1426,8 @@ fn stage_write_bytes(offset: usize, bytes: &[u8]) {
 }
 
 /// Ask the host UI service to open a file dialog for the window owned by
-/// `owner`. The title and app id go into the shared staging buffer. Returns 0
-/// or an error.
+/// `owner`. The title, app id and start folder go into the shared staging
+/// buffer. Returns 0 or an error.
 pub fn file_dialog(
     owner: usize,
     root_pa: u32,
@@ -1436,10 +1436,13 @@ pub fn file_dialog(
     title_ptr: u32,
     title_len: u32,
     app_id: &[u8],
+    start_ptr: u32,
+    start_len: u32,
 ) -> u32 {
     if (kind != FILE_DIALOG_OPEN && kind != FILE_DIALOG_SAVE)
         || title_len as usize > FILE_DIALOG_TITLE_MAX
         || title_len as usize > REQUEST_TITLE_MAX
+        || start_len as usize > FILE_PATH_MAX
         || app_id.len() > STAGE_BYTES
     {
         return ERR_BAD_COMMAND;
@@ -1449,7 +1452,8 @@ pub fn file_dialog(
         return ERR_BAD_WINDOW;
     }
     let title_len = title_len as usize;
-    if title_len + app_id.len() > STAGE_BYTES {
+    let start_len = start_len as usize;
+    if title_len + app_id.len() + start_len > STAGE_BYTES {
         return ERR_BAD_COMMAND;
     }
     if title_len > 0 && !crate::copy_user_bytes(root_pa, title_ptr, title_len as u32, stage_ptr()) {
@@ -1459,6 +1463,20 @@ pub fn file_dialog(
         return ERR_BAD_COMMAND;
     }
     stage_write_bytes(title_len, app_id);
+    let start_offset = title_len + app_id.len();
+    if start_len > 0
+        && !crate::copy_user_bytes(
+            root_pa,
+            start_ptr,
+            start_len as u32,
+            unsafe { stage_ptr().add(start_offset) },
+        )
+    {
+        return ERR_BAD_BUFFER;
+    }
+    if !stage_text_valid(start_offset, start_len) {
+        return ERR_BAD_COMMAND;
+    }
     let mut words = request_header(
         request::FILE_DIALOG,
         owner,
@@ -1466,7 +1484,7 @@ pub fn file_dialog(
         kind,
         title_len as u32,
         app_id.len() as u32,
-        0,
+        start_len as u32,
     );
     words[REQUEST_HEADER_WORDS] = stage_addr();
     if post_and_wait(&words) == 1 {

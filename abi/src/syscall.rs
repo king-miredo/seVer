@@ -1,7 +1,7 @@
 //! System call numbers and user-side call wrappers.
 //!
-//! User code executes `ecall` with the number in `a7`, arguments in `a0`, `a1`,
-//! `a2` and `a3`, and receives the result in `a0`. A result below
+//! User code executes `ecall` with the number in `a7`, arguments in `a0` to
+//! `a5`, and receives the result in `a0`. A result below
 //! [`crate::syscall::ERR_NO_FIT`] is a value; an error is at or above it (and
 //! is negative as a signed 32-bit integer). Use [`is_error`] to test.
 
@@ -375,7 +375,15 @@ pub const WINDOW_EVENT_BYTES: u32 = 16;
 pub const WINDOW_TITLE_MAX: u32 = 31;
 
 #[cfg(target_arch = "riscv32")]
-fn call(number: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+fn call6(
+    number: u32,
+    a0: u32,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+    a5: u32,
+) -> u32 {
     let mut result = a0;
     // SAFETY: the kernel preserves all registers except a0 and advances sepc
     // past the ecall instruction.
@@ -386,11 +394,18 @@ fn call(number: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
             in("a1") a1,
             in("a2") a2,
             in("a3") a3,
+            in("a4") a4,
+            in("a5") a5,
             inlateout("a0") result,
             options(nostack)
         );
     }
     result
+}
+
+#[cfg(target_arch = "riscv32")]
+fn call(number: u32, a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    call6(number, a0, a1, a2, a3, 0, 0)
 }
 
 /// Write bytes to the console through the kernel. Returns the byte count, or
@@ -904,16 +919,21 @@ pub fn menubar_set(window: u32, data: &[u8]) -> u32 {
 /// `DIALOG_BUTTON_NO` and `DIALOG_BUTTON_CANCEL` for confirm. Returns 0 or an
 /// error. The answer arrives as a `WINDOW_EVENT_DIALOG` event.
 /// Open a host file dialog for `window`. `kind` is `FILE_DIALOG_OPEN` or
-/// `FILE_DIALOG_SAVE`. Returns 0 or an error; the result arrives as a
+/// `FILE_DIALOG_SAVE`. `start` is the start folder (at most
+/// `file::FILE_PATH_MAX` bytes); empty uses the app folder `apps/<id>`. A
+/// missing or bad start folder falls back to the app folder, then the root.
+/// Returns 0 or an error; the result arrives as a
 /// `WINDOW_EVENT_FILE_DIALOG` event.
 #[cfg(target_arch = "riscv32")]
-pub fn file_dialog(window: u32, kind: u32, title: &[u8]) -> u32 {
-    call(
+pub fn file_dialog(window: u32, kind: u32, title: &[u8], start: &[u8]) -> u32 {
+    call6(
         FILE_DIALOG,
         window,
         kind,
         title.as_ptr() as u32,
         title.len() as u32,
+        start.as_ptr() as u32,
+        start.len() as u32,
     )
 }
 
