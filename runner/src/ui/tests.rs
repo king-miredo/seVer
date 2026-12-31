@@ -253,6 +253,18 @@
         icon
     }
 
+    #[test]
+    fn category_names_map_to_menu_order() {
+        assert_eq!(category_from_name(b"game"), 0);
+        assert_eq!(category_from_name(b"tool"), 1);
+        assert_eq!(category_from_name(b"system"), 2);
+        assert_eq!(category_from_name(b"media"), 3);
+        assert_eq!(category_from_name(b"network"), 4);
+        assert_eq!(category_from_name(b"other"), CATEGORY_OTHER);
+        assert_eq!(category_from_name(b"bogus"), CATEGORY_OTHER);
+        assert_eq!(CATEGORY_NAMES[4], b"Network");
+    }
+
     fn app_test_machine() -> (sver_vm::Machine, u32, u32, u32) {
         let mut machine =
             sver_vm::Machine::with_display(1024 * 1024, Box::new(Vec::new()), 640, 360);

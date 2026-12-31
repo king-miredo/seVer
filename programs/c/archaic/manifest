@@ -1,4 +1,5 @@
 name=Archaic
 entry=archaic.elf
 category=network
+icon=icon.svi
 perm=network

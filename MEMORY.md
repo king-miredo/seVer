@@ -394,7 +394,7 @@ as the change that makes a note stale.
   host `app.rs::parse_manifest` (same rules). The kernel does not store them;
   the app table stays `[id, name]`. Host `refresh_app_table` reads the
   manifest and icon with `bus.ui_read` (needs `&mut Bus`), maps unknown
-  category to `other` (4), stores 128 pixel bytes (8-byte header stripped) in
+  category to `other` (5), stores 128 pixel bytes (8-byte header stripped) in
   `AppEntry.icon`; bad or missing icon gives `None`. Icon helper:
   `sver_vm::app::{ICON_BYTES, ICON_HEADER, valid_icon}`. `sver app build`
   validates and copies the icon; `sver app install` copies it;
@@ -411,7 +411,7 @@ as the change that makes a note stale.
   (max 5, host only). List capped at `LAUNCHER_VISIBLE_H` 240.
 - `seVer` menu: `MenuItem` has `submenu: Vec<MenuItem>` and `Menu` has
   `submenu`/`submenu_parent` (one level, categories only). Top items: one per
-  non-empty category (`Games`, `Tools`, `System`, `Media`, `Other`), then
+  non-empty category (`Games`, `Tools`, `System`, `Media`, `Network`, `Other`), then
   `Settings` (disabled when no settings app), `About`, `Quit`. Notices are
   host dialogs (`Notice`, `NoticeKind`) with buttons; Quit starts with No
   focused. `poll_mouse_sample` calls `update_menu_hover` only when the mouse or

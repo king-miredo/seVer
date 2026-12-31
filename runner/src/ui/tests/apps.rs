@@ -108,7 +108,7 @@ use super::*;
         assert_eq!(ui.apps[0].category, 1);
         assert_eq!(ui.apps[1].category, 0);
         assert_eq!(ui.apps[2].category, 2);
-        assert_eq!(ui.apps[3].category, 4);
+        assert_eq!(ui.apps[3].category, 5);
         assert_eq!(ui.apps[0].icon.as_deref().map(|icon| icon.len()), Some(128));
         assert_eq!(ui.apps[0].icon.as_deref().map(|icon| icon[0]), Some(0x21));
         assert!(ui.apps[1].icon.is_none());

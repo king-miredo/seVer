@@ -24,13 +24,17 @@ HEADERS := ../app/include/sver.h $(wildcard ../app/include/sver_*.h) \
            native/calcseek_weights.h
 DIST := dist/apps/ustm-chat
 
-all: $(DIST)/ustm.elf $(DIST)/manifest $(DIST)/LICENSE $(DIST)/NOTICE
+all: $(DIST)/ustm.elf $(DIST)/manifest $(DIST)/icon.svi $(DIST)/LICENSE $(DIST)/NOTICE
 
 $(DIST)/ustm.elf: $(SOURCES) $(HEADERS)
 	mkdir -p $(DIST)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $(SOURCES)
 
 $(DIST)/manifest: manifest
+	mkdir -p $(DIST)
+	cp $< $@
+
+$(DIST)/icon.svi: icon.svi
 	mkdir -p $(DIST)
 	cp $< $@
 

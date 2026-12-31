@@ -58,9 +58,11 @@ const MENU_MIN_W: u32 = 64;
 const MENU_ICON_W: u32 = 16;
 const MENU_ARROW_W: u32 = 10;
 /// App categories in `seVer` menu and launcher order.
-const CATEGORY_COUNT: usize = 5;
-const CATEGORY_OTHER: u8 = 4;
-const CATEGORY_NAMES: [&[u8]; CATEGORY_COUNT] = [b"Games", b"Tools", b"System", b"Media", b"Other"];
+const CATEGORY_COUNT: usize = 6;
+const CATEGORY_OTHER: u8 = 5;
+const CATEGORY_NAMES: [&[u8]; CATEGORY_COUNT] = [
+    b"Games", b"Tools", b"System", b"Media", b"Network", b"Other",
+];
 /// Recent apps kept in host memory only.
 const RECENT_MAX: usize = 5;
 const LAUNCHER_W: i32 = 360;
@@ -800,6 +802,7 @@ fn category_from_name(value: &[u8]) -> u8 {
         b"tool" => 1,
         b"system" => 2,
         b"media" => 3,
+        b"network" => 4,
         _ => CATEGORY_OTHER,
     }
 }

@@ -1,3 +1,4 @@
 name=C Net
 entry=net.elf
+category=network
 perm=network

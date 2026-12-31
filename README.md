@@ -636,7 +636,7 @@ mkdir -p /tmp/sver-share
 Each installed app is a folder under `<volume>/apps/<id>/` with a `manifest`
 and an ELF32 entry file. The manifest has `name=...` (up to 31 bytes),
 `entry=...` (the binary file name), optional `category=...` (`game`, `tool`,
-`system` or `media`; other values count as `other`), optional `icon=...`
+`system`, `media` or `network`; other values count as `other`), optional `icon=...`
 (the name of a 16x16 SVI1 icon file, 136 bytes) and optional `perm=...`
 (comma-separated capabilities from `files`, `share`, `install`, `clipboard`,
 `network`, `sound`; empty asks for none and an unknown name rejects the
