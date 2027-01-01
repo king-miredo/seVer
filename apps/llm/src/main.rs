@@ -117,6 +117,7 @@ struct App {
     ctx_prompt_tokens: u32,
     ctx_prompt_msgs: usize,
     stream_options: bool,
+    show_reasoning: bool,
     config_ok: bool,
 }
 
@@ -143,6 +144,7 @@ impl App {
             ctx_prompt_tokens: 0,
             ctx_prompt_msgs: 0,
             stream_options: true,
+            show_reasoning: true,
             config_ok: false,
         }
     }
@@ -277,6 +279,10 @@ impl App {
                 }
                 "model" => self.model = String::from(value.trim()),
                 "key" => self.key = String::from(value.trim()),
+                "reasoning" => {
+                    let value = value.trim().to_ascii_lowercase();
+                    self.show_reasoning = !matches!(value.as_str(), "off" | "0" | "false" | "no");
+                }
                 _ => {}
             }
         }
@@ -292,6 +298,9 @@ impl App {
         text.push('\n');
         text.push_str("key=");
         text.push_str(&self.key);
+        text.push('\n');
+        text.push_str("reasoning=");
+        text.push_str(if self.show_reasoning { "on" } else { "off" });
         text.push('\n');
         if text.len() > CONFIG_MAX {
             return Err(String::from("config too long"));
@@ -736,6 +745,9 @@ impl App {
         let mut json_body: Vec<u8> = Vec::new();
         let mut lines = http::SseLines::new();
         let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut reasoning_started = false;
+        let mut answer_started = false;
         let mut prompt_tokens = 0u32;
         let mut completion_tokens = 0u32;
         let mut finish_reason: Option<String> = None;
@@ -801,14 +813,44 @@ impl App {
                         if let Some(reason) = chunk.finish_reason {
                             finish_reason = Some(reason);
                         }
+                        if let Some(text) = chunk.reasoning {
+                            if !text.is_empty() {
+                                if content.len() + reasoning.len() + text.len() > MAX_REPLY {
+                                    return Err("reply too long");
+                                }
+                                reasoning.push_str(&text);
+                                if self.show_reasoning {
+                                    if !reasoning_started {
+                                        if answer_started {
+                                            self.write("\n[reasoning]\n");
+                                        } else {
+                                            self.write("[reasoning]\n");
+                                        }
+                                        reasoning_started = true;
+                                    }
+                                    let clean = sanitize(&text);
+                                    if !clean.is_empty() {
+                                        self.write(&clean);
+                                    }
+                                }
+                            }
+                        }
                         if let Some(text) = chunk.content {
                             if !text.is_empty() {
-                                if content.len() + text.len() > MAX_REPLY {
+                                if content.len() + reasoning.len() + text.len() > MAX_REPLY {
                                     return Err("reply too long");
                                 }
                                 content.push_str(&text);
                                 let clean = sanitize(&text);
                                 if !clean.is_empty() {
+                                    if !answer_started {
+                                        if reasoning_started {
+                                            self.write("\n\nAssistant: ");
+                                        } else {
+                                            self.write("Assistant: ");
+                                        }
+                                        answer_started = true;
+                                    }
                                     self.write(&clean);
                                 }
                             }
@@ -867,12 +909,22 @@ impl App {
             let value = json::parse(&json_body).map_err(|e| Stop::Error(String::from(e)))?;
             let chunk = http::extract_chunk(&value, false);
             let text = chunk.content.unwrap_or_default();
+            let thought = chunk.reasoning.unwrap_or_default();
             if text.is_empty() {
                 return Err(Stop::Error(String::from("empty reply")));
             }
-            if text.len() > MAX_REPLY {
+            if text.len() + thought.len() > MAX_REPLY {
                 return Err(Stop::Error(String::from("reply too long")));
             }
+            if self.show_reasoning && !thought.is_empty() {
+                let clean = sanitize(&thought);
+                if !clean.is_empty() {
+                    self.write("[reasoning]\n");
+                    self.write(&clean);
+                    self.write("\n\n");
+                }
+            }
+            self.write("Assistant: ");
             let clean = sanitize(&text);
             self.write(&clean);
             Ok(ChatResult {
@@ -910,7 +962,6 @@ impl App {
                 return;
             }
         }
-        self.write("Assistant: ");
         self.busy = true;
         self.show_status();
         let mut result = self.run_turn(&url, user_text);
@@ -986,6 +1037,7 @@ impl App {
             "  /url [base]            show or set the server URL",
             "  /key [key]             set or clear the API key",
             "  /ctx [N|auto|refresh]  show or set the context window",
+            "  /reasoning [on|off]    show or hide model reasoning",
             "  /reset                 clear the conversation",
             "  /retry                 send the last message again",
             "  /quit                  exit",
@@ -1103,6 +1155,32 @@ impl App {
         }
     }
 
+    fn cmd_reasoning(&mut self, rest: &str) {
+        let arg = rest.trim().to_ascii_lowercase();
+        if arg.is_empty() {
+            self.line(&format!(
+                "[reasoning: {}]",
+                if self.show_reasoning { "on" } else { "off" }
+            ));
+            return;
+        }
+        match arg.as_str() {
+            "on" | "yes" | "1" | "true" => {
+                self.show_reasoning = true;
+                let saved = self.save_config();
+                self.line("[reasoning on]");
+                self.report_save(saved);
+            }
+            "off" | "no" | "0" | "false" => {
+                self.show_reasoning = false;
+                let saved = self.save_config();
+                self.line("[reasoning off]");
+                self.report_save(saved);
+            }
+            _ => self.line("[usage: /reasoning [on|off]]"),
+        }
+    }
+
     fn cmd_ctx(&mut self, rest: &str) {
         let arg = rest.trim();
         if arg.is_empty() {
@@ -1184,6 +1262,7 @@ impl App {
                 "/url" => self.cmd_url(rest),
                 "/key" => self.cmd_key(rest),
                 "/ctx" => self.cmd_ctx(rest),
+                "/reasoning" => self.cmd_reasoning(rest),
                 "/reset" => {
                     self.history.clear();
                     self.last_turn_in_history = false;
@@ -1401,6 +1480,8 @@ pub extern "C" fn sver_main() -> ! {
         syscall::exit(1);
     }
     let _ = window.control_focus(TERM_ID);
+    // Draw the window and status strip before blocking on config or network.
+    app.show_status();
     app.load_config();
     app.startup();
 

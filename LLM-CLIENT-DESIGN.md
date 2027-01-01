@@ -33,6 +33,8 @@ bridge operation, capability or host HTTP helper.
   - `/ctx` - show tokens used and the context window. `/ctx <N>` sets the
     window by hand (`16k` or `40000`); `/ctx auto` asks the server again;
     `/ctx refresh` probes the server now.
+  - `/reasoning [on|off]` - show or hide model reasoning. Reasoning is on by
+    default and is saved in the config file.
   - `/retry` - send the last message again.
   - `/quit` - exit. Closing the window also exits.
   - Esc stops a running reply.
@@ -42,7 +44,8 @@ bridge operation, capability or host HTTP helper.
 ## Config file
 
 - Path `apps/llm/files/config`, plain UTF-8 text up to 512 bytes, one
-  `key=value` line: `url=`, `model=`, `key=`. Unknown lines are ignored.
+  `key=value` line: `url=`, `model=`, `key=`, `reasoning=` (`on` or `off`).
+  Unknown lines are ignored. A missing `reasoning` line means on.
 - Default when the file is missing: `url=http://127.0.0.1:9931/v1`,
   `model=` empty, `key=` empty. No key means no `Authorization` header, which
   is what a local `llama-server` wants.
@@ -94,6 +97,13 @@ bridge operation, capability or host HTTP helper.
   socket call buffer 4 KiB (the bridge limit). All large buffers live on the
   guest heap, not on the stack. Going over a limit stops the reply with a
   short error; the app stays up.
+- **Reasoning.** The app reads `choices[0].delta.reasoning_content`
+  (llama-server, DeepSeek) or `delta.reasoning` (OpenRouter) in SSE replies,
+  and `message.reasoning_content` or `message.reasoning` in JSON replies.
+  When reasoning is on, it shows the text first under `[reasoning]`, then
+  the answer under `Assistant: `. Reasoning is never saved in the history
+  and is not sent back to the server. The reply size limit covers content
+  and reasoning together.
 - **History size.** One MiB is about 250k tokens of text, enough for 100k
   to 200k token endpoints, and it is small on the 1008 MiB heap. The app
   does not trim by itself; it warns as the context fills (below).
@@ -135,6 +145,10 @@ bridge operation, capability or host HTTP helper.
   the failed user turn is not added to the history; `/retry` remembers the
   last message text and sends it again. When the history is full, the oldest
   user and assistant pair is dropped and the app notes `[old turns dropped]`.
+- The app draws its window background and status strip right after window
+  creation, before the config read and the `/models` fetch. An app surface
+  starts black, so waiting until the first reply would show a black border
+  and status strip during startup.
 - On start the app reads the config and fetches `/models` once. If the model
   is empty, the first model that is not an embedding model is used and shown
   in the status (an embedding model has `--embeddings` in its router launch

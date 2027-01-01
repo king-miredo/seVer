@@ -476,6 +476,9 @@ impl SseLines {
 
 pub struct TurnChunk {
     pub content: Option<String>,
+    /// Model reasoning text: `reasoning_content` (llama-server, DeepSeek) or
+    /// `reasoning` (OpenRouter).
+    pub reasoning: Option<String>,
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub finish_reason: Option<String>,
@@ -486,6 +489,7 @@ pub struct TurnChunk {
 pub fn extract_chunk(value: &Value, streaming: bool) -> TurnChunk {
     let mut out = TurnChunk {
         content: None,
+        reasoning: None,
         prompt_tokens: 0,
         completion_tokens: 0,
         finish_reason: None,
@@ -497,12 +501,21 @@ pub fn extract_chunk(value: &Value, streaming: bool) -> TurnChunk {
             }
         }
         let field = if streaming { "delta" } else { "message" };
-        if let Some(content) = choice
-            .get(field)
+        let part = choice.get(field);
+        if let Some(content) = part
             .and_then(|part| part.get("content"))
             .and_then(|text| text.as_str())
         {
             out.content = Some(String::from(content));
+        }
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(text) = part
+                .and_then(|part| part.get(key))
+                .and_then(|text| text.as_str())
+            {
+                out.reasoning = Some(String::from(text));
+                break;
+            }
         }
     }
     if let Some(usage) = value.get("usage") {
