@@ -531,18 +531,17 @@ pub(super) fn draw_control(
                             theme.control_fg,
                         );
                     }
+                    if focused && tab_w > 2 && control.h > 2 {
+                        let c = theme.control_fg;
+                        list.fill(tx, y, tab_w, 1, c);
+                        list.fill(tx, y, 1, control.h, c);
+                        list.fill(tx + tab_w as i32 - 1, y, 1, control.h, c);
+                    }
                 } else {
                     list.fill(tx, y, tab_w, control.h, draw::gray(12));
                 }
                 let title = &page.title[..title_len];
                 list.text(tx + TAB_PAD as i32, ty, theme.control_fg, title);
-            }
-            if focused && control.w > 2 && control.h > 2 {
-                let c = theme.control_fg;
-                list.fill(x, y, control.w, 1, c);
-                list.fill(x, y + control.h as i32 - 1, control.w, 1, c);
-                list.fill(x, y, 1, control.h, c);
-                list.fill(x + control.w as i32 - 1, y, 1, control.h, c);
             }
         }
         control_kind::BUTTON => {

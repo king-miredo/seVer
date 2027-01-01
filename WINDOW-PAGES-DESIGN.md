@@ -95,8 +95,10 @@ calls; the page table lives in the host.
   creation order, with the page title. Left to right inside the rectangle;
   the active page's tab uses the control background color with a 2 px
   accent line at the bottom edge, the other tabs use the window background
-  color and normal control text. Tabs that do not fit the rectangle are
-  clipped. There is no scrolling, no close button and no per-tab image.
+  color and normal control text. When the strip has focus, a 1 px outline
+  in the control text color is drawn around the active tab only (left, top
+  and right edges; the bottom edge is the accent line). Tabs that do not
+  fit the rectangle are clipped. There is no scrolling, no close button and no per-tab image.
 - **No own state, no list calls.** The tab control has no labels of its
   own and the active tab is just the window active page. If the active page
   is 0, no tab is shown active. `control_list_add`, `control_get_text` and
