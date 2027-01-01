@@ -52,7 +52,8 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
   deferred. Plan step 13 (Archaic browser port) is done. Remaining order agreed
   2026-12-31: steps 31 (TLS socket bridge) and 12 (LLM client app) are done;
   next are step 17 and 32 (shared C runtime, then C porting layer), steps
-  34-39 (Rust web browser), steps 26-30 (small fixes and Archaic issues), step
+  34-39 (Rust web browser), steps 26-30 and 41-45 (small fixes and Archaic
+  issues), step
   33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24
   (sll), then step 11 (BASIC).
 - Browser and porting plan recorded 2026-12-31: a native Rust browser (`web`,
@@ -167,15 +168,16 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
 - [x] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page. Verified by runner, ABI and VM tests, C build, kernel and app builds, image build, and Xvfb runs (prompt Allow/Deny, Settings Allow/Deny, stored Deny on next launch).
 - There is no Alt+Tab (by choice).
 
-## Agreed plan order (2026-12-27, updated 2026-12-31)
+## Agreed plan order (2026-12-27, updated 2027-01-01)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
 details stay in `DESIGN.md`; sll language details stay in `SLL-DESIGN.md`.
 Priority order agreed 2026-12-28: plan steps 14, 15, 9, 10, 16, 17/18, 11-13
 and 19. On 2026-12-29, sll steps 20-24 were added between step 18 and step 11.
 On 2026-12-30, steps 25-30 were added from the user's notes. On 2026-12-31,
-the remaining order was agreed as listed below. Step 7 stays deferred. Step
-numbers do not change.
+the remaining order was agreed as listed below. On 2027-01-01, steps 41-45
+were added from the user's notes. Step 7 stays deferred. Step numbers do not
+change.
 
 Current order (agreed 2026-12-31; steps 31 and 12 are done):
 
@@ -183,7 +185,7 @@ Current order (agreed 2026-12-31; steps 31 and 12 are done):
 2. Step 32: C porting layer.
 3. Steps 34-39: Rust web browser: shell, HTTP and HTML, navigation and forms,
    minimal CSS and text styles, images, comfort and size pass.
-4. Steps 26-30: small fixes and Archaic issues.
+4. Steps 26-30 and 41-45: small fixes and Archaic issues.
 5. Step 33: C++ porting layer.
 6. Steps 18 and 19: RVC, then speed pass.
 7. Steps 20-24: sll.
@@ -229,6 +231,11 @@ Current order (agreed 2026-12-31; steps 31 and 12 are done):
 - [ ] 38. Browser images: PNG and GIF first, with size and count limits and alt text; JPEG later. Verified by tests and an Xvfb run with local images.
 - [ ] 39. Browser comfort and size pass: text selection and copy, find in page, view source and local file open; keep binary and parser memory small and measure page load on the development host. Verified by the app build, image build and an Xvfb run.
 - [x] 40. Window pages and tab control, and the Settings move to tabs: window pages with ids 1 to 32, page 0 for shared controls, syscalls `page_create` (67), `page_remove` (68), `page_set` (69), `page_set_title` (70), `WINDOW_EVENT_PAGE` (14), the 9-word control descriptor with a page word, kernel, SDK and C header updates, control kind 13 `TAB` as a page selector, and Settings switched to a shared tab strip with all page controls created once. Verified by ABI, runner tests (page create/remove/set/title, limits, hidden controls, focus and input, kept state, tab clicks and keys), kernel, runner and app builds, the image build and an Xvfb run of Settings. The LLM Chat UI work (tabs, menu bar, system prompt, attachments, saved conversations) is also built; see `LLM-CHAT-UI-DESIGN.md`.
+- [ ] 41. Caps Lock: seVer ignores the host Caps Lock state. Pass the host Caps Lock state with key input (or send host text input) so Caps Lock works for typed letters in text fields, text areas, terminals and dialogs, while Ctrl and Alt shortcuts keep their key meaning. Verified by runner tests and an Xvfb run (Caps Lock on and off in a text field and a terminal).
+- [ ] 42. Tab strip spacing: add a small gap between tabs and draw each tab as a separate item, so it is clear where one tab starts and the next ends; update tab layout, hit testing and clipping together. Verified by runner tests and an Xvfb run of Settings and LLM Chat.
+- [ ] 43. Own files folder always writable: change the write rule so an app can always read and write its own `apps/<id>/files/` folder without the `files` capability. Keep `files` for other volume paths and for apps that use a file dialog (they still list `files` in the manifest). Decide first whether the capability keeps the name `files` or becomes clearer (for example `all-files`); then update `DESIGN.md`, runner checks, Settings, manifests, headers and docs. Verified by runner tests and an Xvfb run (an app with no `files` capability writes its own files folder; another volume path and a file dialog still fail without it).
+- [ ] 44. LLM Chat icon: add a 16x16 SVI1 icon for `apps/llm` (`icon=icon.svi` in the manifest), in the same style as the USTM-1 Chat icon but with `LLM` in the speech bubble. Verified by the image build and an Xvfb run (launcher and `seVer` menu).
+- [ ] 45. USTM-1 Chat under Games: change the USTM-1 Chat manifest category from `tool` to `game`, so the launcher and `seVer` menu list it under Games (it is a toy). Verified by the C build, the image build and an Xvfb run.
 
 Open notes (not scheduled as steps):
 
@@ -250,4 +257,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: step 17 (shared C app runtime and build support). Then come step 32 (C porting layer), steps 34-39 (Rust web browser), steps 26-30 (small fixes and Archaic issues), step 33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll) and step 11 (BASIC). Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: step 17 (shared C app runtime and build support). Then come step 32 (C porting layer), steps 34-39 (Rust web browser), steps 26-30 and 41-45 (small fixes and Archaic issues), step 33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll) and step 11 (BASIC). Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
