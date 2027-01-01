@@ -17,11 +17,11 @@ mkdir -p "$vol"
 cargo build --release -p sver-runner
 (cd kernel && cargo build --release)
 
-for app in editor files controls settings shell balls monitor breakout draw theme-edit; do
+for app in editor files controls settings shell balls monitor breakout draw theme-edit llm; do
     ./target/release/sver app build "apps/$app"
 done
 
-for app in editor files controls settings shell balls monitor breakout draw theme-edit; do
+for app in editor files controls settings shell balls monitor breakout draw theme-edit llm; do
     ./target/release/sver app install --folder "$vol" "apps/$app"
 done
 

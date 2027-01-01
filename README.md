@@ -27,6 +27,7 @@ Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
   - `apps/monitor/` - resource monitor: screen, host area, RAM, CPU use, processes and uptime as labels, refreshed once a second.
   - `apps/settings/` - settings app: pages for Display, Desktop & Theme, Apps and About, with per-page preview, apply, revert and reset.
   - `apps/shell/` - shell app: one terminal control for output and command input, with built-in file and app commands.
+  - `apps/llm/` - LLM Chat: OpenAI-compatible chat client over HTTP or HTTPS with streamed replies, model list, context-size probe and a config file in `apps/llm/files/config`.
 - `programs/` - sample programs. The shared Cargo build config and linker script live here.
   - `programs/hello/` - prints a line on the console.
   - `programs/fb/` - draws a test pattern in the window.

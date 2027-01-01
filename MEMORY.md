@@ -134,6 +134,7 @@ as the change that makes a note stale.
   pending in the terminal until the reply ends. Terminal output only appends,
   so the busy mark is drawn in a strip at the bottom of the window surface;
   the terminal control sits above it.
+- LLM Chat app (plan step 12, `apps/llm/`): Rust SDK app, id `llm`, `perm=files,network`, config `apps/llm/files/config` (512 bytes: `url`, `model`, `key`). Own HTTP/1.1 client in `apps/llm/src/http.rs` and JSON reader in `src/json.rs`. Default URL `http://127.0.0.1:9931/v1` (llama-server router port). Context probes: `/props`, `/props?model=`, `/v1/models` row (`context_length`, then `--ctx-size` in `status.args`), `/api/v0/models/<id>`; router `/props` returns n_ctx 0. Auto model pick skips embedding models (`--embeddings` arg or `embed` in id); the real local router lists `embeddinggemma-300m` first. Gotcha: a file syscall that opens the first-launch permission prompt returns `ERR_IO` on that call (kernel maps bridge result 0 to `ERR_IO`); the app retries `file_open` until the answer so an existing config is not overwritten with defaults. The app does not save over a denied config. Test loop: Xvfb :92 + xfwm4, mock server `tmp/mock_llm.py`, `xdotool type` after a click in the terminal.
 - Host TCP network bridge (plan step 12, commit `8fb5376`): registers at
   `0x1000_0900` (`abi/src/net.rs`), ops OPEN/STATE/SEND/RECV/CLOSE,
   `NET_APP` at `0x1000_091c`, state bits, limits. Kernel socket syscalls are

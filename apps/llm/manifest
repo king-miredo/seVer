@@ -1,0 +1,4 @@
+name=LLM Chat
+entry=llm.elf
+category=network
+perm=files,network
