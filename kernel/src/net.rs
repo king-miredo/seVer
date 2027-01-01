@@ -78,6 +78,21 @@ fn set_socket(owner: usize, index: usize, handle: u32) {
 }
 
 pub fn open(owner: usize, root_pa: u32, host_ptr_user: u32, host_len: u32, port: u32) -> u32 {
+    open_kind(owner, root_pa, host_ptr_user, host_len, port, net::op::OPEN)
+}
+
+pub fn open_tls(owner: usize, root_pa: u32, host_ptr_user: u32, host_len: u32, port: u32) -> u32 {
+    open_kind(owner, root_pa, host_ptr_user, host_len, port, net::op::TLS_OPEN)
+}
+
+fn open_kind(
+    owner: usize,
+    root_pa: u32,
+    host_ptr_user: u32,
+    host_len: u32,
+    port: u32,
+    op: u32,
+) -> u32 {
     if host_len == 0 || host_len as usize > net::NET_HOST_MAX || !net::valid_port(port) {
         return ERR_BAD_COMMAND;
     }
@@ -97,7 +112,7 @@ pub fn open(owner: usize, root_pa: u32, host_ptr_user: u32, host_len: u32, port:
     };
     let result = bridge(
         app_of(owner),
-        net::op::OPEN,
+        op,
         host_ptr() as u32,
         host_len,
         port,

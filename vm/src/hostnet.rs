@@ -33,10 +33,15 @@ pub enum NetError {
     BadHandle,
 }
 
-/// TCP operations implemented by a host backend.
+/// Socket operations implemented by a host backend.
 pub trait HostNet {
-    /// Start a connection to `host:port`. Returns a host handle (1 or more).
+    /// Start a TCP connection to `host:port`. Returns a host handle (1 or
+    /// more).
     fn open(&mut self, host: &str, port: u16) -> Result<u32, NetError>;
+    /// Start a TLS connection over TCP to `host:port`. The host does the
+    /// handshake, certificate check and SNI. Returns a host handle (1 or
+    /// more) from the same pool as [`HostNet::open`].
+    fn open_tls(&mut self, host: &str, port: u16) -> Result<u32, NetError>;
     /// Current state of a connection.
     fn state(&mut self, handle: u32) -> Result<NetStatus, NetError>;
     /// Queue up to `data.len()` bytes. Returns the count accepted (0 when the

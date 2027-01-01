@@ -242,6 +242,16 @@ pub const NET_RECV: u32 = 59;
 /// Close socket descriptor `a0` and free its descriptor and host handle.
 /// Returns 0 or `ERR_BAD_FD`.
 pub const NET_CLOSE: u32 = 60;
+/// Open a TLS connection over TCP through the host bridge. `a0` is the host
+/// name or address, `a1` its byte length (1 to `net::NET_HOST_MAX`) and `a2`
+/// the port (`net::valid_port`). The host does DNS, the TCP connect, the TLS
+/// handshake, certificate check and SNI; the guest reads and writes plain
+/// bytes with `NET_STATE`, `NET_SEND`, `NET_RECV` and `NET_CLOSE`. Returns a
+/// socket descriptor (1 or more), 0 while the host waits for the user's
+/// permission answer (retry after the prompt), or an error. Use `NET_STATE`
+/// to wait for `net::state::OPEN` or `net::state::ERROR`; a TLS failure sets
+/// `net::state::ERROR`.
+pub const TLS_OPEN: u32 = 66;
 /// Return the current heap size of the calling process in bytes. The heap
 /// starts at `USER_HEAP_BASE` and is empty at process start.
 pub const MEM_GET_SIZE: u32 = 61;
@@ -1040,6 +1050,21 @@ pub fn net_recv(fd: u32, buf: &mut [u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn net_close(fd: u32) -> u32 {
     call(NET_CLOSE, fd, 0, 0, 0)
+}
+
+/// Open a TLS connection over TCP through the host bridge. Returns a socket
+/// descriptor (1 or more), 0 when the host waits for the user's permission
+/// answer (retry), or an error. The host does the TLS handshake; use the
+/// plain socket calls on the descriptor.
+#[cfg(target_arch = "riscv32")]
+pub fn tls_open(host: &[u8], port: u16) -> u32 {
+    call(
+        TLS_OPEN,
+        host.as_ptr() as u32,
+        host.len() as u32,
+        port as u32,
+        0,
+    )
 }
 
 /// Return the current heap size of the calling process in bytes.

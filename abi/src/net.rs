@@ -2,9 +2,10 @@
 //!
 //! The host network bridge lives in the device window after the host display
 //! registers. Guest code uses the socket syscalls in [`crate::syscall`]; the
-//! kernel talks to the bridge registers. The bridge carries plain TCP streams:
-//! the host resolves host names and opens the TCP connection. All registers
-//! are 32-bit words and supervisor only.
+//! kernel talks to the bridge registers. The bridge carries plain TCP streams
+//! and TLS streams: the host resolves host names, opens the TCP connection and,
+//! for TLS, does the handshake, certificate check and SNI. All registers are
+//! 32-bit words and supervisor only.
 
 /// Host network bridge registers start here.
 pub const NET_BASE: u32 = 0x1000_0900;
@@ -48,6 +49,11 @@ pub mod op {
     pub const RECV: u32 = 4;
     /// Close a connection and free its handle. `arg0` is the handle.
     pub const CLOSE: u32 = 5;
+    /// Start a TLS connection over TCP. Arguments and return values are the
+    /// same as [`OPEN`]; the host does the TLS handshake and the guest keeps
+    /// the same plain stream calls. The handle shares the connection pool
+    /// with [`OPEN`].
+    pub const TLS_OPEN: u32 = 6;
 }
 
 /// State flags returned by `net_state` and the bridge `STATE` operation.

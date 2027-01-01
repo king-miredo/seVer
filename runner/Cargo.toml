@@ -11,3 +11,11 @@ path = "src/main.rs"
 sver-vm = { path = "../vm" }
 sdl3 = { version = "0.23.0", features = ["use-pkg-config"] }
 libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+webpki-roots = "1.0"
+rustls-pure = { version = "0.15", optional = true }
+
+[features]
+default = ["tls-aws-lc-rs"]
+tls-aws-lc-rs = ["rustls/aws_lc_rs", "rustls/tls12"]
+tls-pure = ["dep:rustls-pure"]

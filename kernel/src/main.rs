@@ -34,7 +34,7 @@ use sver_abi::syscall::{
     FILE_MKDIR,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
     MEM_GET_SIZE, MEM_SET_SIZE, NET_CLOSE, NET_OPEN, NET_RECV, NET_SEND, NET_STATE,
-    TERMINAL_READ, TERMINAL_WRITE, THEME_PREVIEW, THEME_SET,
+    TERMINAL_READ, TERMINAL_WRITE, THEME_PREVIEW, THEME_SET, TLS_OPEN,
     WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
 };
@@ -944,6 +944,7 @@ fn handle_syscall(frame: *mut TrapFrame) {
         FILE_DELETE => files::delete(current, root_pa(state, current), arg0, arg1),
         FILE_MKDIR => files::mkdir(current, root_pa(state, current), arg0, arg1),
         NET_OPEN => net::open(current, root_pa(state, current), arg0, arg1, arg2),
+        TLS_OPEN => net::open_tls(current, root_pa(state, current), arg0, arg1, arg2),
         NET_STATE => net::state(current, arg0),
         NET_SEND => net::send(current, root_pa(state, current), arg0, arg1, arg2),
         NET_RECV => net::recv(current, root_pa(state, current), arg0, arg1, arg2),

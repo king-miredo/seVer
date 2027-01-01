@@ -17,6 +17,7 @@ const RAM_SIZE: usize = 64 * 1024;
 
 struct NetState {
     opens: Vec<(String, u16)>,
+    tls_opens: Vec<(String, u16)>,
     sent: Vec<u8>,
     rx: Vec<u8>,
     closed: bool,
@@ -31,6 +32,7 @@ impl FakeNet {
     fn new() -> (Self, Rc<RefCell<NetState>>) {
         let state = Rc::new(RefCell::new(NetState {
             opens: Vec::new(),
+            tls_opens: Vec::new(),
             sent: Vec::new(),
             rx: Vec::new(),
             closed: false,
@@ -55,6 +57,14 @@ impl FakeNet {
 impl HostNet for FakeNet {
     fn open(&mut self, host: &str, port: u16) -> Result<u32, NetError> {
         self.state.borrow_mut().opens.push((host.to_string(), port));
+        Ok(7)
+    }
+
+    fn open_tls(&mut self, host: &str, port: u16) -> Result<u32, NetError> {
+        self.state
+            .borrow_mut()
+            .tls_opens
+            .push((host.to_string(), port));
         Ok(7)
     }
 
@@ -100,6 +110,10 @@ struct FailingNet(NetError);
 
 impl HostNet for FailingNet {
     fn open(&mut self, _host: &str, _port: u16) -> Result<u32, NetError> {
+        Err(self.0)
+    }
+
+    fn open_tls(&mut self, _host: &str, _port: u16) -> Result<u32, NetError> {
         Err(self.0)
     }
 
@@ -180,6 +194,61 @@ fn bridge_without_backend_returns_io() {
     let addr = RAM_BASE + 0x1000;
     ram(&mut bus, addr, b"127.0.0.1");
     assert_eq!(op(&mut bus, net::op::OPEN, [addr, 9, 80, 0]), ERR_IO);
+    assert_eq!(op(&mut bus, net::op::TLS_OPEN, [addr, 9, 443, 0]), ERR_IO);
+}
+
+#[test]
+fn bridge_tls_open_uses_the_same_socket_calls() {
+    let mut bus = Bus::with_display(RAM_SIZE, Box::new(Vec::new()), 640, 360);
+    let (net, state) = FakeNet::new();
+    bus.set_host_net(Box::new(net));
+    let host_addr = RAM_BASE + 0x1000;
+    let data_addr = RAM_BASE + 0x1200;
+    let recv_addr = RAM_BASE + 0x1400;
+    ram(&mut bus, host_addr, b"example.com");
+
+    // Bad host length, port and memory fail the same way as plain open.
+    assert_eq!(
+        op(&mut bus, net::op::TLS_OPEN, [host_addr, 0, 443, 0]),
+        ERR_BAD_COMMAND
+    );
+    assert_eq!(
+        op(&mut bus, net::op::TLS_OPEN, [host_addr, 11, 0, 0]),
+        ERR_BAD_COMMAND
+    );
+    assert_eq!(
+        op(&mut bus, net::op::TLS_OPEN, [RAM_SIZE as u32, 5, 443, 0]),
+        ERR_BAD_BUFFER
+    );
+
+    // TLS open reaches the backend TLS path and uses the shared handle.
+    assert_eq!(op(&mut bus, net::op::TLS_OPEN, [host_addr, 11, 443, 0]), 7);
+    assert_eq!(
+        state.borrow().tls_opens,
+        vec![("example.com".to_string(), 443)]
+    );
+    assert!(state.borrow().opens.is_empty());
+    assert_eq!(
+        op(&mut bus, net::op::STATE, [7, 0, 0, 0]),
+        net::state::OPEN | net::state::WRITABLE
+    );
+    let request = b"HEAD / HTTP/1.1\r\n\r\n";
+    ram(&mut bus, data_addr, request);
+    assert_eq!(
+        op(
+            &mut bus,
+            net::op::SEND,
+            [7, data_addr, request.len() as u32, 0]
+        ),
+        request.len() as u32
+    );
+    assert_eq!(&state.borrow().sent, request);
+    state.borrow_mut().rx = b"HTTP/1.1 200 OK".to_vec();
+    assert_eq!(op(&mut bus, net::op::RECV, [7, recv_addr, 32, 0]), 15);
+    assert_eq!(read_ram(&bus, recv_addr, 15), b"HTTP/1.1 200 OK");
+    assert_eq!(op(&mut bus, net::op::CLOSE, [7, 0, 0, 0]), 0);
+    assert!(state.borrow().closed);
+    assert_eq!(op(&mut bus, net::op::CLOSE, [7, 0, 0, 0]), ERR_BAD_FD);
 }
 
 #[test]
@@ -310,6 +379,10 @@ fn backend_errors_map_to_syscall_errors() {
         bus.set_host_net(Box::new(FailingNet(error)));
         ram(&mut bus, host_addr, b"host");
         assert_eq!(op(&mut bus, net::op::OPEN, [host_addr, 4, 80, 0]), expected);
+        assert_eq!(
+            op(&mut bus, net::op::TLS_OPEN, [host_addr, 4, 443, 0]),
+            expected
+        );
         assert_eq!(op(&mut bus, net::op::STATE, [1, 0, 0, 0]), expected);
         assert_eq!(op(&mut bus, net::op::SEND, [1, host_addr, 4, 0]), expected);
         assert_eq!(op(&mut bus, net::op::RECV, [1, host_addr, 4, 0]), expected);
@@ -381,4 +454,22 @@ fn bridge_checks_permission_and_stores_a_pending_ask() {
         net::state::OPEN | net::state::WRITABLE
     );
     assert_eq!(calls.borrow().len(), before);
+
+    // TLS open runs the same guard: ask, then allow on retry.
+    bus.clear_net_ask();
+    decision.set(NetDecision::Ask);
+    assert_eq!(op(&mut bus, net::op::TLS_OPEN, [host_addr, 11, 443, 0]), 0);
+    assert_eq!(bus.net_ask(), Some((b"demo".to_vec(), 8)));
+    assert_eq!(calls.borrow().len(), before + 1);
+    bus.clear_net_ask();
+    decision.set(NetDecision::Allow);
+    assert_eq!(op(&mut bus, net::op::TLS_OPEN, [host_addr, 11, 443, 0]), 7);
+    assert_eq!(state.borrow().tls_opens.len(), 1);
+    assert_eq!(calls.borrow().len(), before + 2);
+    decision.set(NetDecision::Deny);
+    assert_eq!(
+        op(&mut bus, net::op::TLS_OPEN, [host_addr, 11, 443, 0]),
+        ERR_DENIED
+    );
+    assert_eq!(calls.borrow().len(), before + 3);
 }

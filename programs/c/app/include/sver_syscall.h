@@ -106,6 +106,7 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_MEM_SET_SIZE       62u
 #define SVER_SYSCALL_DISPLAY_PREVIEW    63u
 #define SVER_SYSCALL_DISPLAY_SET_FULLSCREEN 64u
+#define SVER_SYSCALL_TLS_OPEN           66u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu

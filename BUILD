@@ -54,10 +54,11 @@ C cross compiler is missing, it prints a note, skips the C apps and still
 makes the image.
 
 To also include the other C example apps (`hello-app`, `theme-app`,
-`net-app`, `mem-app`, `malloc-app` and the `ustm-chat-ref` reference build):
+`net-app`, `tls-app`, `mem-app`, `malloc-app` and the `ustm-chat-ref`
+reference build):
 
 ```sh
-for app in hello-app theme-app net-app mem-app malloc-app ustm-chat-ref; do
+for app in hello-app theme-app net-app tls-app mem-app malloc-app ustm-chat-ref; do
     make -C programs/c/$app CROSS=riscv32-linux-gnu
     ./target/release/sver app install --folder tmp/sver-all-vol programs/c/$app
 done

@@ -472,6 +472,7 @@ mod tests {
         assert_eq!(MEM_SET_SIZE, 62);
         assert_eq!(DISPLAY_PREVIEW, 63);
         assert_eq!(DISPLAY_SET_FULLSCREEN, 64);
+        assert_eq!(TLS_OPEN, 66);
         assert_eq!(WINDOW_EVENT_RESIZE, 11);
         assert_eq!(WINDOW_EVENT_INPUT, 12);
         assert_eq!(WINDOW_EVENT_WHEEL, 13);

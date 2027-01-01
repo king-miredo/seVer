@@ -141,8 +141,8 @@ as the change that makes a note stale.
   them on exit. `vm/src/hostnet.rs` has the host bridge and `vm/tests/net.rs`
   uses `FakeNet`. Runner `TcpNet` (`runner/src/net.rs`) runs non-blocking host
   TCP with background threads and 64 KiB buffers per direction;
-  `SharedPermissions` checks `network` on `net_open` only and returns
-  `ERR_DENIED` when `network=off`. `net_open` returns 0 while the Allow/Deny
+  `SharedPermissions` checks `network` on new connections (`net_open` and
+  `tls_open`) only and returns `ERR_DENIED` when `network=off`. `net_open` returns 0 while the Allow/Deny
   prompt is open; the runner returns to the main loop as soon as the prompt
   closes (`if !ui.has_perm_prompt() { continue; }` in the ask branch of
   `runner/src/main.rs`) so the answer applies at once. `network=on|off` is a
@@ -153,6 +153,23 @@ as the change that makes a note stale.
   `perm=network`). Xvfb check: prompt buttons at root coords Allow `(560, 414)`,
   Deny `(624, 414)`; permissions file lines `net-app=network` (allow) and
   `net-app=` (deny).
+- TLS socket bridge (plan step 31, 2026-12-31): syscall `TLS_OPEN` 66 and
+  bridge op `TLS_OPEN` 6 share the socket slots and handle pool with plain TCP;
+  kernel `net::open_tls` and C `sver_tls_open`. VM trait method
+  `HostNet::open_tls`. Runner `TcpNet` keeps one shared `rustls::ClientConfig`
+  (`webpki-roots`, ALPN `http/1.1`, no client cert, no custom CA) and a TLS
+  worker thread per connection with a 20 s connect plus handshake deadline.
+  Cargo features: default `tls-aws-lc-rs`, optional `tls-pure` (feature list
+  in `runner/Cargo.toml`; a `compile_error!` stops builds with zero or two
+  providers). The pure provider is TLS 1.3 only and refuses RSA signatures in
+  certificate chains. Local TLS tests use fixed test certs in
+  `runner/tests/data/tls/` through a test-only root; the public test needs
+  `SVER_TLS_PUBLIC_TEST=1` and connects to `example.com:443`. The terminal
+  control rejects CR and other control bytes, so `programs/c/tls-app/` strips
+  them before `terminal_write`; its guest check uses permissions line
+  `tls-app=network` and showed the `HTTP/1.1 200 OK` headers under Xvfb. Calls
+  on an open TLS socket stay plain `net_state`/`net_send`/`net_recv`/
+  `net_close`; a TLS failure only sets the `ERROR` state bit.
 - Kernel boot stack: `BOOT_STACK` is 16 KiB; the trap stack is 16 KiB too.
   In `kernel_main` do not build large values as stack temporaries:
   `window::init()` once did `*table = Table::new()`; `Table` is

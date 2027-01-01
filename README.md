@@ -34,8 +34,9 @@ Copyright 2026 miredo. Third-party components are listed in `THIRD_PARTY.md`.
   - `programs/c/` - C runtime (startup code, headers, support functions) for
     bare-metal programs in `programs/c/hello/` and for desktop apps, with
     `programs/c/app/`, the `programs/c/hello-app/`, `programs/c/theme-app/`,
-    `programs/c/net-app/`, `programs/c/mem-app/` and `programs/c/malloc-app/`
-    examples, `programs/c/ustm-chat/` (the USTM-1 language model chat app)
+    `programs/c/net-app/`, `programs/c/tls-app/`, `programs/c/mem-app/` and
+    `programs/c/malloc-app/` examples, `programs/c/ustm-chat/` (the USTM-1
+    language model chat app)
     with `programs/c/ustm-chat-ref/` (its float reference build) and
     `programs/c/archaic/` (the Archaic browser port).
 
@@ -228,19 +229,30 @@ Host network bridge registers at `0x1000_0900`, 32-bit access only:
 Operations: 1 open (host address, byte length and port; returns a handle, 0
 while the permission prompt is open, or `ERR_*`), 2 state (handle; returns the
 state bits), 3 send (handle, data address, count), 4 recv (handle, buffer
-address, count), 5 close (handle). The host resolves names and moves bytes in
-the background. Limits: host name or address 255 bytes, port 1 to 65535, 4096
-bytes per send or receive, 16 open connections and 64 KiB host buffers per
-direction. State bits: 1 connecting, 2 open, 4 end of peer stream, 8 error, 16
-readable, 32 writable. The kernel socket syscalls are `net_open` (56),
-`net_state` (57), `net_send` (58), `net_recv` (59) and `net_close` (60); each
-process has 8 socket descriptors and they close on exit. `net_open` needs the
+address, count), 5 close (handle), 6 TLS open (same arguments and result as
+open; the host does the TLS handshake, certificate check and SNI, and the
+guest keeps the same plain stream calls). The host resolves names and moves
+bytes in the background. Limits: host name or address 255 bytes, port 1 to
+65535, 4096 bytes per send or receive, 16 open connections (plain and TLS
+share the pool) and 64 KiB host buffers per direction. State bits: 1
+connecting, 2 open, 4 end of peer stream, 8 error, 16 readable, 32 writable. A
+TLS certificate or handshake failure sets the error bit. The kernel socket
+syscalls are `net_open` (56), `net_state` (57), `net_send` (58), `net_recv`
+(59), `net_close` (60) and `tls_open` (66); each process has 8 socket
+descriptors and they close on exit. `net_open` and `tls_open` need the
 `network` capability and the global `network=on` settings key (default `on`;
 the Settings Apps page has a check box). An untrusted app with `perm=network`
 and no answer gets the Allow/Deny prompt on its first open; Deny or
 `network=off` gives `ERR_DENIED`. `sver_abi::net` has the registers, op codes,
-state bits and limits; `programs/c/app/include/sver_net.h` has the C wrappers.
-The example `programs/c/net-app/` uses the bridge.
+state bits and limits; `programs/c/app/include/sver_net.h` has the C wrappers,
+including `sver_tls_open`. The examples `programs/c/net-app/` and
+`programs/c/tls-app/` use the bridge. TLS runs in the runner with rustls and
+`webpki-roots`: HTTP/1.1 ALPN only, no client certificate, no custom CA file.
+The default provider is `aws-lc-rs`. The runner also has an optional
+pure-Rust provider build, `cargo build --release -p sver-runner
+--no-default-features --features tls-pure`; it makes no C or assembly in the
+TLS layer, but it is TLS 1.3 only and refuses RSA signatures in certificate
+chains.
 
 ## Runner
 
@@ -492,7 +504,7 @@ calls, like the Rust apps. `programs/c/app/` holds its runtime and headers:
 errors and event numbers), `sver_app.h` (console, process, launch, display),
 `sver_window.h` (windows, controls, dialogs, menu bar), `sver_input.h` (key event
 decoding), `sver_draw.h` (draw list builder), `sver_file.h` (file calls) and
-`sver_net.h` (TCP socket calls).
+`sver_net.h` (TCP and TLS socket calls).
 - `include/sver_syscall.h` defines `sver_str`, a pointer and byte length.
 - `app_crt0.S` sets a 256 KiB stack in `.bss`, clears `.bss`, calls `main` and
 exits through system call 1 with the return value of `main`.
@@ -529,6 +541,19 @@ make -C programs/c/net-app
 mkdir -p /tmp/sver-c-apps
 ./target/release/sver app install --folder /tmp/sver-c-apps programs/c/net-app
 ./target/release/sver --folder /tmp/sver-c-apps --run net-app kernel/target/riscv32i-unknown-none-elf/release/kernel
+```
+
+The example `programs/c/tls-app/` uses TLS through the host network bridge. It
+connects to `example.com:443` with `sver_tls_open`, sends a `HEAD / HTTP/1.1`
+request and logs the response in a terminal. Its manifest asks for
+`perm=network`, so the first run shows the Allow/Deny prompt. Build and install
+it:
+
+```sh
+make -C programs/c/tls-app
+mkdir -p /tmp/sver-c-apps
+./target/release/sver app install --folder /tmp/sver-c-apps programs/c/tls-app
+./target/release/sver --folder /tmp/sver-c-apps --run tls-app kernel/target/riscv32i-unknown-none-elf/release/kernel
 ```
 
 The example `programs/c/mem-app/` grows and shrinks the process heap with the

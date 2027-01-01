@@ -1635,7 +1635,7 @@ impl Bus {
         let op = self.net_op;
         let args = self.net_args;
         match op {
-            net::op::OPEN => {
+            net::op::OPEN | net::op::TLS_OPEN => {
                 let host = match self.guest_net_host(args[0], args[1]) {
                     Ok(host) => host,
                     Err(error) => {
@@ -1650,7 +1650,12 @@ impl Bus {
                 if !self.gate_net() {
                     return;
                 }
-                self.net_result = match self.net.as_mut().unwrap().open(&host, args[2] as u16) {
+                let result = if op == net::op::TLS_OPEN {
+                    self.net.as_mut().unwrap().open_tls(&host, args[2] as u16)
+                } else {
+                    self.net.as_mut().unwrap().open(&host, args[2] as u16)
+                };
+                self.net_result = match result {
                     Ok(handle) => handle,
                     Err(error) => net_error(error),
                 };

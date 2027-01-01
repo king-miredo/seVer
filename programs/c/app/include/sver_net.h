@@ -1,4 +1,5 @@
-/* seVer network syscalls for C desktop apps: plain TCP through the host. */
+/* seVer network syscalls for C desktop apps: plain TCP and TLS through the
+   host. */
 #ifndef SVER_NET_H
 #define SVER_NET_H
 
@@ -22,6 +23,15 @@
    waits for the user's permission answer (call again), or an error. */
 static inline uint32_t sver_net_open(sver_str host, uint16_t port) {
     return sver_syscall(SVER_SYSCALL_NET_OPEN, (uint32_t)(uintptr_t)host.ptr, host.len,
+                        (uint32_t)port, 0u);
+}
+
+/* Open a TLS connection over TCP to host at port. The host does DNS, the TCP
+   connect, the TLS handshake, certificate check and SNI; use the plain socket
+   calls on the descriptor. Returns a socket descriptor, 0 when the host waits
+   for the user's permission answer (call again), or an error. */
+static inline uint32_t sver_tls_open(sver_str host, uint16_t port) {
+    return sver_syscall(SVER_SYSCALL_TLS_OPEN, (uint32_t)(uintptr_t)host.ptr, host.len,
                         (uint32_t)port, 0u);
 }
 

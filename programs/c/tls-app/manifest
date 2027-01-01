@@ -1,0 +1,4 @@
+name=C TLS
+entry=tls.elf
+category=network
+perm=network
