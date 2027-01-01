@@ -9,7 +9,7 @@ Status marks: `[x]` done, `[~]` in progress, `[ ]` not started.
 Milestone numbers are stable after a drop. Milestone 9 (Lua) was dropped on
 2026-12-24.
 
-## Current status (2026-12-31)
+## Current status (2027-01-01)
 
 - The more-thoughts plan from `moremorethoughts.txt` is in `THOUGHTS-PLAN.md`;
 your answers are recorded there. Step 1 is done: terminal input follow, the
@@ -234,8 +234,8 @@ Current order (agreed 2026-12-31; steps 31 and 12 are done):
 - [ ] 41. Caps Lock: seVer ignores the host Caps Lock state. Pass the host Caps Lock state with key input (or send host text input) so Caps Lock works for typed letters in text fields, text areas, terminals and dialogs, while Ctrl and Alt shortcuts keep their key meaning. Verified by runner tests and an Xvfb run (Caps Lock on and off in a text field and a terminal).
 - [ ] 42. Tab strip spacing: add a small gap between tabs and draw each tab as a separate item, so it is clear where one tab starts and the next ends; update tab layout, hit testing and clipping together. Verified by runner tests and an Xvfb run of Settings and LLM Chat.
 - [ ] 43. Own files folder always writable: change the write rule so an app can always read and write its own `apps/<id>/files/` folder without the `files` capability. Keep `files` for other volume paths and for apps that use a file dialog (they still list `files` in the manifest). Decide first whether the capability keeps the name `files` or becomes clearer (for example `all-files`); then update `DESIGN.md`, runner checks, Settings, manifests, headers and docs. Verified by runner tests and an Xvfb run (an app with no `files` capability writes its own files folder; another volume path and a file dialog still fail without it).
-- [ ] 44. LLM Chat icon: add a 16x16 SVI1 icon for `apps/llm` (`icon=icon.svi` in the manifest), in the same style as the USTM-1 Chat icon but with `LLM` in the speech bubble. Verified by the image build and an Xvfb run (launcher and `seVer` menu).
-- [ ] 45. USTM-1 Chat under Games: change the USTM-1 Chat manifest category from `tool` to `game`, so the launcher and `seVer` menu list it under Games (it is a toy). Verified by the C build, the image build and an Xvfb run.
+- [x] 44. LLM Chat icon: 16x16 SVI1 icon `apps/llm/icon.svi` (`icon=icon.svi` in the manifest), in the USTM-1 Chat speech-bubble style with `LLM` in the bubble (bubble widened by 1 px for the `M`). Verified by the image build and an Xvfb run (launcher and `seVer` menu under Network).
+- [x] 45. USTM-1 Chat under Games: USTM-1 Chat manifest category changed from `tool` to `game` (`programs/c/ustm-chat/manifest`), so the launcher and `seVer` menu list it under Games. Verified by the C build, the image build and an Xvfb run.
 
 Open notes (not scheduled as steps):
 

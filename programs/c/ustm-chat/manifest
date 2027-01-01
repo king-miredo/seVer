@@ -1,5 +1,5 @@
 name=USTM-1 Chat
 entry=ustm.elf
-category=tool
+category=game
 icon=icon.svi
 perm=clipboard

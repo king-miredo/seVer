@@ -1,4 +1,5 @@
 name=LLM Chat
 entry=llm.elf
 category=network
+icon=icon.svi
 perm=files,network
