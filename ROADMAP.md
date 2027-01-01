@@ -48,15 +48,22 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
   after step 16 is in progress: the page-table core, 16 MiB user image,
   1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C and Rust
   heap allocators are done; the memory work is complete. Plan step 7 (window menu and zoom) is
-  deferred. Plan step 13 (Archaic browser port) is done. Then come steps 25-30
-  (small fixes and Archaic issues), step 31 (TLS socket bridge), steps 17/18
-  (C runtime and RVC), steps 20-24 (sll), steps 32/33 (porting layer), steps
-  34-39 (Rust web browser), steps 11 and 19 (speed).
+  deferred. Plan step 13 (Archaic browser port) is done. Remaining order agreed
+  2026-12-31: step 31 (TLS socket bridge), step 12 (LLM client app), steps 17
+  and 32 (shared C runtime, then C porting layer), steps 34-39 (Rust web
+  browser), steps 26-30 (small fixes and Archaic issues), step 33 (C++ porting
+  layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll), then step 11
+  (BASIC).
 - Browser and porting plan recorded 2026-12-31: a native Rust browser (`web`,
   no JS, minimal CSS), HTTPS/TLS in the host bridge exposed as `tls_open`,
   Archaic stays as the full browser, a source-level C and C++ porting layer,
   and italic text by manual font skew. Details are in `DESIGN.md`; plan steps
   31-39 are at the end of the agreed plan order.
+- Remaining plan order agreed 2026-12-31: TLS bridge (31), LLM client (12),
+  shared C runtime (17) and C porting layer (32), Rust web browser (34-39),
+  small fixes (26-30), C++ porting layer (33), RVC and speed (18-19), sll
+  (20-24), BASIC (11). Details are in the agreed plan order below. No step
+  numbers change.
 - Plan added 2026-12-28 after the USTM-1 port: steps 14-19 cover host redraw
   while an app is busy, USTM-1 Chat polish, user memory on demand, a shared C
   runtime, compressed instructions (RVC) and a speed pass. `build-all-image.sh`
@@ -159,14 +166,29 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
 - [x] 10. Capabilities in the host bridge: manifest `perm`, `permissions` file, `ERR_DENIED`, first-launch Allow/Deny dialog, trusted stock ids, request header app index, `FILE_APP` register at `0x1000_0520`, Settings Apps page. Verified by runner, ABI and VM tests, C build, kernel and app builds, image build, and Xvfb runs (prompt Allow/Deny, Settings Allow/Deny, stored Deny on next launch).
 - There is no Alt+Tab (by choice).
 
-## Agreed plan order (2026-12-27, updated 2026-12-30)
+## Agreed plan order (2026-12-27, updated 2026-12-31)
 
 Order agreed with the user after item 7. Each step is its own unit. Design
 details stay in `DESIGN.md`; sll language details stay in `SLL-DESIGN.md`.
 Priority order agreed 2026-12-28: plan steps 14, 15, 9, 10, 16, 17/18, 11-13
 and 19. On 2026-12-29, sll steps 20-24 were added between step 18 and step 11.
-On 2026-12-30, steps 25-30 were added from the user's notes.
-Step 7 stays deferred. Step numbers do not change.
+On 2026-12-30, steps 25-30 were added from the user's notes. On 2026-12-31,
+the remaining order was agreed as listed below. Step 7 stays deferred. Step
+numbers do not change.
+
+Current order (agreed 2026-12-31):
+
+1. Step 31: TLS socket bridge.
+2. Step 12: OpenAI-compatible LLM client app.
+3. Step 17: shared C app runtime and build support.
+4. Step 32: C porting layer.
+5. Steps 34-39: Rust web browser: shell, HTTP and HTML, navigation and forms,
+   minimal CSS and text styles, images, comfort and size pass.
+6. Steps 26-30: small fixes and Archaic issues.
+7. Step 33: C++ porting layer.
+8. Steps 18 and 19: RVC, then speed pass.
+9. Steps 20-24: sll.
+10. Step 11: BASIC interpreter (after sll step 20).
 
 - [x] 1. Launcher key: launcher moved from Super to F1. F1 belongs to the host; seVer no longer grabs Super. Verified by runner tests and Xvfb (F1 opens and closes the launcher, Super does not open it).
 - [x] 2. Docs trim: `ROADMAP.md` keeps one-line items, `DESIGN.md` keeps current rules, `MEMORY.md` keeps facts that still guide work, `AGENTS.md` has a short repo map and command list. App ideas moved to `IDEAS.md`. Docs only.
@@ -228,4 +250,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: the small steps 26-30 (buttons on release, key repeat, single-instance flag, Archaic menu lines and horizontal scroll, Archaic long pages), then step 31 (TLS socket bridge, which unblocks step 12), steps 17/18 (shared C runtime, then RVC), steps 20-24 (sll), steps 32/33 (porting layer), steps 34-39 (Rust web browser), steps 11 and 19. The OpenAI-compatible LLM client app (step 12) follows the TLS bridge. Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: step 31 (TLS socket bridge). Then come step 12 (LLM client app), steps 17 and 32 (shared C runtime, then C porting layer), steps 34-39 (Rust web browser), steps 26-30 (small fixes and Archaic issues), step 33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll) and step 11 (BASIC). Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
