@@ -117,10 +117,13 @@ bridge operation, capability or host HTTP helper.
      or `n_ctx` (llama-server, one model).
   2. `GET /props?model=<id>`: the same fields (llama-server router mode,
      which forwards the call to that model's own instance).
-  3. The `/v1/models` row for the model: a `context_length` field (OpenRouter
-     and others) or, in router mode, `--ctx-size` in `status.args` (also
-     `-c`, `-ctx`, `--ctx_size`).
+  3. The `/v1/models` row for the model: in router mode, `--ctx-size` in
+     `status.args` (also `-c`, `-ctx`, `--ctx_size`), then a `context_length`
+     field (OpenRouter and others). The launch args come first because
+     `context_length` is the model's maximum, not the running window.
   4. `GET /api/v0/models/<id>`: `loaded_context_length` (LM Studio).
+  Probes use a 5 s timeout, because `/props?model=<id>` can make a router
+  load the model before it answers.
   The server root is the base URL without a trailing `/v1` path, so
   `http://127.0.0.1:9931/v1` probes `http://127.0.0.1:9931/props`. A probe
   that fails or returns no number is skipped; the app does not guess a

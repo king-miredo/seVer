@@ -48,7 +48,7 @@ const MAX_NONSTREAM_BODY: usize = 128 * 1024;
 const MAX_HISTORY_MSGS: usize = 512;
 const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 const MAX_REQUEST: usize = 3 * 1024 * 1024;
-const PROBE_TIMEOUT_MS: u32 = 2000;
+const PROBE_TIMEOUT_MS: u32 = 5000;
 const CTX_WARN_PCT: u32 = 85;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -414,10 +414,12 @@ impl App {
             return;
         }
         if let Some(info) = self.models.iter().find(|item| item.id == self.model) {
-            let count = if info.context_length > 0 {
-                info.context_length
-            } else {
+            // Router launch args are the running window. `context_length` is
+            // the model's maximum, which can be much larger.
+            let count = if info.ctx_args > 0 {
                 info.ctx_args
+            } else {
+                info.context_length
             };
             if count > 0 {
                 self.ctx_server = count;
