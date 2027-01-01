@@ -1,9 +1,11 @@
 //! LLM Chat: an OpenAI-compatible chat client for seVer.
 //!
-//! One terminal control shows the transcript and takes input. A bottom strip
-//! shows the model, the server host and the context use. Commands change the
-//! server URL, model and API key; the config file is
-//! `apps/llm/files/config`.
+//! One window with three pages behind a shared tab strip: Chat (the
+//! terminal), System (the system prompt) and Model (the model picker). A menu
+//! bar and slash commands run the same actions. A bottom strip shows the
+//! model, the server host, pending attachments and the context use. Config is
+//! `apps/llm/files/config`, the prompt is `apps/llm/files/system` and saved
+//! conversations are JSON files in `apps/llm/files/chats`.
 
 #![no_std]
 #![no_main]
@@ -24,22 +26,46 @@ use sver_sdk::abi::input::{event_code, event_flags, key_code, key_flag};
 use sver_sdk::abi::net::state;
 use sver_sdk::abi::syscall::{self, ERR_DENIED, is_error};
 use sver_sdk::abi::ui::anchor;
-use sver_sdk::abi::ui::control_kind::TERMINAL;
-use sver_sdk::abi::ui::{TERMINAL_LINE_MAX, terminal_mode};
+use sver_sdk::abi::ui::control_kind::{BUTTON, LIST, TAB, TERMINAL, TEXT_AREA};
+use sver_sdk::abi::ui::{CONTROL_TEXT_MAX, LIST_ITEMS_MAX, TERMINAL_LINE_MAX, terminal_mode};
 use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
 const WIN_W: u16 = 480;
-const WIN_H: u16 = 320;
+const WIN_H: u16 = 300;
 const MIN_W: u16 = 380;
 const MIN_H: u16 = 200;
+const PAGE_Y: u16 = 32;
 const TERM_ID: u32 = 1;
+const TABS_ID: u32 = 100;
+const SYSTEM_TEXT_ID: u32 = 201;
+const SYSTEM_SAVE_ID: u32 = 202;
+const SYSTEM_CLEAR_ID: u32 = 203;
+const MODEL_LIST_ID: u32 = 301;
+const MODEL_REFRESH_ID: u32 = 302;
 const STATUS_H: u16 = 38;
 const CONFIG_PATH: &[u8] = b"apps/llm/files/config";
 const CONFIG_DIR: &[u8] = b"apps/llm/files";
 const CONFIG_MAX: usize = 512;
+const SYSTEM_PATH: &[u8] = b"apps/llm/files/system";
+const APP_DIR: &[u8] = b"apps/llm";
+const CHATS_DIR: &[u8] = b"apps/llm/files/chats";
 const DEFAULT_URL: &str = "http://127.0.0.1:9931/v1";
+
+const MENU_NEW: u32 = 1;
+const MENU_OPEN: u32 = 2;
+const MENU_SAVE: u32 = 3;
+const MENU_SAVE_AS: u32 = 4;
+const MENU_QUIT: u32 = 5;
+const MENU_SYSTEM: u32 = 10;
+const MENU_ATTACH: u32 = 11;
+const MENU_CLEAR_ATTACH: u32 = 12;
+const MENU_RETRY: u32 = 13;
+const MENU_REASONING: u32 = 14;
+const MENU_CHOOSE_MODEL: u32 = 20;
+const MENU_REFRESH_MODELS: u32 = 21;
+const MENU_COMMANDS: u32 = 30;
 
 const IO_BUF: usize = 4096;
 const MAX_JSON_BODY: usize = 1024 * 1024;
@@ -50,6 +76,81 @@ const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 const MAX_REQUEST: usize = 3 * 1024 * 1024;
 const PROBE_TIMEOUT_MS: u32 = 5000;
 const CTX_WARN_PCT: u32 = 85;
+const SYSTEM_MAX: usize = 8192;
+const ATTACH_FILE_MAX: usize = 32 * 1024;
+const ATTACH_TOTAL_MAX: usize = 64 * 1024;
+const ATTACH_MAX_FILES: usize = 4;
+const CONVERSATION_READ_MAX: usize = 8 * 1024 * 1024;
+const LIST_ROW_H: u32 = 16;
+const PATH_MAX: usize = 256;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Chat,
+    System,
+    Model,
+}
+
+impl Page {
+    fn title(self) -> &'static [u8] {
+        match self {
+            Page::Chat => b"Chat",
+            Page::System => b"System",
+            Page::Model => b"Model",
+        }
+    }
+
+    fn id(self) -> u32 {
+        match self {
+            Page::Chat => 1,
+            Page::System => 2,
+            Page::Model => 3,
+        }
+    }
+
+    fn from_id(id: u32) -> Option<Page> {
+        match id {
+            1 => Some(Page::Chat),
+            2 => Some(Page::System),
+            3 => Some(Page::Model),
+            _ => None,
+        }
+    }
+
+    fn main_control(self) -> u32 {
+        match self {
+            Page::Chat => TERM_ID,
+            Page::System => SYSTEM_TEXT_ID,
+            Page::Model => MODEL_LIST_ID,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FileAction {
+    None,
+    Attach,
+    Open,
+    Save,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ConfirmAction {
+    None,
+    New,
+    Open,
+}
+
+struct Attachment {
+    path: String,
+    text: String,
+}
+
+enum ReadError {
+    NotFound,
+    TooLarge,
+    Failed,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
@@ -119,6 +220,17 @@ struct App {
     stream_options: bool,
     show_reasoning: bool,
     config_ok: bool,
+    page: Page,
+    system_prompt: String,
+    attachments: Vec<Attachment>,
+    current_path: Option<String>,
+    file_action: FileAction,
+    confirm_action: ConfirmAction,
+    prompt_shown: bool,
+    model_selected: usize,
+    model_select_pending: Option<usize>,
+    model_mouse_after_select: bool,
+    mouse_left_was_down: bool,
 }
 
 impl App {
@@ -146,6 +258,17 @@ impl App {
             stream_options: true,
             show_reasoning: true,
             config_ok: false,
+            page: Page::Chat,
+            system_prompt: String::new(),
+            attachments: Vec::new(),
+            current_path: None,
+            file_action: FileAction::None,
+            confirm_action: ConfirmAction::None,
+            prompt_shown: false,
+            model_selected: 0,
+            model_select_pending: None,
+            model_mouse_after_select: false,
+            mouse_left_was_down: false,
         }
     }
 
@@ -200,7 +323,16 @@ impl App {
             Some(url) => format!("{}:{}", url.host, url.port),
             None => String::from("bad URL"),
         };
-        let second = format!("{}  {}", host, self.context_text());
+        let second = if self.attachments.is_empty() {
+            format!("{}  {}", host, self.context_text())
+        } else {
+            format!(
+                "+{} files  {}  {}",
+                self.attachments.len(),
+                host,
+                self.context_text()
+            )
+        };
         let second = truncate_cells(&second, cells);
         let Some(list) = self.list.as_mut() else {
             return;
@@ -364,6 +496,9 @@ impl App {
             (total, false)
         } else {
             let mut total = 0u32;
+            if !self.system_prompt.is_empty() {
+                total = total.saturating_add(estimate_message(Role::User, &self.system_prompt));
+            }
             for message in &self.history {
                 total = total.saturating_add(estimate_message(message.role, &message.content));
             }
@@ -464,6 +599,16 @@ impl App {
                         && event_code(word) == key_code::ESCAPE
                     {
                         return Err(Stop::Cancelled);
+                    }
+                }
+                Ok(Some(Event::Page { page, .. })) => {
+                    if let Some(page) = Page::from_id(page) {
+                        self.on_page_changed(page);
+                    }
+                }
+                Ok(Some(Event::Menu { id })) => {
+                    if id == MENU_QUIT {
+                        syscall::exit(0);
                     }
                 }
                 Ok(Some(_)) => {}
@@ -675,6 +820,7 @@ impl App {
             .http_collect("GET", &path, None, MAX_JSON_BODY, 0)
             .map_err(Stop::text)?;
         self.models = http::parse_models(&collected.body).map_err(|e| String::from(e))?;
+        self.refill_model_list();
         Ok(())
     }
 
@@ -691,6 +837,12 @@ impl App {
         json::escape_into(&self.model, &mut out);
         out.push_str("\",\"messages\":[");
         let mut first = true;
+        if !self.system_prompt.is_empty() {
+            out.push_str("{\"role\":\"system\",\"content\":\"");
+            json::escape_into(&self.system_prompt, &mut out);
+            out.push_str("\"}");
+            first = false;
+        }
         for message in &self.history {
             if !first {
                 out.push(',');
@@ -943,14 +1095,14 @@ impl App {
         self.chat_stream(url, &body)
     }
 
-    fn send_chat(&mut self, user_text: &str) {
+    fn send_chat(&mut self, user_text: &str) -> bool {
         let Some(url) = self.url.clone() else {
             self.line("[error: bad URL; use /url <base>]");
-            return;
+            return false;
         };
         if self.model.is_empty() {
             self.line("[error: no model; use /models and /model <id>]");
-            return;
+            return false;
         }
         let limit = self.context_limit();
         if limit > 0 {
@@ -961,9 +1113,10 @@ impl App {
                     fmt_tokens(total),
                     fmt_tokens(limit)
                 ));
-                return;
+                return false;
             }
         }
+        let mut sent_ok = false;
         self.busy = true;
         self.show_status();
         let mut result = self.run_turn(&url, user_text);
@@ -975,6 +1128,8 @@ impl App {
         }
         match result {
             Ok(chat) => {
+                sent_ok = true;
+                self.attachments.clear();
                 self.write("\n\n");
                 self.history.push(Message {
                     role: Role::User,
@@ -1026,6 +1181,7 @@ impl App {
         }
         self.busy = false;
         self.show_status();
+        sent_ok
     }
 
     // ---- commands -------------------------------------------------------
@@ -1034,8 +1190,14 @@ impl App {
         let lines = [
             "Commands:",
             "  /help                  show this list",
-            "  /models                list server models",
-            "  /model [id]            show or set the model",
+            "  /models                show the model page",
+            "  /model [N|id]          model page, pick row N or set a name",
+            "  /system [clear|<text>] show the prompt page or set the prompt",
+            "  /attach <path>         attach a text file to the next message",
+            "  /attachments           list pending attachments",
+            "  /detach [N]            drop one or all pending attachments",
+            "  /save [path]           save the conversation",
+            "  /load <path>           load a conversation",
             "  /url [base]            show or set the server URL",
             "  /key [key]             set or clear the API key",
             "  /ctx [N|auto|refresh]  show or set the context window",
@@ -1083,38 +1245,47 @@ impl App {
         }
     }
 
-    fn cmd_models(&mut self) {
+    fn open_model_page(&mut self) {
         if self.fetch_and_report_models() {
-            let count = self.models.len();
-            self.line(&format!("Models ({}):", count));
-            for item in self.models.iter().take(64) {
-                let marker = if item.id == self.model { "* " } else { "  " };
-                self.line(&format!("{}{}", marker, sanitize(&item.id)));
-            }
-            if count > 64 {
-                self.line(&format!("  ... and {} more", count - 64));
-            }
             self.refresh_ctx_limit(false);
+            self.show_page(Page::Model);
+        } else {
             self.show_status();
         }
     }
 
+    fn cmd_models(&mut self) {
+        self.open_model_page();
+    }
+
     fn cmd_model(&mut self, rest: &str) {
         if rest.is_empty() {
-            let name = if self.model.is_empty() {
-                "(none)"
-            } else {
-                self.model.as_str()
-            };
-            self.line(&format!("[model: {}]", name));
+            self.open_model_page();
             return;
         }
-        self.model = String::from(rest);
-        let saved = self.save_config();
-        self.line(&format!("[model set to {}]", sanitize(&self.model)));
-        self.report_save(saved);
-        self.refresh_ctx_limit(true);
-        self.show_status();
+        if rest.chars().all(|c| c.is_ascii_digit()) {
+            let value: u32 = match rest.parse() {
+                Ok(value) => value,
+                Err(_) => {
+                    self.line("[no model at that row]");
+                    return;
+                }
+            };
+            if value == 0 {
+                self.line("[cancelled]");
+                return;
+            }
+            let index = (value - 1) as usize;
+            let count = self.models.len().min(LIST_ITEMS_MAX);
+            if index >= count {
+                self.line(&format!("[no model at row {}]", value));
+                return;
+            }
+            let id = self.models[index].id.clone();
+            self.apply_model(&id);
+            return;
+        }
+        self.apply_model(rest);
     }
 
     fn cmd_url(&mut self, rest: &str) {
@@ -1170,12 +1341,14 @@ impl App {
             "on" | "yes" | "1" | "true" => {
                 self.show_reasoning = true;
                 let saved = self.save_config();
+                self.update_menubar();
                 self.line("[reasoning on]");
                 self.report_save(saved);
             }
             "off" | "no" | "0" | "false" => {
                 self.show_reasoning = false;
                 let saved = self.save_config();
+                self.update_menubar();
                 self.line("[reasoning off]");
                 self.report_save(saved);
             }
@@ -1246,6 +1419,771 @@ impl App {
         }
     }
 
+    // ---- prompt, pages and menu ----------------------------------------
+
+    fn break_prompt(&mut self) {
+        if self.prompt_shown {
+            self.write("\n");
+            self.prompt_shown = false;
+        }
+    }
+
+    fn restore_prompt(&mut self) {
+        if !self.prompt_shown {
+            self.write("User: ");
+            self.prompt_shown = true;
+        }
+    }
+
+    fn focus_page(&self, page: Page) {
+        let _ = self.win().control_focus(page.main_control());
+    }
+
+    fn on_page_changed(&mut self, page: Page) {
+        self.page = page;
+        self.focus_page(page);
+        self.show_status();
+    }
+
+    fn show_page(&mut self, page: Page) {
+        let _ = self.win().page_set(page.id());
+        self.on_page_changed(page);
+    }
+
+    fn update_menubar(&self) {
+        let mut buf = [0u8; 512];
+        let len = build_menubar(&mut buf, self.show_reasoning);
+        let _ = self.win().set_menubar(&buf[..len]);
+    }
+
+    fn dialog_busy(&self) -> bool {
+        self.file_action != FileAction::None || self.confirm_action != ConfirmAction::None
+    }
+
+    // ---- model page -----------------------------------------------------
+
+    fn refill_model_list(&mut self) {
+        let window = self.win();
+        let _ = window.control_list_clear(MODEL_LIST_ID);
+        let count = self.models.len().min(LIST_ITEMS_MAX);
+        for index in 0..count {
+            let mut text = String::new();
+            if self.models[index].id == self.model {
+                text.push_str("* ");
+            } else {
+                text.push_str("  ");
+            }
+            text.push_str(&sanitize(&self.models[index].id));
+            let bytes = truncate_utf8(&text, CONTROL_TEXT_MAX);
+            if window.control_list_add(MODEL_LIST_ID, bytes).is_err() {
+                break;
+            }
+        }
+        self.model_selected = 0;
+        self.model_select_pending = None;
+        self.model_mouse_after_select = false;
+    }
+
+    fn apply_model(&mut self, name: &str) {
+        self.model = String::from(name);
+        let saved = self.save_config();
+        self.line(&format!("[model set to {}]", sanitize(&self.model)));
+        self.report_save(saved);
+        self.refresh_ctx_limit(true);
+        self.refill_model_list();
+        self.show_status();
+    }
+
+    fn pick_model_index(&mut self, index: usize) {
+        let count = self.models.len().min(LIST_ITEMS_MAX);
+        if index >= count {
+            return;
+        }
+        let id = self.models[index].id.clone();
+        self.break_prompt();
+        self.apply_model(&id);
+        self.restore_prompt();
+        self.show_page(Page::Chat);
+    }
+
+    fn model_list_rect(&self) -> (i32, i32, u32, u32) {
+        let bottom = self.win_h.saturating_sub(STATUS_H as u32 + 4);
+        let bar_y = bottom.saturating_sub(20);
+        let h = bar_y.saturating_sub(4).saturating_sub(PAGE_Y as u32);
+        (8, PAGE_Y as i32, self.win_w.saturating_sub(16), h)
+    }
+
+    /// A click on the row that is already selected sends no select event.
+    /// When the list is short enough not to scroll, pick it from the click.
+    fn try_pick_selected_click(&mut self, x: i32, y: i32) {
+        let count = self.models.len().min(LIST_ITEMS_MAX);
+        if count == 0 || self.model_selected >= count {
+            return;
+        }
+        let (lx, ly, lw, lh) = self.model_list_rect();
+        if x < lx || x >= lx + lw as i32 || y < ly || y >= ly + lh as i32 {
+            return;
+        }
+        let visible = (lh.saturating_sub(2) / LIST_ROW_H).max(1) as usize;
+        if count > visible {
+            return;
+        }
+        let row = ((y - ly - 1).max(0) as u32 / LIST_ROW_H) as usize;
+        if row >= count {
+            return;
+        }
+        let index = self.model_selected;
+        self.pick_model_index(index);
+    }
+
+    fn handle_press(&mut self, control: u32) {
+        match control {
+            SYSTEM_SAVE_ID => {
+                if self.page == Page::System {
+                    self.break_prompt();
+                    self.save_system_prompt();
+                    self.restore_prompt();
+                }
+            }
+            SYSTEM_CLEAR_ID => {
+                if self.page == Page::System {
+                    let _ = self.win().control_set_text(SYSTEM_TEXT_ID, b"");
+                    self.show_status();
+                }
+            }
+            MODEL_REFRESH_ID => {
+                if self.page == Page::Model {
+                    if self.fetch_and_report_models() {
+                        self.refresh_ctx_limit(false);
+                    }
+                    self.show_status();
+                }
+            }
+            MODEL_LIST_ID => {
+                if self.page == Page::Model {
+                    let index = self.model_selected;
+                    self.pick_model_index(index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- system page ----------------------------------------------------
+
+    fn load_system_prompt(&mut self) {
+        self.system_prompt.clear();
+        if let Ok(bytes) = read_file_limited(SYSTEM_PATH, SYSTEM_MAX) {
+            if let Ok(text) = core::str::from_utf8(&bytes) {
+                self.system_prompt = String::from(text);
+            }
+        }
+    }
+
+    fn write_system_prompt(&self, text: &str) -> Result<(), String> {
+        if text.len() > SYSTEM_MAX {
+            return Err(String::from("system prompt too long"));
+        }
+        let _ = syscall::file_mkdir(CONFIG_DIR);
+        write_file(SYSTEM_PATH, text.as_bytes())
+    }
+
+    fn read_editor_text(&self) -> Option<String> {
+        let mut buf = vec![0u8; SYSTEM_MAX];
+        let count = self.win().control_get_text(SYSTEM_TEXT_ID, &mut buf).ok()?;
+        let count = count.min(SYSTEM_MAX);
+        Some(String::from_utf8_lossy(&buf[..count]).into_owned())
+    }
+
+    fn apply_system_prompt(&mut self, text: String) {
+        if self.system_prompt != text {
+            self.ctx_prompt_tokens = 0;
+            self.ctx_prompt_msgs = 0;
+            self.system_prompt = text;
+        }
+    }
+
+    fn save_system_prompt(&mut self) {
+        let Some(text) = self.read_editor_text() else {
+            self.line("[system prompt: read failed]");
+            return;
+        };
+        match self.write_system_prompt(&text) {
+            Ok(()) => {
+                self.apply_system_prompt(text);
+                self.line("[system prompt saved]");
+            }
+            Err(error) => self.line(&format!("[not saved: {}]", error)),
+        }
+        self.show_status();
+    }
+
+    fn cmd_system(&mut self, rest: &str) {
+        let rest = rest.trim();
+        if rest.is_empty() {
+            self.show_page(Page::System);
+            return;
+        }
+        if rest == "clear" {
+            match self.write_system_prompt("") {
+                Ok(()) => {
+                    self.apply_system_prompt(String::new());
+                    let _ = self.win().control_set_text(SYSTEM_TEXT_ID, b"");
+                    self.line("[system prompt cleared]");
+                }
+                Err(error) => self.line(&format!("[not saved: {}]", error)),
+            }
+            self.show_status();
+            return;
+        }
+        match self.write_system_prompt(rest) {
+            Ok(()) => {
+                self.apply_system_prompt(String::from(rest));
+                let _ = self
+                    .win()
+                    .control_set_text(SYSTEM_TEXT_ID, self.system_prompt.as_bytes());
+                self.line("[system prompt set]");
+            }
+            Err(error) => self.line(&format!("[not saved: {}]", error)),
+        }
+        self.show_status();
+    }
+
+    // ---- attachments ----------------------------------------------------
+
+    fn attachments_total(&self) -> usize {
+        let mut total = 0usize;
+        for file in &self.attachments {
+            total += file.text.len();
+        }
+        total
+    }
+
+    fn attach_path(&mut self, path: &str) {
+        let clean_path = sanitize(path);
+        if self.attachments.len() >= ATTACH_MAX_FILES {
+            self.line(&format!(
+                "[attach failed: {} - max {} files]",
+                clean_path, ATTACH_MAX_FILES
+            ));
+            return;
+        }
+        let bytes = match read_file_limited(path.as_bytes(), ATTACH_FILE_MAX) {
+            Ok(bytes) => bytes,
+            Err(ReadError::TooLarge) => {
+                self.line(&format!(
+                    "[attach failed: {} is too large (max 32 KiB)]",
+                    clean_path
+                ));
+                return;
+            }
+            Err(ReadError::NotFound) => {
+                self.line(&format!("[attach failed: {} not found]", clean_path));
+                return;
+            }
+            Err(ReadError::Failed) => {
+                self.line(&format!("[attach failed: cannot read {}]", clean_path));
+                return;
+            }
+        };
+        if bytes.contains(&0) {
+            self.line(&format!(
+                "[attach failed: {} is not a text file]",
+                clean_path
+            ));
+            return;
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                self.line(&format!(
+                    "[attach failed: {} is not valid UTF-8]",
+                    clean_path
+                ));
+                return;
+            }
+        };
+        if self.attachments_total() + text.len() > ATTACH_TOTAL_MAX {
+            self.line(&format!(
+                "[attach failed: {} - attachments over 64 KiB]",
+                clean_path
+            ));
+            return;
+        }
+        let size = text.len();
+        self.attachments.push(Attachment {
+            path: String::from(path),
+            text,
+        });
+        self.line(&format!("[attached: {} ({} bytes)]", clean_path, size));
+        self.show_status();
+    }
+
+    fn combine_message(&self, typed: &str) -> String {
+        if self.attachments.is_empty() {
+            return String::from(typed);
+        }
+        let mut out = String::new();
+        for file in &self.attachments {
+            out.push_str("[Attached file: ");
+            out.push_str(&file.path);
+            out.push_str("]\n");
+            out.push_str(&file.text);
+            if !file.text.is_empty() && !file.text.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("[End of attached file]\n");
+        }
+        out.push_str(typed);
+        out
+    }
+
+    fn cmd_attach(&mut self, rest: &str) {
+        let path = rest.trim();
+        if path.is_empty() {
+            self.line("[usage: /attach <path>]");
+            return;
+        }
+        self.attach_path(path);
+    }
+
+    fn cmd_attachments(&mut self) {
+        if self.attachments.is_empty() {
+            self.line("[no attachments]");
+            return;
+        }
+        let count = self.attachments.len();
+        let total = self.attachments_total();
+        self.line(&format!("[attachments: {} files, {} bytes]", count, total));
+        for (index, file) in self.attachments.iter().enumerate() {
+            self.line(&format!(
+                "  {}. {} ({} bytes)",
+                index + 1,
+                sanitize(&file.path),
+                file.text.len()
+            ));
+        }
+    }
+
+    fn cmd_detach(&mut self, rest: &str) {
+        let arg = rest.trim();
+        if arg.is_empty() {
+            if self.attachments.is_empty() {
+                self.line("[no attachments]");
+            } else {
+                let count = self.attachments.len();
+                self.attachments.clear();
+                self.line(&format!("[detached {} files]", count));
+            }
+            self.show_status();
+            return;
+        }
+        let Ok(number) = arg.parse::<u32>() else {
+            self.line("[usage: /detach [N]]");
+            return;
+        };
+        if number == 0 || number as usize > self.attachments.len() {
+            self.line(&format!("[no attachment {}]", number));
+            return;
+        }
+        let file = self.attachments.remove(number as usize - 1);
+        self.line(&format!("[detached: {}]", sanitize(&file.path)));
+        self.show_status();
+    }
+
+    // ---- conversations --------------------------------------------------
+
+    fn update_title(&self) {
+        let title = match &self.current_path {
+            Some(path) => {
+                let name = path.rsplit('/').next().unwrap_or(path.as_str());
+                format!("LLM Chat - {}", name)
+            }
+            None => String::from("LLM Chat"),
+        };
+        let bytes = truncate_utf8(&title, 31);
+        let _ = self.win().set_title(bytes);
+    }
+
+    fn clear_conversation_state(&mut self) {
+        self.history.clear();
+        self.last_user = None;
+        self.last_turn_in_history = false;
+        self.ctx_prompt_tokens = 0;
+        self.ctx_prompt_msgs = 0;
+        self.current_path = None;
+        self.update_title();
+        let _ = syscall::terminal_write(self.win().handle(), TERM_ID, b"", terminal_mode::CLEAR);
+        self.prompt_shown = false;
+        self.line("[conversation cleared]");
+    }
+
+    fn cmd_reset(&mut self) {
+        self.clear_conversation_state();
+        self.show_status();
+    }
+
+    fn new_conversation_action(&mut self) {
+        self.show_page(Page::Chat);
+        self.clear_conversation_state();
+        self.write("User: ");
+        self.prompt_shown = true;
+        self.show_status();
+    }
+
+    fn build_conversation_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\"version\":1,\"messages\":[");
+        let mut first = true;
+        for message in &self.history {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str("{\"role\":\"");
+            out.push_str(message.role.name());
+            out.push_str("\",\"content\":\"");
+            json::escape_into(&message.content, &mut out);
+            out.push_str("\"}");
+        }
+        out.push_str("]}");
+        out
+    }
+
+    fn save_conversation_to(&mut self, path: &str) -> Result<(), String> {
+        let text = self.build_conversation_json();
+        write_file(path.as_bytes(), text.as_bytes())?;
+        self.current_path = Some(String::from(path));
+        self.update_title();
+        self.line(&format!("[saved: {}]", sanitize(path)));
+        Ok(())
+    }
+
+    fn load_conversation(&mut self, path: &str) -> Result<(), String> {
+        let bytes = match read_file_limited(path.as_bytes(), CONVERSATION_READ_MAX) {
+            Ok(bytes) => bytes,
+            Err(ReadError::NotFound) => return Err(String::from("file not found")),
+            Err(ReadError::TooLarge) => return Err(String::from("file too large (max 8 MiB)")),
+            Err(ReadError::Failed) => return Err(String::from("read failed")),
+        };
+        let history = parse_conversation(&bytes).map_err(|error| String::from(error))?;
+        self.history = history;
+        self.last_user = None;
+        self.last_turn_in_history = false;
+        self.ctx_prompt_tokens = 0;
+        self.ctx_prompt_msgs = 0;
+        let _ = syscall::terminal_write(self.win().handle(), TERM_ID, b"", terminal_mode::CLEAR);
+        self.prompt_shown = false;
+        let mut transcript = String::new();
+        for message in &self.history {
+            transcript.push_str(match message.role {
+                Role::User => "User: ",
+                Role::Assistant => "Assistant: ",
+            });
+            transcript.push_str(&sanitize(&message.content));
+            transcript.push('\n');
+        }
+        if !transcript.is_empty() {
+            self.write(&transcript);
+        }
+        self.current_path = Some(String::from(path));
+        self.update_title();
+        Ok(())
+    }
+
+    fn begin_file_dialog(&mut self, action: FileAction) {
+        if self.file_action != FileAction::None || self.confirm_action != ConfirmAction::None {
+            return;
+        }
+        let (kind, title, start): (u32, &[u8], &[u8]) = match action {
+            FileAction::Attach => (syscall::FILE_DIALOG_OPEN, b"Attach file", APP_DIR),
+            FileAction::Open => (syscall::FILE_DIALOG_OPEN, b"Open conversation", CHATS_DIR),
+            FileAction::Save => (syscall::FILE_DIALOG_SAVE, b"Save conversation", CHATS_DIR),
+            FileAction::None => return,
+        };
+        if action != FileAction::Attach {
+            let _ = syscall::file_mkdir(CHATS_DIR);
+        }
+        if self.win().file_dialog(kind, title, start).is_ok() {
+            self.file_action = action;
+        } else {
+            self.break_prompt();
+            self.line("[dialog failed]");
+            self.restore_prompt();
+        }
+    }
+
+    fn begin_open_conversation(&mut self) {
+        let _ = syscall::file_mkdir(CHATS_DIR);
+        self.begin_file_dialog(FileAction::Open);
+    }
+
+    fn handle_file_dialog(&mut self, chosen: bool) {
+        let action = self.file_action;
+        self.file_action = FileAction::None;
+        if action == FileAction::None {
+            return;
+        }
+        if !chosen {
+            if action == FileAction::Attach {
+                self.show_page(Page::Chat);
+            }
+            return;
+        }
+        let mut buf = [0u8; PATH_MAX];
+        let count = match self.win().file_dialog_path(&mut buf) {
+            Ok(count) if count > 0 && count < PATH_MAX => count,
+            _ => {
+                self.break_prompt();
+                self.line("[path failed]");
+                self.restore_prompt();
+                return;
+            }
+        };
+        let path = String::from_utf8_lossy(&buf[..count]).into_owned();
+        match action {
+            FileAction::Attach => {
+                self.show_page(Page::Chat);
+                self.break_prompt();
+                self.attach_path(&path);
+                self.restore_prompt();
+            }
+            FileAction::Open => match self.load_conversation(&path) {
+                Ok(()) => {
+                    self.show_page(Page::Chat);
+                    self.write("User: ");
+                    self.prompt_shown = true;
+                    self.show_status();
+                }
+                Err(error) => {
+                    self.break_prompt();
+                    self.line(&format!("[load failed: {}]", error));
+                    self.restore_prompt();
+                }
+            },
+            FileAction::Save => {
+                if self.history.is_empty() {
+                    self.break_prompt();
+                    self.line("[nothing to save]");
+                    self.restore_prompt();
+                } else {
+                    self.break_prompt();
+                    if let Err(error) = self.save_conversation_to(&path) {
+                        self.line(&format!("[not saved: {}]", error));
+                    }
+                    self.restore_prompt();
+                    self.show_status();
+                }
+            }
+            FileAction::None => {}
+        }
+    }
+
+    fn handle_confirm(&mut self, button: u32) {
+        let action = self.confirm_action;
+        self.confirm_action = ConfirmAction::None;
+        if action == ConfirmAction::None || button != syscall::DIALOG_BUTTON_YES {
+            return;
+        }
+        match action {
+            ConfirmAction::New => self.new_conversation_action(),
+            ConfirmAction::Open => self.begin_open_conversation(),
+            ConfirmAction::None => {}
+        }
+    }
+
+    fn request_new_conversation(&mut self) {
+        if self.history.is_empty() {
+            self.new_conversation_action();
+            return;
+        }
+        let buttons = syscall::DIALOG_BUTTON_YES | syscall::DIALOG_BUTTON_NO;
+        if self
+            .win()
+            .confirm(
+                b"New conversation",
+                b"Discard the current conversation?",
+                buttons,
+            )
+            .is_ok()
+        {
+            self.confirm_action = ConfirmAction::New;
+        } else {
+            self.break_prompt();
+            self.line("[dialog failed]");
+            self.restore_prompt();
+        }
+    }
+
+    fn request_open_conversation(&mut self) {
+        if self.history.is_empty() {
+            self.begin_open_conversation();
+            return;
+        }
+        let buttons = syscall::DIALOG_BUTTON_YES | syscall::DIALOG_BUTTON_NO;
+        if self
+            .win()
+            .confirm(
+                b"Open conversation",
+                b"Discard the current conversation?",
+                buttons,
+            )
+            .is_ok()
+        {
+            self.confirm_action = ConfirmAction::Open;
+        } else {
+            self.break_prompt();
+            self.line("[dialog failed]");
+            self.restore_prompt();
+        }
+    }
+
+    fn request_save_conversation(&mut self) {
+        if self.history.is_empty() {
+            self.break_prompt();
+            self.line("[nothing to save]");
+            self.restore_prompt();
+            return;
+        }
+        match self.current_path.clone() {
+            Some(path) => {
+                self.break_prompt();
+                if let Err(error) = self.save_conversation_to(&path) {
+                    self.line(&format!("[not saved: {}]", error));
+                }
+                self.restore_prompt();
+                self.show_status();
+            }
+            None => self.begin_file_dialog(FileAction::Save),
+        }
+    }
+
+    fn request_save_as(&mut self) {
+        if self.history.is_empty() {
+            self.break_prompt();
+            self.line("[nothing to save]");
+            self.restore_prompt();
+            return;
+        }
+        self.begin_file_dialog(FileAction::Save);
+    }
+
+    fn cmd_save(&mut self, rest: &str) {
+        let path = rest.trim();
+        if self.history.is_empty() {
+            self.line("[nothing to save]");
+            return;
+        }
+        if path.is_empty() {
+            match self.current_path.clone() {
+                Some(current) => {
+                    if let Err(error) = self.save_conversation_to(&current) {
+                        self.line(&format!("[not saved: {}]", error));
+                    }
+                }
+                None => self.begin_file_dialog(FileAction::Save),
+            }
+        } else if let Err(error) = self.save_conversation_to(path) {
+            self.line(&format!("[not saved: {}]", error));
+        }
+        self.show_status();
+    }
+
+    fn cmd_load(&mut self, rest: &str) {
+        let path = rest.trim();
+        if path.is_empty() {
+            self.line("[usage: /load <path>]");
+            return;
+        }
+        match self.load_conversation(path) {
+            Ok(()) => self.show_page(Page::Chat),
+            Err(error) => self.line(&format!("[load failed: {}]", error)),
+        }
+        self.show_status();
+    }
+
+    fn retry_last(&mut self) {
+        let Some(text) = self.last_user.clone() else {
+            self.line("[no message to retry]");
+            return;
+        };
+        if self.last_turn_in_history && self.history.len() >= 2 {
+            self.history.pop();
+            self.history.pop();
+            self.last_turn_in_history = false;
+        }
+        if self.ctx_prompt_tokens > 0 && self.ctx_prompt_msgs > self.history.len() {
+            self.ctx_prompt_tokens = 0;
+            self.ctx_prompt_msgs = 0;
+        }
+        self.line("[retry]");
+        self.send_chat(&text);
+    }
+
+    fn toggle_reasoning(&mut self) {
+        self.show_reasoning = !self.show_reasoning;
+        let saved = self.save_config();
+        self.update_menubar();
+        self.show_page(Page::Chat);
+        self.break_prompt();
+        self.line(if self.show_reasoning {
+            "[reasoning on]"
+        } else {
+            "[reasoning off]"
+        });
+        self.report_save(saved);
+        self.restore_prompt();
+        self.show_status();
+    }
+
+    fn handle_menu(&mut self, id: u32) {
+        match id {
+            MENU_QUIT => syscall::exit(0),
+            MENU_NEW => self.request_new_conversation(),
+            MENU_OPEN => self.request_open_conversation(),
+            MENU_SAVE => self.request_save_conversation(),
+            MENU_SAVE_AS => self.request_save_as(),
+            MENU_SYSTEM => self.show_page(Page::System),
+            MENU_ATTACH => {
+                self.show_page(Page::Chat);
+                self.begin_file_dialog(FileAction::Attach);
+            }
+            MENU_CLEAR_ATTACH => {
+                self.show_page(Page::Chat);
+                self.break_prompt();
+                if self.attachments.is_empty() {
+                    self.line("[no attachments]");
+                } else {
+                    self.attachments.clear();
+                    self.line("[attachments cleared]");
+                }
+                self.restore_prompt();
+                self.show_status();
+            }
+            MENU_RETRY => {
+                self.show_page(Page::Chat);
+                self.break_prompt();
+                self.retry_last();
+                self.restore_prompt();
+            }
+            MENU_REASONING => self.toggle_reasoning(),
+            MENU_CHOOSE_MODEL => self.show_page(Page::Model),
+            MENU_REFRESH_MODELS => {
+                if self.fetch_and_report_models() {
+                    self.refresh_ctx_limit(false);
+                }
+                self.show_page(Page::Model);
+            }
+            MENU_COMMANDS => {
+                self.show_page(Page::Chat);
+                self.break_prompt();
+                self.show_help();
+                self.restore_prompt();
+            }
+            _ => {}
+        }
+    }
+
     fn handle_line(&mut self, raw: &str) -> bool {
         let line = raw.trim();
         if line.is_empty() {
@@ -1265,37 +2203,14 @@ impl App {
                 "/key" => self.cmd_key(rest),
                 "/ctx" => self.cmd_ctx(rest),
                 "/reasoning" => self.cmd_reasoning(rest),
-                "/reset" => {
-                    self.history.clear();
-                    self.last_turn_in_history = false;
-                    self.ctx_prompt_tokens = 0;
-                    self.ctx_prompt_msgs = 0;
-                    let _ = syscall::terminal_write(
-                        self.win().handle(),
-                        TERM_ID,
-                        b"",
-                        terminal_mode::CLEAR,
-                    );
-                    self.line("[conversation cleared]");
-                    self.show_status();
-                }
-                "/retry" => {
-                    let Some(text) = self.last_user.clone() else {
-                        self.line("[no message to retry]");
-                        return true;
-                    };
-                    if self.last_turn_in_history && self.history.len() >= 2 {
-                        self.history.pop();
-                        self.history.pop();
-                        self.last_turn_in_history = false;
-                    }
-                    if self.ctx_prompt_tokens > 0 && self.ctx_prompt_msgs > self.history.len() {
-                        self.ctx_prompt_tokens = 0;
-                        self.ctx_prompt_msgs = 0;
-                    }
-                    self.line("[retry]");
-                    self.send_chat(&text);
-                }
+                "/system" => self.cmd_system(rest),
+                "/attach" => self.cmd_attach(rest),
+                "/attachments" => self.cmd_attachments(),
+                "/detach" => self.cmd_detach(rest),
+                "/save" => self.cmd_save(rest),
+                "/load" => self.cmd_load(rest),
+                "/reset" => self.cmd_reset(),
+                "/retry" => self.retry_last(),
                 _ => {
                     self.line(&format!(
                         "[unknown command: {}; /help lists commands]",
@@ -1306,7 +2221,8 @@ impl App {
             return true;
         }
         self.last_turn_in_history = false;
-        self.send_chat(line);
+        let combined = self.combine_message(line);
+        self.send_chat(&combined);
         true
     }
 
@@ -1317,22 +2233,236 @@ impl App {
             Err(_) => return,
         };
         let text = String::from_utf8_lossy(&buf[..count]).into_owned();
+        self.prompt_shown = false;
         if self.handle_line(&text) {
             self.write("User: ");
+            self.prompt_shown = true;
         }
         self.show_status();
     }
 
     fn startup(&mut self) {
+        self.update_menubar();
+        let _ = syscall::file_mkdir(CHATS_DIR);
+        self.load_system_prompt();
+        let _ = self
+            .win()
+            .control_set_text(SYSTEM_TEXT_ID, self.system_prompt.as_bytes());
         self.write("LLM Chat: an OpenAI-compatible chat client over HTTP or HTTPS.\n");
         self.write("Type a message and press Enter. Esc stops a reply.\n");
-        self.write("/help lists the commands.\n\n");
+        self.write("/help lists the commands. The menu bar has the same actions.\n\n");
         if self.fetch_and_report_models() {
             self.refresh_ctx_limit(true);
         }
         self.write("User: ");
+        self.prompt_shown = true;
         self.show_status();
     }
+}
+
+fn truncate_utf8(text: &str, max: usize) -> &[u8] {
+    let bytes = text.as_bytes();
+    if bytes.len() <= max {
+        return bytes;
+    }
+    let mut end = max;
+    while end > 0 && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1;
+    }
+    &bytes[..end]
+}
+
+fn read_file_limited(path: &[u8], max: usize) -> Result<Vec<u8>, ReadError> {
+    let fd = syscall::file_open(path, false);
+    if is_error(fd) {
+        return Err(if fd == syscall::ERR_NOT_FOUND {
+            ReadError::NotFound
+        } else {
+            ReadError::Failed
+        });
+    }
+    let mut out = Vec::new();
+    let mut chunk = [0u8; IO_BUF];
+    loop {
+        let count = syscall::file_read(fd, &mut chunk);
+        if is_error(count) {
+            let _ = syscall::file_close(fd);
+            return Err(ReadError::Failed);
+        }
+        if count == 0 {
+            break;
+        }
+        let count = count as usize;
+        if out.len() + count > max {
+            let _ = syscall::file_close(fd);
+            return Err(ReadError::TooLarge);
+        }
+        out.extend_from_slice(&chunk[..count]);
+    }
+    let _ = syscall::file_close(fd);
+    Ok(out)
+}
+
+fn write_file(path: &[u8], bytes: &[u8]) -> Result<(), String> {
+    let result = syscall::file_create(path);
+    if is_error(result) {
+        return Err(file_error(result));
+    }
+    let fd = syscall::file_open(path, true);
+    if is_error(fd) {
+        return Err(file_error(fd));
+    }
+    let mut written = 0usize;
+    while written < bytes.len() {
+        let count = syscall::file_write(fd, &bytes[written..]);
+        if is_error(count) || count == 0 {
+            let _ = syscall::file_close(fd);
+            return Err(file_error(count));
+        }
+        written += count as usize;
+    }
+    let closed = syscall::file_close(fd);
+    if is_error(closed) {
+        return Err(file_error(closed));
+    }
+    Ok(())
+}
+
+fn parse_conversation(bytes: &[u8]) -> Result<Vec<Message>, &'static str> {
+    let value = json::parse(bytes)?;
+    if value.get("version").and_then(|v| v.as_u32()) != Some(1) {
+        return Err("bad version");
+    }
+    let items = value
+        .get("messages")
+        .and_then(|v| v.as_arr())
+        .ok_or("no messages")?;
+    if items.len() > MAX_HISTORY_MSGS {
+        return Err("too many messages");
+    }
+    let mut history = Vec::new();
+    let mut total = 0usize;
+    for item in items {
+        let role = match item.get("role").and_then(|v| v.as_str()) {
+            Some("user") => Role::User,
+            Some("assistant") => Role::Assistant,
+            _ => return Err("bad role"),
+        };
+        let content = item
+            .get("content")
+            .and_then(|v| v.as_str())
+            .ok_or("bad content")?;
+        total += content.len();
+        if total > MAX_HISTORY_BYTES {
+            return Err("conversation too large");
+        }
+        history.push(Message {
+            role,
+            content: String::from(content),
+        });
+    }
+    Ok(history)
+}
+
+fn push_menu_u32(buf: &mut [u8], len: &mut usize, value: u32) {
+    buf[*len..*len + 4].copy_from_slice(&value.to_le_bytes());
+    *len += 4;
+}
+
+fn push_menu_bytes(buf: &mut [u8], len: &mut usize, bytes: &[u8]) {
+    buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+    *len += bytes.len();
+}
+
+fn add_menu(buf: &mut [u8], len: &mut usize, title: &[u8], items: &[(u32, &[u8])]) {
+    push_menu_u32(buf, len, title.len() as u32);
+    push_menu_bytes(buf, len, title);
+    push_menu_u32(buf, len, items.len() as u32);
+    for &(id, label) in items {
+        push_menu_u32(buf, len, id);
+        push_menu_u32(buf, len, label.len() as u32);
+        push_menu_bytes(buf, len, label);
+    }
+}
+
+fn build_menubar(buf: &mut [u8], show_reasoning: bool) -> usize {
+    let mut len = 0usize;
+    push_menu_u32(buf, &mut len, 4);
+    add_menu(
+        buf,
+        &mut len,
+        b"File",
+        &[
+            (MENU_NEW, &b"New conversation"[..]),
+            (MENU_OPEN, &b"Open conversation..."[..]),
+            (MENU_SAVE, &b"Save conversation"[..]),
+            (MENU_SAVE_AS, &b"Save as..."[..]),
+            (MENU_QUIT, &b"Quit"[..]),
+        ],
+    );
+    let reasoning: &[u8] = if show_reasoning {
+        b"Reasoning on"
+    } else {
+        b"Reasoning off"
+    };
+    add_menu(
+        buf,
+        &mut len,
+        b"Chat",
+        &[
+            (MENU_SYSTEM, &b"System prompt..."[..]),
+            (MENU_ATTACH, &b"Attach file..."[..]),
+            (MENU_CLEAR_ATTACH, &b"Clear attachments"[..]),
+            (MENU_RETRY, &b"Retry last"[..]),
+            (MENU_REASONING, reasoning),
+        ],
+    );
+    add_menu(
+        buf,
+        &mut len,
+        b"Model",
+        &[
+            (MENU_CHOOSE_MODEL, &b"Choose model..."[..]),
+            (MENU_REFRESH_MODELS, &b"Refresh models"[..]),
+        ],
+    );
+    add_menu(buf, &mut len, b"Help", &[(MENU_COMMANDS, &b"Commands"[..])]);
+    len
+}
+
+fn setup_page_controls(window: &Window) {
+    let full = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
+    let bottom_left = anchor::LEFT | anchor::BOTTOM;
+    let bottom = WIN_H - STATUS_H - 4;
+    let bar_y = bottom - 20;
+    let page_h = bar_y - 4 - PAGE_Y;
+    let term_h = bottom - PAGE_Y;
+    let term = ControlDesc::anchored(TERMINAL, TERM_ID, 8, PAGE_Y, WIN_W - 16, term_h, full)
+        .on_page(Page::Chat.id());
+    let _ = window.control_set_desc(term, b"Type a message and press Enter");
+    let area = ControlDesc::anchored(
+        TEXT_AREA,
+        SYSTEM_TEXT_ID,
+        8,
+        PAGE_Y,
+        WIN_W - 16,
+        page_h,
+        full,
+    )
+    .on_page(Page::System.id());
+    let _ = window.control_set_desc(area, b"System prompt");
+    let save = ControlDesc::anchored(BUTTON, SYSTEM_SAVE_ID, 8, bar_y, 72, 20, bottom_left)
+        .on_page(Page::System.id());
+    let _ = window.control_set_desc(save, b"Save");
+    let clear = ControlDesc::anchored(BUTTON, SYSTEM_CLEAR_ID, 84, bar_y, 72, 20, bottom_left)
+        .on_page(Page::System.id());
+    let _ = window.control_set_desc(clear, b"Clear");
+    let list = ControlDesc::anchored(LIST, MODEL_LIST_ID, 8, PAGE_Y, WIN_W - 16, page_h, full)
+        .on_page(Page::Model.id());
+    let _ = window.control_set_desc(list, b"No models - press Refresh");
+    let refresh = ControlDesc::anchored(BUTTON, MODEL_REFRESH_ID, 8, bar_y, 88, 20, bottom_left)
+        .on_page(Page::Model.id());
+    let _ = window.control_set_desc(refresh, b"Refresh");
 }
 
 fn now_ms() -> u64 {
@@ -1472,15 +2602,23 @@ pub extern "C" fn sver_main() -> ! {
     };
     app.window = Some(window);
     app.set_url_text(DEFAULT_URL);
-    let anchors = anchor::LEFT | anchor::RIGHT | anchor::TOP | anchor::BOTTOM;
-    let term_h = WIN_H - 8 - STATUS_H - 4;
-    let desc = ControlDesc::anchored(TERMINAL, TERM_ID, 8, 8, WIN_W - 16, term_h, anchors);
-    if window
-        .control_set_desc(desc, b"Type a message and press Enter")
-        .is_err()
-    {
-        syscall::exit(1);
+    app.update_menubar();
+    // Window pages in tab order. The first page (Chat) becomes active.
+    for page in [Page::Chat, Page::System, Page::Model] {
+        let _ = window.page_create(page.id(), page.title());
     }
+    let tab_desc = ControlDesc::anchored(
+        TAB,
+        TABS_ID,
+        8,
+        6,
+        WIN_W - 16,
+        20,
+        anchor::LEFT | anchor::RIGHT | anchor::TOP,
+    );
+    let _ = window.control_set_desc(tab_desc, b"");
+    setup_page_controls(&window);
+    app.update_menubar();
     let _ = window.control_focus(TERM_ID);
     // Draw the window and status strip before blocking on config or network.
     app.show_status();
@@ -1492,21 +2630,74 @@ pub extern "C" fn sver_main() -> ! {
             app.pending_input = false;
             app.handle_input();
         }
+        let mut model_click = false;
+        let mut model_click_x = 0i32;
+        let mut model_click_y = 0i32;
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
                 Ok(Some(Event::Input { control })) if control == TERM_ID => {
                     app.handle_input();
                 }
+                Ok(Some(Event::Page { page, .. })) => {
+                    if let Some(page) = Page::from_id(page) {
+                        app.on_page_changed(page);
+                    }
+                }
                 Ok(Some(Event::Resize { width, height })) => {
                     app.win_w = width.max(MIN_W as u32);
                     app.win_h = height.max(MIN_H as u32);
                     app.show_status();
                 }
+                Ok(Some(Event::Menu { id })) => {
+                    if !app.dialog_busy() {
+                        app.handle_menu(id);
+                    }
+                }
+                Ok(Some(Event::Dialog { button, .. })) => app.handle_confirm(button),
+                Ok(Some(Event::FileDialog { chosen })) => app.handle_file_dialog(chosen),
+                Ok(Some(Event::Press { control, .. })) => app.handle_press(control),
+                Ok(Some(Event::Select { control, data })) => {
+                    if control == MODEL_LIST_ID && app.page == Page::Model {
+                        app.model_select_pending = Some(data as usize);
+                        app.model_mouse_after_select = false;
+                    }
+                }
+                Ok(Some(Event::Mouse { x, y, buttons })) => {
+                    let left = buttons & 1 != 0;
+                    let new_press = left && !app.mouse_left_was_down;
+                    app.mouse_left_was_down = left;
+                    if new_press && app.page == Page::Model && !app.dialog_busy() {
+                        if app.model_select_pending.is_some() {
+                            app.model_mouse_after_select = true;
+                        } else {
+                            model_click = true;
+                            model_click_x = x;
+                            model_click_y = y;
+                        }
+                    }
+                }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(_) => syscall::exit(1),
             }
+        }
+        // A click on the model list picks the row; arrow keys only move the
+        // selection and Enter (a press event) picks it.
+        if app.page == Page::Model {
+            if let Some(index) = app.model_select_pending.take() {
+                if app.model_mouse_after_select {
+                    app.pick_model_index(index);
+                } else {
+                    app.model_selected = index;
+                }
+                app.model_mouse_after_select = false;
+            } else if model_click {
+                app.try_pick_selected_click(model_click_x, model_click_y);
+            }
+        } else {
+            app.model_select_pending = None;
+            app.model_mouse_after_select = false;
         }
         if window.wait_event().is_err() {
             syscall::exit(1);
