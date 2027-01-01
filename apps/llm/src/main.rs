@@ -165,6 +165,11 @@ impl App {
             let _ = syscall::terminal_write(self.win().handle(), TERM_ID, &bytes[start..end], 0);
             start = end;
         }
+        // Terminal text stays hidden until the app presents the window.
+        // Present here so streamed output shows without other input.
+        if !bytes.is_empty() {
+            let _ = self.win().present();
+        }
     }
 
     fn line(&self, text: &str) {
@@ -804,12 +809,7 @@ impl App {
                                 content.push_str(&text);
                                 let clean = sanitize(&text);
                                 if !clean.is_empty() {
-                                    let _ = syscall::terminal_write(
-                                        self.win().handle(),
-                                        TERM_ID,
-                                        clean.as_bytes(),
-                                        0,
-                                    );
+                                    self.write(&clean);
                                 }
                             }
                         }

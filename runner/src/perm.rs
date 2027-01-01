@@ -76,11 +76,13 @@ pub fn file_required(app_id: &[u8], write: bool, path: &str) -> u32 {
     }
     let mut required = perm::FILES;
     if write && (bytes == b"apps" || bytes.starts_with(b"apps/")) {
-        let mut prefix = Vec::with_capacity(app_id.len() + 12);
-        prefix.extend_from_slice(b"apps/");
-        prefix.extend_from_slice(app_id);
-        prefix.extend_from_slice(b"/files/");
-        if !bytes.starts_with(&prefix) {
+        let mut own = Vec::with_capacity(app_id.len() + 12);
+        own.extend_from_slice(b"apps/");
+        own.extend_from_slice(app_id);
+        own.extend_from_slice(b"/files");
+        let own_files = bytes == own.as_slice()
+            || (bytes.starts_with(&own) && bytes.get(own.len()) == Some(&b'/'));
+        if !own_files {
             required |= perm::INSTALL;
         }
     }
@@ -393,6 +395,7 @@ mod tests {
             file_required(b"demo", false, "apps/demo/manifest"),
             perm::FILES
         );
+        assert_eq!(file_required(b"demo", true, "apps/demo/files"), perm::FILES);
         assert_eq!(
             file_required(b"demo", true, "apps/demo/files/note.txt"),
             perm::FILES
