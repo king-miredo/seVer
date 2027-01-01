@@ -1,8 +1,8 @@
 //! Settings app.
 //!
-//! One window with four pages: Display, Desktop & Theme, Apps and About. A row
-//! of page buttons swaps the page controls; the app keeps all field values in
-//! memory. A shared bottom row has Preview, Apply, Revert, Reset and a status
+//! One window with four window pages: Display, Desktop & Theme, Apps and About.
+//! A shared tab strip selects the page; every page's controls are created once
+//! and keep their state. A shared bottom row has Preview, Apply, Revert, Reset and a status
 //! label. Preview, Apply, Revert and Reset act only on the current page. On
 //! the Display page Preview shows the mode, palette ramp, size, scale and
 //! fullscreen state for 10 seconds and then the kernel reverts them; Apply
@@ -23,9 +23,10 @@ use sver_sdk::abi::settings::{
     self, SETTINGS_MAX, SETTINGS_PATH, Settings, format_color_value, parse_color_value,
 };
 use sver_sdk::abi::syscall::{self, ERR_NO_FIT, is_error};
-use sver_sdk::abi::ui::control_kind::{BUTTON, CHECKBOX, LABEL, LIST, RADIO, TEXT_FIELD};
+use sver_sdk::abi::ui::anchor;
+use sver_sdk::abi::ui::control_kind::{BUTTON, CHECKBOX, LABEL, LIST, RADIO, TAB, TEXT_FIELD};
 use sver_sdk::abi::{DISPLAY_MODE_COLOR, DISPLAY_MODE_GRAY};
-use sver_sdk::{DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
+use sver_sdk::{ControlDesc, DrawList, Event, LIST_WORDS, StaticCell, Window, entry};
 
 entry!();
 
@@ -43,10 +44,7 @@ const MAX_THEMES: usize = 32;
 const MAX_APP_ROWS: usize = 32;
 
 // Shared controls.
-const PAGE_DISPLAY_ID: u32 = 100;
-const PAGE_THEME_ID: u32 = 101;
-const PAGE_APPS_ID: u32 = 102;
-const PAGE_ABOUT_ID: u32 = 103;
+const TABS_ID: u32 = 100;
 const HEADING_ID: u32 = 105;
 const PREVIEW_ID: u32 = 10;
 const KEEP_ID: u32 = 11;
@@ -120,70 +118,6 @@ const ABOUT_3_ID: u32 = 82;
 const ABOUT_4_ID: u32 = 83;
 const ABOUT_5_ID: u32 = 84;
 
-const DISPLAY_IDS: [u32; 20] = [
-    MODE_LABEL_ID,
-    GRAY_ID,
-    COLOR_ID,
-    DARK_LABEL_ID,
-    DARK_ID,
-    MID_LABEL_ID,
-    MID_ID,
-    LIGHT_LABEL_ID,
-    LIGHT_ID,
-    TEST_LABEL_ID,
-    SIZE_LABEL_ID,
-    WIDTH_ID,
-    X_LABEL_ID,
-    HEIGHT_ID,
-    SCALE_LABEL_ID,
-    SCALE_ID,
-    NOW_LABEL_ID,
-    FULLSCREEN_ID,
-    PRESETS_ID,
-    PRESETS_LABEL_ID,
-];
-
-const THEME_IDS: [u32; 29] = [
-    THEME_LABEL_ID,
-    THEME_NOW_ID,
-    THEME_LIST_ID,
-    T_DESKTOP_LABEL_ID,
-    T_DESKTOP_ID,
-    T_BORDER_LABEL_ID,
-    T_BORDER_ID,
-    T_TITLE_H_LABEL_ID,
-    T_TITLE_H_ID,
-    T_TASK_H_LABEL_ID,
-    T_TASK_H_ID,
-    T_BORDER_ON_LABEL_ID,
-    T_BORDER_ON_ID,
-    T_BORDER_OFF_LABEL_ID,
-    T_BORDER_OFF_ID,
-    T_TITLE_ON_LABEL_ID,
-    T_TITLE_ON_ID,
-    T_TITLE_OFF_LABEL_ID,
-    T_TITLE_OFF_ID,
-    T_TITLE_FG_LABEL_ID,
-    T_TITLE_FG_ID,
-    T_TASKBAR_BG_LABEL_ID,
-    T_TASKBAR_BG_ID,
-    T_TASKBAR_FG_LABEL_ID,
-    T_TASKBAR_FG_ID,
-    T_CONTROL_BG_LABEL_ID,
-    T_CONTROL_BG_ID,
-    T_CONTROL_FG_LABEL_ID,
-    T_CONTROL_FG_ID,
-];
-
-const APPS_IDS: [u32; 5] = [
-    APPS_HINT_ID,
-    APPS_LIST_ID,
-    APPS_ALLOW_ID,
-    APPS_DENY_ID,
-    APPS_NETWORK_ID,
-];
-const ABOUT_IDS: [u32; 5] = [ABOUT_1_ID, ABOUT_2_ID, ABOUT_3_ID, ABOUT_4_ID, ABOUT_5_ID];
-
 const STRIP_X: i32 = 12;
 const STRIP_Y: i32 = PAGE_Y as i32 + 126;
 const STRIP_BAND_W: i32 = 16;
@@ -211,6 +145,58 @@ impl Page {
             Page::Apps => b"Apps",
             Page::About => b"About",
         }
+    }
+
+    /// Window page id of the page.
+    fn id(self) -> u32 {
+        match self {
+            Page::Display => 1,
+            Page::Theme => 2,
+            Page::Apps => 3,
+            Page::About => 4,
+        }
+    }
+
+    fn from_id(id: u32) -> Option<Page> {
+        match id {
+            1 => Some(Page::Display),
+            2 => Some(Page::Theme),
+            3 => Some(Page::Apps),
+            4 => Some(Page::About),
+            _ => None,
+        }
+    }
+}
+
+/// A window view that places controls on page `page`. Other window calls
+/// reach the window through `Deref`.
+struct PageWindow<'a> {
+    window: &'a Window,
+    page: u32,
+}
+
+impl<'a> PageWindow<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn control_set(
+        &self,
+        kind: u32,
+        id: u32,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        label: &[u8],
+    ) -> Result<(), u32> {
+        let desc = ControlDesc::fixed(kind, id, x, y, w, h).on_page(self.page);
+        self.window.control_set_desc(desc, label)
+    }
+}
+
+impl core::ops::Deref for PageWindow<'_> {
+    type Target = Window;
+
+    fn deref(&self) -> &Window {
+        self.window
     }
 }
 
@@ -697,19 +683,7 @@ fn render(list: &mut DrawList, handle: u32, app: &App, mode: u32) {
     }
 }
 
-fn remove_page_controls(window: &Window, page: Page) {
-    let ids: &[u32] = match page {
-        Page::Display => &DISPLAY_IDS,
-        Page::Theme => &THEME_IDS,
-        Page::Apps => &APPS_IDS,
-        Page::About => &ABOUT_IDS,
-    };
-    for &id in ids {
-        let _ = window.control_remove(id);
-    }
-}
-
-fn create_display_page(window: &Window, app: &mut App) {
+fn create_display_page(window: &PageWindow, app: &mut App) {
     build_presets(app);
     let y = PAGE_Y;
     let _ = window.control_set(LABEL, MODE_LABEL_ID, 12, y + 2, 120, 16, b"Screen mode");
@@ -723,7 +697,15 @@ fn create_display_page(window: &Window, app: &mut App) {
     let _ = window.control_set(TEXT_FIELD, MID_ID, 58, y + 64, 94, 18, b"");
     let _ = window.control_set(LABEL, LIGHT_LABEL_ID, 12, y + 88, 40, 16, b"Light");
     let _ = window.control_set(TEXT_FIELD, LIGHT_ID, 58, y + 86, 94, 18, b"");
-    let _ = window.control_set(LABEL, PRESETS_LABEL_ID, 176, y + 2, 200, 16, b"Size presets");
+    let _ = window.control_set(
+        LABEL,
+        PRESETS_LABEL_ID,
+        176,
+        y + 2,
+        200,
+        16,
+        b"Size presets",
+    );
     let _ = window.control_set(LIST, PRESETS_ID, 176, y + 20, 292, 100, b"");
     show_presets(window, app);
     let _ = window.control_set(LABEL, TEST_LABEL_ID, 272, y + 127, 64, 16, b"Colors");
@@ -733,7 +715,15 @@ fn create_display_page(window: &Window, app: &mut App) {
     let _ = window.control_set(TEXT_FIELD, HEIGHT_ID, 110, y + 146, 48, 18, b"");
     let _ = window.control_set(LABEL, SCALE_LABEL_ID, 164, y + 150, 40, 16, b"Scale");
     let _ = window.control_set(TEXT_FIELD, SCALE_ID, 206, y + 146, 32, 18, b"");
-    let _ = window.control_set(CHECKBOX, FULLSCREEN_ID, 252, y + 146, 110, 20, b"Fullscreen");
+    let _ = window.control_set(
+        CHECKBOX,
+        FULLSCREEN_ID,
+        252,
+        y + 146,
+        110,
+        20,
+        b"Fullscreen",
+    );
     let _ = window.control_set(LABEL, NOW_LABEL_ID, 12, y + 172, 240, 16, b"");
     show_display(window, &app.pending);
     show_active(window);
@@ -772,7 +762,7 @@ fn refresh_themes(app: &mut App, raw: &mut [u8; LIST_BYTES]) {
     }
 }
 
-fn create_theme_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
+fn create_theme_page(window: &PageWindow, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
     refresh_themes(app, raw);
     let y = PAGE_Y;
     let _ = window.control_set(LABEL, THEME_LABEL_ID, 12, y + 2, 120, 16, b"Theme folder");
@@ -1111,7 +1101,7 @@ fn refresh_apps_list(window: &Window, app: &App) {
     }
 }
 
-fn create_apps_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
+fn create_apps_page(window: &PageWindow, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
     app.app_count = 0;
     app.app_selected = None;
     let _ = window.control_set(
@@ -1236,7 +1226,7 @@ fn set_about_line(window: &Window, id: u32, parts: &[&[u8]]) {
     let _ = window.control_set_text(id, &buf[..len]);
 }
 
-fn create_about_page(window: &Window) {
+fn create_about_page(window: &PageWindow) {
     let y = PAGE_Y;
     let _ = window.control_set(LABEL, ABOUT_1_ID, 12, y + 6, 416, 16, b"");
     let _ = window.control_set(LABEL, ABOUT_2_ID, 12, y + 28, 416, 16, b"");
@@ -1286,14 +1276,41 @@ fn create_about_page(window: &Window) {
     );
 }
 
-fn create_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES]) {
-    match app.page {
-        Page::Display => create_display_page(window, app),
-        Page::Theme => create_theme_page(window, app, raw),
-        Page::Apps => create_apps_page(window, app, raw),
-        Page::About => create_about_page(window),
+fn create_page(window: &Window, app: &mut App, raw: &mut [u8; LIST_BYTES], page: Page) {
+    let page_window = PageWindow {
+        window,
+        page: page.id(),
+    };
+    match page {
+        Page::Display => create_display_page(&page_window, app),
+        Page::Theme => create_theme_page(&page_window, app, raw),
+        Page::Apps => create_apps_page(&page_window, app, raw),
+        Page::About => create_about_page(&page_window),
     }
-    let _ = window.control_set_text(HEADING_ID, app.page.title());
+}
+
+/// Show `page`: set the window page, update the heading and shared bar,
+/// refresh page data and the status line.
+fn show_page(window: &Window, app: &mut App, page: Page) {
+    if page == app.page {
+        return;
+    }
+    let old = app.page;
+    let _ = window.page_set(page.id());
+    app.page = page;
+    let _ = window.control_set_text(HEADING_ID, page.title());
+    if page == Page::About {
+        remove_bottom_bar(window);
+    } else if old == Page::About {
+        create_bottom_bar(window);
+    }
+    if page == Page::Display {
+        app.pending.fullscreen = host_fullscreen();
+        show_active(window);
+    } else if page == Page::Apps {
+        refresh_apps_list(window, app);
+    }
+    set_status(window, b"ready");
 }
 
 fn select_theme(window: &Window, app: &mut App, index: u32) {
@@ -1532,11 +1549,21 @@ pub extern "C" fn sver_main() -> ! {
     };
     let handle = window.handle();
 
-    // Page buttons, heading and shared action bar.
-    let _ = window.control_set(BUTTON, PAGE_DISPLAY_ID, 12, 8, 76, 20, b"Display");
-    let _ = window.control_set(BUTTON, PAGE_THEME_ID, 92, 8, 140, 20, b"Desktop & Theme");
-    let _ = window.control_set(BUTTON, PAGE_APPS_ID, 236, 8, 60, 20, b"Apps");
-    let _ = window.control_set(BUTTON, PAGE_ABOUT_ID, 300, 8, 64, 20, b"About");
+    // Window pages in tab order. The first page becomes active.
+    for page in [Page::Display, Page::Theme, Page::Apps, Page::About] {
+        let _ = window.page_create(page.id(), page.title());
+    }
+    // Shared tab strip, heading and action bar.
+    let tab_desc = ControlDesc::anchored(
+        TAB,
+        TABS_ID,
+        12,
+        8,
+        WIN_W - 24,
+        20,
+        anchor::LEFT | anchor::RIGHT | anchor::TOP,
+    );
+    let _ = window.control_set_desc(tab_desc, b"");
     let _ = window.control_set(LABEL, HEADING_ID, 12, 38, 300, 16, b"Display");
     create_bottom_bar(&window);
 
@@ -1545,7 +1572,9 @@ pub extern "C" fn sver_main() -> ! {
     app.pending = saved;
     app.pending.fullscreen = host_fullscreen();
     app.page = Page::Display;
-    create_page(&window, app, raw);
+    for page in [Page::Display, Page::Theme, Page::Apps, Page::About] {
+        create_page(&window, app, raw, page);
+    }
     set_status(&window, b"ready");
     render(&mut list, handle, app, current_mode());
     if window.present().is_err() {
@@ -1558,33 +1587,16 @@ pub extern "C" fn sver_main() -> ! {
         loop {
             match window.next_event() {
                 Ok(Some(Event::Close)) => syscall::exit(0),
+                Ok(Some(Event::Page { page, .. })) => {
+                    if let Some(page) = Page::from_id(page) {
+                        show_page(&window, app, page);
+                        redraw = true;
+                        changed = true;
+                    }
+                }
                 Ok(Some(Event::Press { control, .. })) => {
                     changed = true;
                     match control {
-                        PAGE_DISPLAY_ID | PAGE_THEME_ID | PAGE_APPS_ID | PAGE_ABOUT_ID => {
-                            let page = match control {
-                                PAGE_THEME_ID => Page::Theme,
-                                PAGE_APPS_ID => Page::Apps,
-                                PAGE_ABOUT_ID => Page::About,
-                                _ => Page::Display,
-                            };
-                            if page != app.page {
-                                let old = app.page;
-                                remove_page_controls(&window, old);
-                                app.page = page;
-                                if page == Page::About {
-                                    remove_bottom_bar(&window);
-                                } else if old == Page::About {
-                                    create_bottom_bar(&window);
-                                }
-                                if page == Page::Display {
-                                    app.pending.fullscreen = host_fullscreen();
-                                }
-                                create_page(&window, app, raw);
-                                set_status(&window, b"ready");
-                            }
-                            redraw = true;
-                        }
                         PREVIEW_ID => {
                             do_preview(&window, app);
                             redraw = true;
@@ -1628,9 +1640,8 @@ pub extern "C" fn sver_main() -> ! {
                         redraw = true;
                         changed = true;
                     } else if control == FULLSCREEN_ID {
-                        app.pending.fullscreen = window
-                            .control_get_checked(FULLSCREEN_ID)
-                            .unwrap_or(false);
+                        app.pending.fullscreen =
+                            window.control_get_checked(FULLSCREEN_ID).unwrap_or(false);
                         set_status(&window, b"changed (not applied)");
                         redraw = true;
                         changed = true;
@@ -1649,9 +1660,8 @@ pub extern "C" fn sver_main() -> ! {
                         redraw = true;
                         changed = true;
                     } else if control == APPS_NETWORK_ID {
-                        app.pending.network = window
-                            .control_get_checked(APPS_NETWORK_ID)
-                            .unwrap_or(false);
+                        app.pending.network =
+                            window.control_get_checked(APPS_NETWORK_ID).unwrap_or(false);
                         set_status(&window, b"network changed (not saved)");
                         redraw = true;
                         changed = true;

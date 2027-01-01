@@ -92,6 +92,10 @@ pub const FILE_DIALOG_TITLE_MAX: usize = 31;
 pub const DIALOG_MESSAGE_MAX: usize = 160;
 /// Largest control id. Id 0 is invalid.
 pub const CONTROL_ID_MAX: u32 = 65535;
+/// Largest number of pages in one window. Page ids are 1 to `PAGE_MAX`.
+pub const PAGE_MAX: usize = 32;
+/// Largest page title (tab label) length in bytes.
+pub const PAGE_TITLE_MAX: usize = 31;
 /// Largest number of items in one list control.
 pub const LIST_ITEMS_MAX: usize = 256;
 
@@ -196,6 +200,12 @@ pub mod control_kind {
     /// `WINDOW_EVENT_INPUT`; the app reads the line with `terminal_read`. The
     /// label is placeholder text shown while output and input are empty.
     pub const TERMINAL: u32 = 12;
+    /// Tab strip. Shows one tab for each window page, in creation order, with
+    /// the page title. The active tab is the window active page. A click or
+    /// Left/Right/Home/End sets the active page and sends
+    /// `WINDOW_EVENT_PAGE`. The control has no text, list or value of its
+    /// own and the label is unused.
+    pub const TAB: u32 = 13;
 }
 
 /// Mode flags for `TERMINAL_WRITE` and `terminal_write`.
@@ -308,9 +318,10 @@ pub mod request {
     /// `arg1` is the control id, `arg2` packs `(y << 16) | x`, `arg3` packs
     /// `(h << 16) | w`, and data word `REQUEST_HEADER_WORDS` is the guest
     /// physical address of the label bytes in kernel RAM. Data words
-    /// `CONTROL_SET_PARENT_WORD` to `CONTROL_SET_ANCHORS_WORD` hold parent,
-    /// padding, spacing and anchors. The host replies 1 when it stored the
-    /// control and 0 when it rejected it.
+    /// `CONTROL_SET_PARENT_WORD` to `CONTROL_SET_PAGE_WORD` hold parent,
+    /// padding, spacing, anchors and the page id (0 = shared, visible on all
+    /// pages). The host replies 1 when it stored the control and 0 when it
+    /// rejected it.
     pub const CONTROL_SET: u32 = 5;
     /// Remove control `arg0` from `handle`. The host replies 1 when it removed
     /// the control and 0 when the control does not exist.
@@ -467,6 +478,23 @@ pub mod request {
     /// for windowed. The host replies 1 when it accepts the request and 0 when
     /// `arg0` is not 0 or 1. The runner applies the state on its next poll.
     pub const SET_FULLSCREEN: u32 = 32;
+    /// Create page `arg0` in `handle`. `arg1` is the title byte length (1 to
+    /// `PAGE_TITLE_MAX`) and the title bytes start at data word
+    /// `REQUEST_HEADER_WORDS`. The host replies 1 when it created the page
+    /// and 0 when the page id or title is bad or the page already exists.
+    pub const PAGE_CREATE: u32 = 33;
+    /// Remove page `arg0` from `handle` and all controls on it. The host
+    /// replies 1 when it removed the page and 0 when the page does not exist.
+    pub const PAGE_REMOVE: u32 = 34;
+    /// Set the active page of `handle` to `arg0` (0 or an existing page id).
+    /// No event is sent. The host replies 1 when it stored the page and 0
+    /// when the page id is bad.
+    pub const PAGE_SET: u32 = 35;
+    /// Set the title of page `arg0` in `handle`. `arg1` is the title byte
+    /// length (1 to `PAGE_TITLE_MAX`) and the title bytes start at data word
+    /// `REQUEST_HEADER_WORDS`. The host replies 1 when it stored the title and
+    /// 0 when the page or title is bad.
+    pub const PAGE_SET_TITLE: u32 = 36;
 }
 
 /// Request data word index of the parent control id in `CONTROL_SET`.
@@ -477,6 +505,8 @@ pub const CONTROL_SET_PADDING_WORD: usize = REQUEST_HEADER_WORDS + 2;
 pub const CONTROL_SET_SPACING_WORD: usize = REQUEST_HEADER_WORDS + 3;
 /// Request data word index of the anchors in `CONTROL_SET`.
 pub const CONTROL_SET_ANCHORS_WORD: usize = REQUEST_HEADER_WORDS + 4;
+/// Request data word index of the page id in `CONTROL_SET`.
+pub const CONTROL_SET_PAGE_WORD: usize = REQUEST_HEADER_WORDS + 5;
 
 /// Number of data words of the theme descriptor in `SET_THEME`.
 pub const SET_THEME_WORDS: usize = 16;
@@ -521,6 +551,14 @@ mod tests {
         assert_eq!(control_kind::ROW, 10);
         assert_eq!(control_kind::COLUMN, 11);
         assert_eq!(control_kind::TERMINAL, 12);
+        assert_eq!(control_kind::TAB, 13);
+        assert_eq!(PAGE_MAX, 32);
+        assert_eq!(PAGE_TITLE_MAX, 31);
+        assert_eq!(CONTROL_SET_PAGE_WORD, REQUEST_HEADER_WORDS + 5);
+        assert_eq!(request::PAGE_CREATE, 33);
+        assert_eq!(request::PAGE_REMOVE, 34);
+        assert_eq!(request::PAGE_SET, 35);
+        assert_eq!(request::PAGE_SET_TITLE, 36);
         assert_eq!(TERMINAL_TEXT_MAX, 32768);
         assert_eq!(TERMINAL_LINE_MAX, 4096);
         assert_eq!(TERMINAL_HISTORY_MAX, 32);

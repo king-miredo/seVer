@@ -369,8 +369,8 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
     let abi_numbers = abi_syscall_numbers();
     assert_eq!(
         abi_numbers.len(),
-        67,
-        "expected syscalls 0 to 66 in abi/src/syscall.rs"
+        71,
+        "expected syscalls 0 to 70 in abi/src/syscall.rs"
     );
     let unique: BTreeSet<u32> = abi_numbers.values().copied().collect();
     assert_eq!(unique.len(), abi_numbers.len(), "duplicate syscall number");
@@ -619,6 +619,14 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
         "sver_syscall.h",
         "SVER_EVENT_WHEEL",
         syscall::WINDOW_EVENT_WHEEL,
+    );
+    expect(
+        &mut checks,
+        &mut checked,
+        syscall_defs,
+        "sver_syscall.h",
+        "SVER_EVENT_PAGE",
+        syscall::WINDOW_EVENT_PAGE,
     );
     expect(
         &mut checks,
@@ -1392,6 +1400,14 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
         &mut checked,
         &window_header,
         "sver_window.h",
+        "SVER_CONTROL_TAB",
+        ui::control_kind::TAB,
+    );
+    expect(
+        &mut checks,
+        &mut checked,
+        &window_header,
+        "sver_window.h",
         "SVER_CONTROL_READ_ONLY",
         ui::control_flag::READ_ONLY,
     );
@@ -1514,6 +1530,22 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
         "sver_window.h",
         "SVER_WINDOW_TITLE_MAX",
         syscall::WINDOW_TITLE_MAX,
+    );
+    expect(
+        &mut checks,
+        &mut checked,
+        &window_header,
+        "sver_window.h",
+        "SVER_PAGE_MAX",
+        ui::PAGE_MAX as u32,
+    );
+    expect(
+        &mut checks,
+        &mut checked,
+        &window_header,
+        "sver_window.h",
+        "SVER_PAGE_TITLE_MAX",
+        ui::PAGE_TITLE_MAX as u32,
     );
 
     // Bare-metal device header.
@@ -1709,6 +1741,7 @@ fn abi_constants_match_c_headers_and_kernel_syscall_table() {
                 "SVER_ANCHOR_",
                 "SVER_TEXT_",
                 "SVER_WINDOW_",
+                "SVER_PAGE_",
             ],
         ),
         ("include/sver.h", "programs/c/include/sver.h", &["SVER_"]),

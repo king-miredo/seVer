@@ -107,6 +107,10 @@ static inline uint32_t sver_syscall(uint32_t number, uint32_t a0, uint32_t a1,
 #define SVER_SYSCALL_DISPLAY_PREVIEW    63u
 #define SVER_SYSCALL_DISPLAY_SET_FULLSCREEN 64u
 #define SVER_SYSCALL_TLS_OPEN           66u
+#define SVER_SYSCALL_PAGE_CREATE        67u
+#define SVER_SYSCALL_PAGE_REMOVE        68u
+#define SVER_SYSCALL_PAGE_SET           69u
+#define SVER_SYSCALL_PAGE_SET_TITLE     70u
 
 /* Error results (negative as a signed 32-bit integer). */
 #define SVER_ERR_BAD_BUFFER  0xffffffffu
@@ -142,6 +146,7 @@ static inline int sver_is_error(uint32_t value) {
 #define SVER_EVENT_RESIZE 11u
 #define SVER_EVENT_INPUT  12u
 #define SVER_EVENT_WHEEL  13u
+#define SVER_EVENT_PAGE   14u
 
 /* Size of one window event record in bytes: 4 words. */
 #define SVER_EVENT_BYTES 16u

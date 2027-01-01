@@ -25,16 +25,17 @@ use sver_vm::syscall::{
     ERR_DENIED, ERR_IO, ERR_NO_SPACE, ERR_NOT_FOUND, ERR_TOO_SMALL, FILE_DIALOG_OPEN,
     FILE_DIALOG_SAVE, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE, WINDOW_EVENT_DIALOG,
     WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY, WINDOW_EVENT_MENU,
-    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL,
-    WINDOW_EVENT_SELECT, WINDOW_EVENT_WHEEL,
+    WINDOW_EVENT_MOUSE, WINDOW_EVENT_PAGE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
+    WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, WINDOW_EVENT_WHEEL,
 };
 use sver_vm::ui::{
     APP_ENTRY_ID_MAX, APP_ENTRY_ID_OFFSET, APP_ENTRY_NAME_MAX, APP_ENTRY_NAME_OFFSET,
     APP_TABLE_MAX, CONTROL_ID_MAX, CONTROL_MAX, CONTROL_SET_ANCHORS_WORD, CONTROL_SET_PADDING_WORD,
-    CONTROL_SET_PARENT_WORD, CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
-    DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX, FRAME_MARGIN_MS,
-    LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX, MENUBAR_MENUS_MAX,
-    MENUBAR_TITLE_MAX, NO_APP, REQUEST_APP_WORD, REQUEST_HEADER_WORDS, REQUEST_SLOTS,
+    CONTROL_SET_PARENT_WORD, CONTROL_SET_PAGE_WORD, CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX,
+    DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS, EVENT_WORDS, FILE_DIALOG_TITLE_MAX,
+    FRAME_MARGIN_MS, LIST_ITEMS_MAX, MENUBAR_BYTES_MAX, MENUBAR_ITEM_TEXT_MAX, MENUBAR_ITEMS_MAX,
+    MENUBAR_MENUS_MAX, MENUBAR_TITLE_MAX, NO_APP, PAGE_MAX, PAGE_TITLE_MAX, REQUEST_APP_WORD,
+    REQUEST_HEADER_WORDS, REQUEST_SLOTS,
     REQUEST_TITLE_MAX, REQUEST_WORDS, RING_READ, RING_REPLY_TOKEN, RING_REPLY_VALUE, RING_WRITE,
     SET_THEME_ID_WORD, TERMINAL_HISTORY_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
     TEXT_AREA_TEXT_MAX, UI_APP_TABLE, UI_EVENT_RING, UI_REQUEST_RING, anchor,
@@ -47,6 +48,10 @@ const MAX_WINDOWS: usize = 32;
 const TITLE_MAX: usize = 31;
 const MENUBAR_H: u32 = 16;
 const MENUBAR_TITLE_PAD: u32 = 4;
+/// Horizontal padding on each side of a tab label, in pixels.
+const TAB_PAD: u32 = 6;
+/// Height of the accent line at the bottom of the active tab, in pixels.
+const TAB_ACCENT_H: u32 = 2;
 const TASKBAR_PAD: i32 = 4;
 const TASKBAR_GAP: i32 = 2;
 const TASKBAR_BUTTON_MAX: i32 = 96;
@@ -269,6 +274,27 @@ struct Control {
     anchors: u32,
     /// Creation order for stacking and Tab focus. An update keeps the order.
     order: u32,
+    /// Page id of the control, or 0 for a shared control that is visible on
+    /// every page. A child takes the page of its container.
+    page: u32,
+}
+
+/// One page of a window. Pages are kept in creation order.
+#[derive(Clone, Copy)]
+struct Page {
+    id: u32,
+    title: [u8; PAGE_TITLE_MAX],
+    title_len: usize,
+}
+
+impl Page {
+    const fn empty() -> Self {
+        Self {
+            id: 0,
+            title: [0; PAGE_TITLE_MAX],
+            title_len: 0,
+        }
+    }
 }
 
 /// Items, selection and scroll position of one list control.
@@ -448,6 +474,7 @@ impl Control {
             spacing: 0,
             anchors: 0,
             order: 0,
+            page: 0,
         }
     }
 }
@@ -528,6 +555,11 @@ struct Window {
     controls: [Control; CONTROL_MAX],
     focus_control: u32,
     next_control_order: u32,
+    /// Pages in creation order. Only the first `page_count` entries are used.
+    pages: [Page; PAGE_MAX],
+    page_count: usize,
+    /// Active page id, or 0 when only shared controls are visible.
+    active_page: u32,
     menubar: Menubar,
     /// True when the user can resize the window from its edges.
     resizable: bool,
@@ -557,6 +589,9 @@ impl Window {
             controls: [Control::empty(); CONTROL_MAX],
             focus_control: 0,
             next_control_order: 0,
+            pages: [Page::empty(); PAGE_MAX],
+            page_count: 0,
+            active_page: 0,
             menubar: Menubar::empty(),
             resizable: false,
             min_w: 0,
@@ -567,6 +602,19 @@ impl Window {
 
     fn has_menubar(&self) -> bool {
         !self.menubar.is_empty()
+    }
+
+    /// Index of page `page` in the page list, or `None` when it does not
+    /// exist. Page 0 is shared controls and is not in the list.
+    fn page_index(&self, page: u32) -> Option<usize> {
+        if page == 0 {
+            return None;
+        }
+        (0..self.page_count).find(|&index| self.pages[index].id == page)
+    }
+
+    fn page_exists(&self, page: u32) -> bool {
+        self.page_index(page).is_some()
     }
 
     fn menubar_top(&self, theme: &Theme) -> i32 {

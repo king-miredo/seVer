@@ -21,9 +21,10 @@ use sver_abi::syscall::{
 };
 use sver_abi::ui::{
     CONTROL_ID_MAX, CONTROL_SET_ANCHORS_WORD, CONTROL_SET_PADDING_WORD, CONTROL_SET_PARENT_WORD,
-    CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX, DIALOG_TITLE_MAX, EVENT_SLOTS,
-    FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, TERMINAL_LINE_MAX, TERMINAL_TEXT_MAX,
-    TEXT_AREA_TEXT_MAX,
+    CONTROL_SET_PAGE_WORD, CONTROL_SET_SPACING_WORD, CONTROL_TEXT_MAX, DIALOG_MESSAGE_MAX,
+    DIALOG_TITLE_MAX, EVENT_SLOTS,
+    FILE_DIALOG_TITLE_MAX, MENUBAR_BYTES_MAX, PAGE_MAX, PAGE_TITLE_MAX, TERMINAL_LINE_MAX,
+    TERMINAL_TEXT_MAX, TEXT_AREA_TEXT_MAX,
     EVENT_WORDS, REQUEST_APP_WORD, REQUEST_HEADER_WORDS, REQUEST_SLOTS, REQUEST_TITLE_MAX,
     REQUEST_WORDS,
     SET_THEME_ID_WORD,
@@ -682,6 +683,7 @@ fn valid_control_kind(kind: u32) -> bool {
         || kind == control_kind::ROW
         || kind == control_kind::COLUMN
         || kind == control_kind::TERMINAL
+        || kind == control_kind::TAB
 }
 
 /// Copy at most `CONTROL_TEXT_MAX` label bytes from user memory into the
@@ -697,8 +699,8 @@ pub fn control_set(
     if label_len as usize > CONTROL_TEXT_MAX {
         return ERR_BAD_COMMAND;
     }
-    let mut desc = [0u32; 8];
-    if !crate::copy_user_bytes(root_pa, desc_ptr, 32, desc.as_mut_ptr() as *mut u8) {
+    let mut desc = [0u32; 9];
+    if !crate::copy_user_bytes(root_pa, desc_ptr, 36, desc.as_mut_ptr() as *mut u8) {
         return ERR_BAD_BUFFER;
     }
     let kind_word = desc[0];
@@ -715,6 +717,7 @@ pub fn control_set(
         || id > CONTROL_ID_MAX
         || wh & 0xffff == 0
         || wh >> 16 == 0
+        || desc[8] as usize > PAGE_MAX
     {
         return ERR_BAD_COMMAND;
     }
@@ -742,6 +745,7 @@ pub fn control_set(
     words[CONTROL_SET_PADDING_WORD] = desc[5];
     words[CONTROL_SET_SPACING_WORD] = desc[6];
     words[CONTROL_SET_ANCHORS_WORD] = desc[7];
+    words[CONTROL_SET_PAGE_WORD] = desc[8];
     if post_and_wait(&words) == 1 {
         0
     } else {
@@ -759,6 +763,120 @@ pub fn control_remove(owner: usize, handle: u32, id: u32) -> u32 {
         return ERR_BAD_WINDOW;
     }
     let words = request_header(request::CONTROL_REMOVE, owner, handle, id, 0, 0, 0);
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Send a `PAGE_CREATE` or `PAGE_SET_TITLE` request for the window owned by
+/// `owner`. The page id is 1 to `PAGE_MAX` and the title is 1 to
+/// `PAGE_TITLE_MAX` valid UTF-8 bytes.
+fn page_title_request(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    opcode: u32,
+    page: u32,
+    title_ptr: u32,
+    title_len: u32,
+) -> u32 {
+    if page == 0
+        || page as usize > PAGE_MAX
+        || title_len == 0
+        || title_len as usize > PAGE_TITLE_MAX
+    {
+        return ERR_BAD_COMMAND;
+    }
+    let mut title = [0u8; PAGE_TITLE_MAX];
+    if !crate::copy_user_bytes(root_pa, title_ptr, title_len, title.as_mut_ptr()) {
+        return ERR_BAD_BUFFER;
+    }
+    if core::str::from_utf8(&title[..title_len as usize]).is_err() {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let mut words = request_header(opcode, owner, handle, page, title_len, 0, 0);
+    put_data_bytes(&mut words, &title[..title_len as usize]);
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Create page `page` of the window owned by `owner` with a title.
+pub fn page_create(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    page: u32,
+    title_ptr: u32,
+    title_len: u32,
+) -> u32 {
+    page_title_request(
+        owner,
+        root_pa,
+        handle,
+        request::PAGE_CREATE,
+        page,
+        title_ptr,
+        title_len,
+    )
+}
+
+/// Set the title of page `page` of the window owned by `owner`.
+pub fn page_set_title(
+    owner: usize,
+    root_pa: u32,
+    handle: u32,
+    page: u32,
+    title_ptr: u32,
+    title_len: u32,
+) -> u32 {
+    page_title_request(
+        owner,
+        root_pa,
+        handle,
+        request::PAGE_SET_TITLE,
+        page,
+        title_ptr,
+        title_len,
+    )
+}
+
+/// Remove page `page` from the window owned by `owner`.
+pub fn page_remove(owner: usize, handle: u32, page: u32) -> u32 {
+    if page == 0 || page as usize > PAGE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::PAGE_REMOVE, owner, handle, page, 0, 0, 0);
+    if post_and_wait(&words) == 1 {
+        0
+    } else {
+        ERR_BAD_COMMAND
+    }
+}
+
+/// Set the active page of the window owned by `owner` to `page` (0 or an
+/// existing page id).
+pub fn page_set(owner: usize, handle: u32, page: u32) -> u32 {
+    if page as usize > PAGE_MAX {
+        return ERR_BAD_COMMAND;
+    }
+    let table = unsafe { &*table() };
+    if lookup_owned(table, owner, handle).is_none() {
+        return ERR_BAD_WINDOW;
+    }
+    let words = request_header(request::PAGE_SET, owner, handle, page, 0, 0, 0);
     if post_and_wait(&words) == 1 {
         0
     } else {

@@ -1,12 +1,13 @@
 use super::*;
 
 impl UiService {
-    /// Topmost control under the client point `(client_x, client_y)`.
+    /// Topmost visible control under the client point `(client_x, client_y)`.
     pub(super) fn  control_at(&self, index: usize, client_x: i32, client_y: i32) -> Option<usize> {
         let window = &self.windows[index];
         (0..CONTROL_MAX).rev().find(|&slot| {
             let control = &window.controls[slot];
             control.used
+                && control_visible(window, control)
                 && client_x >= control.x
                 && client_x < control.x + control.w as i32
                 && client_y >= control.y
@@ -163,6 +164,65 @@ impl UiService {
                 state.top = state.top.min(max_top);
             }
         }
+    }
+
+    /// Left/Right/Home/End on a focused tab control. Moves the active page
+    /// by one page or to the first or last page, and queues
+    /// `WINDOW_EVENT_PAGE` when the page changes. Returns true when the key
+    /// changed the page.
+    pub(super) fn  handle_tab_key(
+        &mut self,
+        index: usize,
+        slot: usize,
+        event: u32,
+        bus: &mut Bus,
+        event_addr: u32,
+    ) -> bool {
+        if event_flags(event) & (key_flag::CTRL | key_flag::ALT) != 0 {
+            return false;
+        }
+        let code = event_code(event);
+        let (handle, control_id, page) = {
+            let window = &self.windows[index];
+            if window.page_count == 0 {
+                return false;
+            }
+            let control_id = window.controls[slot].id;
+            let target = match window.page_index(window.active_page) {
+                Some(current) => match code {
+                    key_code::LEFT => current.checked_sub(1),
+                    key_code::RIGHT => {
+                        if current + 1 < window.page_count {
+                            Some(current + 1)
+                        } else {
+                            None
+                        }
+                    }
+                    key_code::HOME => Some(0),
+                    key_code::END => Some(window.page_count - 1),
+                    _ => return false,
+                },
+                None => match code {
+                    key_code::LEFT | key_code::RIGHT | key_code::HOME => Some(0),
+                    key_code::END => Some(window.page_count - 1),
+                    _ => return false,
+                },
+            };
+            let Some(target) = target else {
+                return false;
+            };
+            (window.handle, control_id, window.pages[target].id)
+        };
+        if !self.set_active_page(index, page) {
+            return false;
+        }
+        push_event(
+            bus,
+            event_addr,
+            handle,
+            [WINDOW_EVENT_PAGE, page, control_id, 0],
+        );
+        true
     }
 
     pub(super) fn  focus_window(&mut self, index: usize) {
@@ -324,6 +384,8 @@ impl UiService {
                                 self.press_check_control(index, slot, bus, event_addr);
                                 consumed = true;
                             }
+                        } else if kind == control_kind::TAB {
+                            consumed = self.handle_tab_key(index, slot, event, bus, event_addr);
                         } else if kind == control_kind::SLIDER {
                             let code = event_code(event);
                             let flags = event_flags(event);
@@ -742,6 +804,28 @@ impl UiService {
                                         handle,
                                         [WINDOW_EVENT_PRESS, control.id, 1, 0],
                                     );
+                                }
+                            }
+                            control_kind::TAB => {
+                                let tab_window = &self.windows[index];
+                                let tab_page =
+                                    tab_at(tab_window, &tab_window.controls[slot], client_x, client_y);
+                                if let Some(page) = tab_page {
+                                    if page != tab_window.active_page
+                                        && self.set_active_page(index, page)
+                                    {
+                                        let handle = self.windows[index].handle;
+                                        if !no_focus {
+                                            self.focus_control_slot(index, slot);
+                                        }
+                                        self.dirty = true;
+                                        push_event(
+                                            bus,
+                                            event_addr,
+                                            handle,
+                                            [WINDOW_EVENT_PAGE, page, control.id, 0],
+                                        );
+                                    }
                                 }
                             }
                             control_kind::CHECKBOX | control_kind::RADIO => {

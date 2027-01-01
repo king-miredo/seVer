@@ -252,6 +252,20 @@ pub const NET_CLOSE: u32 = 60;
 /// to wait for `net::state::OPEN` or `net::state::ERROR`; a TLS failure sets
 /// `net::state::ERROR`.
 pub const TLS_OPEN: u32 = 66;
+/// Create page `a1` (1 to `ui::PAGE_MAX`) in window `a0` with title `a2`, length
+/// `a3` (1 to `ui::PAGE_TITLE_MAX`). The first page created becomes the active
+/// page. Returns 0 or an error.
+pub const PAGE_CREATE: u32 = 67;
+/// Remove page `a1` from window `a0` and all controls on it. If it was the
+/// active page, the next page in creation order becomes active, else the
+/// previous one, else 0. Returns 0 or an error.
+pub const PAGE_REMOVE: u32 = 68;
+/// Set the active page of window `a0` to `a1` (0 or an existing page id). No
+/// event is sent. Returns 0 or an error.
+pub const PAGE_SET: u32 = 69;
+/// Set the title of page `a1` in window `a0` from `a2`, length `a3` (1 to
+/// `ui::PAGE_TITLE_MAX`). Returns 0 or an error.
+pub const PAGE_SET_TITLE: u32 = 70;
 /// Return the current heap size of the calling process in bytes. The heap
 /// starts at `USER_HEAP_BASE` and is empty at process start.
 pub const MEM_GET_SIZE: u32 = 61;
@@ -379,6 +393,10 @@ pub const WINDOW_EVENT_INPUT: u32 = 12;
 /// window even when it is not focused. No event is sent while a menu, notice,
 /// launcher, dialog or file dialog blocks input.
 pub const WINDOW_EVENT_WHEEL: u32 = 13;
+/// A tab control changed the active page. Word 1 is the new page id and word 2
+/// is the control id that caused it. The host sends this only for changes it
+/// made (a click or a key on a tab control); `page_set` sends no event.
+pub const WINDOW_EVENT_PAGE: u32 = 14;
 /// Size of one window event record in bytes: 4 words.
 pub const WINDOW_EVENT_BYTES: u32 = 16;
 /// Largest title length accepted by the window server, in bytes.
@@ -646,7 +664,7 @@ pub fn app_arg(buf: &mut [u8]) -> u32 {
 
 /// Create or update a control in `window` with a fixed rectangle. `kind` is a
 /// `crate::ui::control_kind` value, optionally with `crate::ui::control_flag`
-/// bits. Returns 0 or an error.
+/// bits. The control is shared (visible on all pages). Returns 0 or an error.
 #[cfg(target_arch = "riscv32")]
 pub fn control_set(
     window: u32,
@@ -669,18 +687,20 @@ pub fn control_set(
             0,
             0,
             0,
+            0,
         ],
         label,
     )
 }
 
-/// Create or update a control in `window` from an 8-word descriptor:
+/// Create or update a control in `window` from a 9-word descriptor:
 /// `[kind, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing,
-/// anchors]`. The kind word holds the kind in bits 0-15, zero in bits 16-23
-/// and flags in bits 24-31. Returns 0 or an error. See `crate::ui` for the
-/// kind, flag and anchor values.
+/// anchors, page]`. The kind word holds the kind in bits 0-15, zero in bits
+/// 16-23 and flags in bits 24-31. `page` is 0 for a shared control or an
+/// existing page id. Returns 0 or an error. See `crate::ui` for the kind,
+/// flag and anchor values.
 #[cfg(target_arch = "riscv32")]
-pub fn control_set_desc(window: u32, desc: [u32; 8], label: &[u8]) -> u32 {
+pub fn control_set_desc(window: u32, desc: [u32; 9], label: &[u8]) -> u32 {
     call(
         CONTROL_SET,
         window,
@@ -694,6 +714,44 @@ pub fn control_set_desc(window: u32, desc: [u32; 8], label: &[u8]) -> u32 {
 #[cfg(target_arch = "riscv32")]
 pub fn control_remove(window: u32, id: u32) -> u32 {
     call(CONTROL_REMOVE, window, id, 0, 0)
+}
+
+/// Create page `page` in `window` with `title`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn page_create(window: u32, page: u32, title: &[u8]) -> u32 {
+    call(
+        PAGE_CREATE,
+        window,
+        page,
+        title.as_ptr() as u32,
+        title.len() as u32,
+    )
+}
+
+/// Remove page `page` from `window` and all controls on it. Returns 0 or an
+/// error.
+#[cfg(target_arch = "riscv32")]
+pub fn page_remove(window: u32, page: u32) -> u32 {
+    call(PAGE_REMOVE, window, page, 0, 0)
+}
+
+/// Set the active page of `window` to `page` (0 or an existing page id).
+/// Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn page_set(window: u32, page: u32) -> u32 {
+    call(PAGE_SET, window, page, 0, 0)
+}
+
+/// Set the title of page `page` in `window`. Returns 0 or an error.
+#[cfg(target_arch = "riscv32")]
+pub fn page_set_title(window: u32, page: u32, title: &[u8]) -> u32 {
+    call(
+        PAGE_SET_TITLE,
+        window,
+        page,
+        title.as_ptr() as u32,
+        title.len() as u32,
+    )
 }
 
 /// Read the text of control `id` in `window` into `buf`. Returns the byte

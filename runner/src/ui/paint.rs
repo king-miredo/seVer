@@ -476,7 +476,7 @@ pub(super) fn draw_window(
         0,
     );
     for control in &window.controls {
-        if control.used {
+        if control.used && control_visible(window, control) {
             draw_control(
                 list, window, control, focused, lists, scrolls, text_areas, terminals, theme,
             );
@@ -504,6 +504,45 @@ pub(super) fn draw_control(
             let visible = truncate_utf8_cells(&control.text[..control.text_len], max_cells);
             if !visible.is_empty() {
                 list.text(x, text_y, theme.control_fg, visible);
+            }
+        }
+        control_kind::TAB => {
+            let focused = window_focused && window.focus_control == control.id;
+            for index in 0..window.page_count {
+                let Some((tab_x, tab_w, title_len)) = tab_rect(window, control, index) else {
+                    break;
+                };
+                let page = &window.pages[index];
+                let tx = window.client_left(theme) + tab_x;
+                let mut ty = control.y + (control.h.saturating_sub(16) / 2) as i32;
+                if control.h < 16 {
+                    ty = control.y;
+                }
+                let ty = window.client_top(theme) + ty;
+                let active = page.id == window.active_page;
+                if active {
+                    list.fill(tx, y, tab_w, control.h, theme.control_bg);
+                    if control.h >= TAB_ACCENT_H {
+                        list.fill(
+                            tx,
+                            y + control.h as i32 - TAB_ACCENT_H as i32,
+                            tab_w,
+                            TAB_ACCENT_H,
+                            theme.control_fg,
+                        );
+                    }
+                } else {
+                    list.fill(tx, y, tab_w, control.h, draw::gray(12));
+                }
+                let title = &page.title[..title_len];
+                list.text(tx + TAB_PAD as i32, ty, theme.control_fg, title);
+            }
+            if focused && control.w > 2 && control.h > 2 {
+                let c = theme.control_fg;
+                list.fill(x, y, control.w, 1, c);
+                list.fill(x, y + control.h as i32 - 1, control.w, 1, c);
+                list.fill(x, y, 1, control.h, c);
+                list.fill(x + control.w as i32 - 1, y, 1, control.h, c);
             }
         }
         control_kind::BUTTON => {

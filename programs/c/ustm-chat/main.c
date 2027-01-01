@@ -337,7 +337,7 @@ int main(void) {
         (void)sver_console_write(sver_cstr("ustm-chat: cannot create window\n"));
         sver_exit(1u);
     }
-    uint32_t desc[8];
+    uint32_t desc[9];
     desc[0] = SVER_CONTROL_TERMINAL;
     desc[1] = TERM_ID;
     desc[2] = (8u << 16) | 8u;
@@ -346,6 +346,7 @@ int main(void) {
     desc[5] = 0u;
     desc[6] = 0u;
     desc[7] = SVER_ANCHOR_LEFT | SVER_ANCHOR_RIGHT | SVER_ANCHOR_TOP | SVER_ANCHOR_BOTTOM;
+    desc[8] = 0u;
     if (sver_is_error(sver_control_set_desc(g_window, desc,
                                             sver_cstr("Type a message and press Enter")))) {
         sver_exit(1u);

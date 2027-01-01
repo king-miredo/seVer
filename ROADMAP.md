@@ -44,7 +44,8 @@ place: the top-level `LICENSE` (Apache-2.0) and `THIRD_PARTY.md`, and
   9 (capabilities), 10 (bad-input pass), 14 (host redraw), 15 (USTM-1 Chat
   polish) and 16 (user memory on demand) are done. Plan step 12 is
   almost done: the host TCP network bridge, the TLS bridge (plan step 31) and
-  the LLM Chat app are done; the RSS/Atom feed reader remains. The memory work
+  the LLM Chat app are done; the RSS/Atom feed reader remains. Plan step 40
+  (window pages and tab control, Settings moved to tabs) is done. The memory work
   after step 16 is in progress: the page-table core, 16 MiB user image,
   1008 MiB heap, syscalls 61/62, the C raw-syscall example and the C and Rust
   heap allocators are done; the memory work is complete. Plan step 7 (window menu and zoom) is
@@ -227,6 +228,7 @@ Current order (agreed 2026-12-31; steps 31 and 12 are done):
 - [ ] 37. Browser minimal CSS: inline and linked style subset (`display`, colors, alignment, `text-decoration`, `white-space`, margins and padding, basic borders, `width` and `max-width`); bold by double draw, italic by font skew and underline by line. Add a text style word or a new additive draw op; the existing `TEXT` op stays. Ignore media, positioning, flex, grid, floats, animations and web fonts. Verified by tests, the draw-engine check, Rust and C builds and an Xvfb run.
 - [ ] 38. Browser images: PNG and GIF first, with size and count limits and alt text; JPEG later. Verified by tests and an Xvfb run with local images.
 - [ ] 39. Browser comfort and size pass: text selection and copy, find in page, view source and local file open; keep binary and parser memory small and measure page load on the development host. Verified by the app build, image build and an Xvfb run.
+- [x] 40. Window pages and tab control, and the Settings move to tabs: window pages with ids 1 to 32, page 0 for shared controls, syscalls `page_create` (67), `page_remove` (68), `page_set` (69), `page_set_title` (70), `WINDOW_EVENT_PAGE` (14), the 9-word control descriptor with a page word, kernel, SDK and C header updates, control kind 13 `TAB` as a page selector, and Settings switched to a shared tab strip with all page controls created once. Verified by ABI, runner tests (page create/remove/set/title, limits, hidden controls, focus and input, kept state, tab clicks and keys), kernel, runner and app builds, the image build and an Xvfb run of Settings. LLM Chat UI work (tabs, menu bar, system prompt, attachments, saved conversations) comes next.
 
 Open notes (not scheduled as steps):
 
@@ -248,4 +250,4 @@ Open notes (not scheduled as steps):
 
 ## Next step
 
-Next: step 17 (shared C app runtime and build support). Then come step 32 (C porting layer), steps 34-39 (Rust web browser), steps 26-30 (small fixes and Archaic issues), step 33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll) and step 11 (BASIC). Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.
+Next: the LLM Chat UI work on pages and tabs, then step 17 (shared C app runtime and build support). Then come step 32 (C porting layer), steps 34-39 (Rust web browser), steps 26-30 (small fixes and Archaic issues), step 33 (C++ porting layer), steps 18 and 19 (RVC, then speed), steps 20-24 (sll) and step 11 (BASIC). Plan step 7 (item 8: window menu and per-window zoom) and host window placement are deferred. Pi Zero runs wait for the board to be connected; use a Pi 4 as the slower performance-test host first.

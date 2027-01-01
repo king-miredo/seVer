@@ -35,8 +35,9 @@ mod imp {
     use sver_abi::syscall::{
         self, DIALOG_ALERT, DIALOG_CONFIRM, WINDOW_EVENT_CHANGE, WINDOW_EVENT_CLOSE,
         WINDOW_EVENT_DIALOG, WINDOW_EVENT_FILE_DIALOG, WINDOW_EVENT_INPUT, WINDOW_EVENT_KEY,
-        WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PRESS, WINDOW_EVENT_RESIZE,
-        WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, WINDOW_EVENT_WHEEL, is_error,
+        WINDOW_EVENT_MENU, WINDOW_EVENT_MOUSE, WINDOW_EVENT_PAGE, WINDOW_EVENT_PRESS,
+        WINDOW_EVENT_RESIZE, WINDOW_EVENT_SCROLL, WINDOW_EVENT_SELECT, WINDOW_EVENT_WHEEL,
+        is_error,
     };
 
     /// Single-threaded mutable static cell. Apps have one thread, so one cell
@@ -376,6 +377,12 @@ mod imp {
             y: i32,
             delta: i32,
         },
+        /// A tab control changed the active page. `page` is the new page id
+        /// and `control` is the control id that caused it.
+        Page {
+            page: u32,
+            control: u32,
+        },
     }
 
     /// Full descriptor for `Window::control_set_desc`.
@@ -385,7 +392,9 @@ mod imp {
     /// layout ignores its `x` and `y`. `padding` and `spacing` apply to a row
     /// or column container. `anchors` uses the bits in `abi::ui::anchor`.
     /// `kind` is a `abi::ui::control_kind` value, optionally with
-    /// `abi::ui::control_flag` bits.
+    /// `abi::ui::control_flag` bits. `page` is 0 for a shared control
+    /// (visible on every page) or an existing page id; a child of a
+    /// container takes the container's page.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ControlDesc {
         pub kind: u32,
@@ -398,6 +407,7 @@ mod imp {
         pub padding: u16,
         pub spacing: u16,
         pub anchors: u32,
+        pub page: u32,
     }
 
     impl ControlDesc {
@@ -414,6 +424,7 @@ mod imp {
                 padding: 0,
                 spacing: 0,
                 anchors: 0,
+                page: 0,
             }
         }
 
@@ -431,6 +442,7 @@ mod imp {
                 padding: 0,
                 spacing: 0,
                 anchors: 0,
+                page: 0,
             }
         }
 
@@ -455,6 +467,7 @@ mod imp {
                 padding: 0,
                 spacing: 0,
                 anchors,
+                page: 0,
             }
         }
 
@@ -481,7 +494,14 @@ mod imp {
                 padding,
                 spacing,
                 anchors: 0,
+                page: 0,
             }
+        }
+
+        /// Put the control on page `page` (0 = shared, visible on all pages).
+        pub const fn on_page(mut self, page: u32) -> Self {
+            self.page = page;
+            self
         }
     }
 
@@ -581,6 +601,7 @@ mod imp {
                 desc.padding as u32,
                 desc.spacing as u32,
                 desc.anchors,
+                desc.page,
             ];
             let result = syscall::control_set_desc(self.handle, words, label);
             if result == 0 { Ok(()) } else { Err(result) }
@@ -589,6 +610,33 @@ mod imp {
         /// Remove the control with `id`.
         pub fn control_remove(&self, id: u32) -> Result<(), u32> {
             let result = syscall::control_remove(self.handle, id);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Create page `page` (1 to `abi::ui::PAGE_MAX`) with a title (1 to 31
+        /// bytes). The first page created becomes the active page. Pages are
+        /// in creation order for the tab strip.
+        pub fn page_create(&self, page: u32, title: &[u8]) -> Result<(), u32> {
+            let result = syscall::page_create(self.handle, page, title);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Remove page `page` and every control on it.
+        pub fn page_remove(&self, page: u32) -> Result<(), u32> {
+            let result = syscall::page_remove(self.handle, page);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Set the active page to `page` (0 or an existing page id). No event
+        /// is sent.
+        pub fn page_set(&self, page: u32) -> Result<(), u32> {
+            let result = syscall::page_set(self.handle, page);
+            if result == 0 { Ok(()) } else { Err(result) }
+        }
+
+        /// Set the title (tab label) of page `page`.
+        pub fn page_set_title(&self, page: u32, title: &[u8]) -> Result<(), u32> {
+            let result = syscall::page_set_title(self.handle, page, title);
             if result == 0 { Ok(()) } else { Err(result) }
         }
 
@@ -887,6 +935,10 @@ mod imp {
                     x: record[1] as i32,
                     y: record[2] as i32,
                     delta: record[3] as i32,
+                },
+                WINDOW_EVENT_PAGE => Event::Page {
+                    page: record[1],
+                    control: record[2],
                 },
                 _ => return Ok(None),
             };

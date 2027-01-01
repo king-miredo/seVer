@@ -27,8 +27,12 @@ impl UiService {
                     control_kind::ROW => "row",
                     control_kind::COLUMN => "column",
                     control_kind::TERMINAL => "terminal",
+                    control_kind::TAB => "tab",
                     _ => "unknown",
                 };
+                if !control_visible(window, control) {
+                    continue;
+                }
                 let name = String::from_utf8_lossy(&control.text[..control.text_len]).into_owned();
                 let mut value = String::new();
                 let mut list = None;
@@ -466,13 +470,16 @@ impl UiService {
     }
 
     /// Move the focused control forward or back in creation order. Skips
-    /// labels and containers and wraps around.
+    /// labels, containers and hidden controls, and wraps around.
     pub(super) fn  focus_step(&mut self, index: usize, backward: bool) {
         let window = &self.windows[index];
         let mut controls: Vec<(u32, u32)> = (0..CONTROL_MAX)
             .filter_map(|slot| {
                 let control = &window.controls[slot];
-                if control.used && control_focusable(control.kind, control.flags) {
+                if control.used
+                    && control_visible(window, control)
+                    && control_focusable(control.kind, control.flags)
+                {
                     Some((control.order, control.id))
                 } else {
                     None
@@ -493,6 +500,30 @@ impl UiService {
         if let Some(slot) = find_control(&self.windows[index], next_id) {
             self.focus_control_slot(index, slot);
         }
+    }
+
+    /// Make `page` the active page of window `index` when it is 0 or an
+    /// existing page id. Clears focus when the focused control is hidden on
+    /// the new page. Returns true when the active page changed.
+    pub(super) fn  set_active_page(&mut self, index: usize, page: u32) -> bool {
+        let window = &mut self.windows[index];
+        if page != 0 && !window.page_exists(page) {
+            return false;
+        }
+        if window.active_page == page {
+            return false;
+        }
+        window.active_page = page;
+        if window.focus_control != 0 {
+            let hidden = find_control(window, window.focus_control)
+                .map(|slot| !control_visible(window, &window.controls[slot]))
+                .unwrap_or(false);
+            if hidden {
+                window.focus_control = 0;
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// Focus a window and one of its controls. A text field caret moves to the

@@ -324,6 +324,7 @@ impl UiService {
                 let padding = words[CONTROL_SET_PADDING_WORD];
                 let spacing = words[CONTROL_SET_SPACING_WORD];
                 let anchors = words[CONTROL_SET_ANCHORS_WORD];
+                let page = words[CONTROL_SET_PAGE_WORD];
                 let mut value = 0u32;
                 if let Some(index) = self.find_window(handle) {
                     let window = &mut self.windows[index];
@@ -338,7 +339,8 @@ impl UiService {
                         || kind == control_kind::SLIDER
                         || kind == control_kind::ROW
                         || kind == control_kind::COLUMN
-                        || kind == control_kind::TERMINAL;
+                        || kind == control_kind::TERMINAL
+                        || kind == control_kind::TAB;
                     let valid_flags = flags & !control_flag::MASK == 0
                         && (flags & control_flag::READ_ONLY == 0
                             || kind == control_kind::TEXT_AREA);
@@ -354,12 +356,34 @@ impl UiService {
                         && spacing <= 0xffff
                         && anchors & !anchor::MASK == 0
                         && parent_allowed(window, id, kind, parent);
+                    // Page 0 is shared. A free control takes its own page id;
+                    // a child takes the page of its container, and its page
+                    // word must be 0 or the same page.
+                    let effective_page = if page as usize > PAGE_MAX {
+                        None
+                    } else if parent == 0 {
+                        if page == 0 || window.page_exists(page) {
+                            Some(page)
+                        } else {
+                            None
+                        }
+                    } else {
+                        find_control(window, parent).and_then(|parent_slot| {
+                            let parent_page = window.controls[parent_slot].page;
+                            if page == 0 || page == parent_page {
+                                Some(parent_page)
+                            } else {
+                                None
+                            }
+                        })
+                    };
                     if valid_kind
                         && valid_flags
                         && id != 0
                         && id <= CONTROL_ID_MAX
                         && fits
                         && layout_valid
+                        && effective_page.is_some()
                     {
                         let existing = find_control(window, id);
                         let order = match existing {
@@ -416,6 +440,7 @@ impl UiService {
                             control.spacing = spacing;
                             control.anchors = anchors;
                             control.order = order;
+                            control.page = effective_page.unwrap_or(0);
                             control.text = text;
                             control.text_len = text_len;
                             if !keep_checked {
@@ -453,7 +478,8 @@ impl UiService {
                                     !(terminal.window == handle && terminal.control == id)
                                 });
                             }
-                            let focusable = control_focusable(kind, flags);
+                            let focusable = control_focusable(kind, flags)
+                                && (control.page == 0 || control.page == window.active_page);
                             if window.focus_control == id && !focusable {
                                 window.focus_control = 0;
                             }
@@ -478,6 +504,108 @@ impl UiService {
                 }
                 Reply { token: 0, value }
             }
+            request::PAGE_CREATE => {
+                let page = words[3];
+                let title_len = words[4] as usize;
+                let mut value = 0u32;
+                if page >= 1
+                    && page as usize <= PAGE_MAX
+                    && (1..=PAGE_TITLE_MAX).contains(&title_len)
+                    && std::str::from_utf8(&slot_data(words)[..title_len]).is_ok()
+                {
+                    if let Some(index) = self.find_window(handle) {
+                        let window = &mut self.windows[index];
+                        if window.page_count < PAGE_MAX && !window.page_exists(page) {
+                            let mut entry = Page::empty();
+                            entry.id = page;
+                            entry.title[..title_len]
+                                .copy_from_slice(&slot_data(words)[..title_len]);
+                            entry.title_len = title_len;
+                            window.pages[window.page_count] = entry;
+                            window.page_count += 1;
+                            if window.page_count == 1 {
+                                window.active_page = page;
+                            }
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::PAGE_SET_TITLE => {
+                let page = words[3];
+                let title_len = words[4] as usize;
+                let mut value = 0u32;
+                if (1..=PAGE_TITLE_MAX).contains(&title_len)
+                    && std::str::from_utf8(&slot_data(words)[..title_len]).is_ok()
+                {
+                    if let Some(index) = self.find_window(handle) {
+                        let window = &mut self.windows[index];
+                        if let Some(page_index) = window.page_index(page) {
+                            let entry = &mut window.pages[page_index];
+                            entry.title = [0; PAGE_TITLE_MAX];
+                            entry.title[..title_len]
+                                .copy_from_slice(&slot_data(words)[..title_len]);
+                            entry.title_len = title_len;
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::PAGE_REMOVE => {
+                let page = words[3];
+                let mut value = 0u32;
+                if page >= 1 && page as usize <= PAGE_MAX {
+                    if let Some(index) = self.find_window(handle) {
+                        if let Some(page_index) = self.windows[index].page_index(page) {
+                            let mut roots = Vec::new();
+                            for slot in 0..CONTROL_MAX {
+                                let control = &self.windows[index].controls[slot];
+                                if control.used && control.parent == 0 && control.page == page {
+                                    roots.push(control.id);
+                                }
+                            }
+                            for id in roots {
+                                self.remove_control_tree(handle, id);
+                            }
+                            let window = &mut self.windows[index];
+                            for shift in page_index..window.page_count - 1 {
+                                window.pages[shift] = window.pages[shift + 1];
+                            }
+                            window.page_count -= 1;
+                            window.pages[window.page_count] = Page::empty();
+                            if window.active_page == page {
+                                window.active_page = if page_index < window.page_count {
+                                    window.pages[page_index].id
+                                } else if page_index > 0 {
+                                    window.pages[page_index - 1].id
+                                } else {
+                                    0
+                                };
+                            }
+                            self.dirty = true;
+                            value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
+            request::PAGE_SET => {
+                let page = words[3];
+                let mut value = 0u32;
+                if page as usize <= PAGE_MAX {
+                    if let Some(index) = self.find_window(handle) {
+                        if page == 0 || self.windows[index].page_exists(page) {
+                            self.set_active_page(index, page);
+                            value = 1;
+                        }
+                    }
+                }
+                Reply { token: 0, value }
+            }
             request::CONTROL_REMOVE => {
                 let id = words[3];
                 let value = if self.remove_control_tree(handle, id) {
@@ -496,6 +624,12 @@ impl UiService {
                     let window = &self.windows[index];
                     if let Some(slot) = find_control(window, id) {
                         let control = &window.controls[slot];
+                        if control.kind == control_kind::TAB {
+                            return Reply {
+                                token: 0,
+                                value: ERR_BAD_COMMAND,
+                            };
+                        }
                         let (text, text_len): (&[u8], usize) = match control.kind {
                             control_kind::TEXT_FIELD => {
                                 (&control.value[..control.value_len], control.value_len)
@@ -570,6 +704,7 @@ impl UiService {
                                 && kind != control_kind::LIST
                                 && kind != control_kind::SCROLL_AREA
                                 && kind != control_kind::TERMINAL
+                                && kind != control_kind::TAB
                             {
                                 let mut text = vec![0u8; len];
                                 if len > 0 {
@@ -902,8 +1037,10 @@ impl UiService {
                 if let Some(index) = self.find_window(handle) {
                     let focusable = find_control(&self.windows[index], id)
                         .map(|slot| {
-                            let control = &self.windows[index].controls[slot];
+                            let window = &self.windows[index];
+                            let control = &window.controls[slot];
                             control_focusable(control.kind, control.flags)
+                                && control_visible(window, control)
                         })
                         .unwrap_or(false);
                     if focusable {

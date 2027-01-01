@@ -17,6 +17,7 @@
 #define SVER_CONTROL_ROW         10u
 #define SVER_CONTROL_COLUMN      11u
 #define SVER_CONTROL_TERMINAL    12u
+#define SVER_CONTROL_TAB         13u
 
 /* Flag bits for the kind word of sver_control_set and sver_control_set_desc.
    READ_ONLY is valid only with SVER_CONTROL_TEXT_AREA. NO_FOCUS means the
@@ -46,6 +47,8 @@
 #define SVER_TERMINAL_TEXT_MAX   32768u
 #define SVER_TERMINAL_LINE_MAX   4096u
 #define SVER_WINDOW_TITLE_MAX    31u
+#define SVER_PAGE_MAX            32u
+#define SVER_PAGE_TITLE_MAX      31u
 
 /* Create a window. Returns the window handle or SVER_ERR_*. */
 static inline uint32_t sver_window_create(uint16_t width, uint16_t height, sver_str title) {
@@ -98,20 +101,21 @@ static inline uint32_t sver_window_wait_event_timeout(uint32_t window, uint32_t 
     return sver_syscall(SVER_SYSCALL_WINDOW_WAIT_EVENT, window, timeout_ms, 0u, 0u);
 }
 
-/* Create or update a control from a full 8-word descriptor:
+/* Create or update a control from a full 9-word descriptor:
    kind word, id, (y << 16) | x, (h << 16) | w, parent, padding, spacing,
-   anchors. The kind word may include SVER_CONTROL_* flag bits. */
-static inline uint32_t sver_control_set_desc(uint32_t window, const uint32_t desc[8],
+   anchors, page. The kind word may include SVER_CONTROL_* flag bits. page is
+   0 for a shared control (visible on all pages) or an existing page id. */
+static inline uint32_t sver_control_set_desc(uint32_t window, const uint32_t desc[9],
                                              sver_str label) {
     return sver_syscall(SVER_SYSCALL_CONTROL_SET, window, (uint32_t)(uintptr_t)desc,
                         (uint32_t)(uintptr_t)label.ptr, label.len);
 }
 
-/* Create or update a fixed control. Returns 0 or an error. */
+/* Create or update a shared fixed control. Returns 0 or an error. */
 static inline uint32_t sver_control_set(uint32_t window, uint32_t kind, uint32_t id,
                                         uint16_t x, uint16_t y, uint16_t width,
                                         uint16_t height, sver_str label) {
-    uint32_t desc[8];
+    uint32_t desc[9];
     desc[0] = kind;
     desc[1] = id;
     desc[2] = ((uint32_t)y << 16) | (uint32_t)x;
@@ -120,7 +124,30 @@ static inline uint32_t sver_control_set(uint32_t window, uint32_t kind, uint32_t
     desc[5] = 0u;
     desc[6] = 0u;
     desc[7] = 0u;
+    desc[8] = 0u;
     return sver_control_set_desc(window, desc, label);
+}
+
+/* Create page page (1 to SVER_PAGE_MAX) with a title. Returns 0 or an error. */
+static inline uint32_t sver_page_create(uint32_t window, uint32_t page, sver_str title) {
+    return sver_syscall(SVER_SYSCALL_PAGE_CREATE, window, page,
+                        (uint32_t)(uintptr_t)title.ptr, title.len);
+}
+
+/* Remove page and all controls on it. Returns 0 or an error. */
+static inline uint32_t sver_page_remove(uint32_t window, uint32_t page) {
+    return sver_syscall(SVER_SYSCALL_PAGE_REMOVE, window, page, 0u, 0u);
+}
+
+/* Set the active page (0 or an existing page id). No event is sent. */
+static inline uint32_t sver_page_set(uint32_t window, uint32_t page) {
+    return sver_syscall(SVER_SYSCALL_PAGE_SET, window, page, 0u, 0u);
+}
+
+/* Set the title of an existing page. Returns 0 or an error. */
+static inline uint32_t sver_page_set_title(uint32_t window, uint32_t page, sver_str title) {
+    return sver_syscall(SVER_SYSCALL_PAGE_SET_TITLE, window, page,
+                        (uint32_t)(uintptr_t)title.ptr, title.len);
 }
 
 /* Remove control id. Returns 0 or an error. */

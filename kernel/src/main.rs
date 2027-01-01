@@ -34,6 +34,7 @@ use sver_abi::syscall::{
     FILE_MKDIR,
     FRAME_MS, INFO_TEXT, FILE_LIST, FILE_OPEN, FILE_READ, FILE_STAT, FILE_WRITE, MENUBAR_SET,
     MEM_GET_SIZE, MEM_SET_SIZE, NET_CLOSE, NET_OPEN, NET_RECV, NET_SEND, NET_STATE,
+    PAGE_CREATE, PAGE_REMOVE, PAGE_SET, PAGE_SET_TITLE,
     TERMINAL_READ, TERMINAL_WRITE, THEME_PREVIEW, THEME_SET, TLS_OPEN,
     WINDOW_CREATE,
     WINDOW_GET_EVENT, WINDOW_GET_SIZE, WINDOW_PRESENT, WINDOW_SET_TITLE, WINDOW_WAIT_EVENT, YIELD,
@@ -895,6 +896,24 @@ fn handle_syscall(frame: *mut TrapFrame) {
         CONTROL_GET_SLIDER => window::control_get_slider(current, arg0, arg1),
         CONTROL_SET_SLIDER_VALUE => window::control_set_slider_value(current, arg0, arg1, arg2),
         CONTROL_FOCUS => window::control_focus(current, arg0, arg1),
+        PAGE_CREATE => window::page_create(
+            current,
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        ),
+        PAGE_REMOVE => window::page_remove(current, arg0, arg1),
+        PAGE_SET => window::page_set(current, arg0, arg1),
+        PAGE_SET_TITLE => window::page_set_title(
+            current,
+            root_pa(state, current),
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        ),
         TERMINAL_WRITE => {
             window::terminal_write(current, root_pa(state, current), arg0, arg1, arg2, arg3)
         }

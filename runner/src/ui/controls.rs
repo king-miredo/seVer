@@ -148,6 +148,68 @@ pub(super) fn free_control(window: &Window) -> Option<usize> {
     (0..CONTROL_MAX).find(|&slot| !window.controls[slot].used)
 }
 
+/// True when `control` is visible on the window active page: shared controls
+/// (page 0) are always visible, others only on their page.
+pub(super) fn control_visible(window: &Window, control: &Control) -> bool {
+    control.page == 0 || control.page == window.active_page
+}
+
+/// Position of tab `index` inside tab control `control`, in client
+/// coordinates: start x, width and the byte length of the title that fits.
+/// `None` when the index is past the pages or the tab is clipped away.
+pub(super) fn tab_rect(
+    window: &Window,
+    control: &Control,
+    index: usize,
+) -> Option<(i32, u32, usize)> {
+    if index >= window.page_count {
+        return None;
+    }
+    let mut x = control.x;
+    let right = control.x + control.w as i32;
+    for page_index in 0..=index {
+        let page = &window.pages[page_index];
+        let remaining = right - x;
+        if remaining <= 2 * TAB_PAD as i32 {
+            return None;
+        }
+        let cells = ((remaining - 2 * TAB_PAD as i32) / 8) as usize;
+        let title = &page.title[..page.title_len];
+        let prefix = truncate_utf8_cells(title, cells);
+        let visible = text_cells(prefix);
+        if visible == 0 {
+            return None;
+        }
+        let w = visible as u32 * 8 + 2 * TAB_PAD;
+        if page_index == index {
+            return Some((x, w, prefix.len()));
+        }
+        x += w as i32;
+    }
+    None
+}
+
+/// Page id of the tab under the client point, or `None`.
+pub(super) fn tab_at(
+    window: &Window,
+    control: &Control,
+    client_x: i32,
+    client_y: i32,
+) -> Option<u32> {
+    if client_y < control.y || client_y >= control.y + control.h as i32 {
+        return None;
+    }
+    for index in 0..window.page_count {
+        let Some((x, w, _)) = tab_rect(window, control, index) else {
+            break;
+        };
+        if client_x >= x && client_x < x + w as i32 {
+            return Some(window.pages[index].id);
+        }
+    }
+    None
+}
+
 pub(super) fn is_container(kind: u32) -> bool {
     kind == control_kind::ROW || kind == control_kind::COLUMN
 }
@@ -166,6 +228,7 @@ pub(super) fn control_focusable(kind: u32, flags: u32) -> bool {
         || kind == control_kind::RADIO
         || kind == control_kind::SLIDER
         || kind == control_kind::TERMINAL
+        || kind == control_kind::TAB
 }
 
 /// Check the parent rules for control `id`. The parent must be an existing

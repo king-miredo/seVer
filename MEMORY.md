@@ -171,6 +171,7 @@ as the change that makes a note stale.
   `tls-app=network` and showed the `HTTP/1.1 200 OK` headers under Xvfb. Calls
   on an open TLS socket stay plain `net_state`/`net_send`/`net_recv`/
   `net_close`; a TLS failure only sets the `ERROR` state bit.
+- Window pages and tab control (plan step 40, 2026-12-31): a window has up to 32 pages (ids 1 to 32, creation order) plus shared controls on page 0; only the active page is drawn and hit-tested, hidden pages keep control state. Syscalls `page_create` 67, `page_remove` 68, `page_set` 69, `page_set_title` 70; request opcodes 33 to 36; `WINDOW_EVENT_PAGE` 14 with word 1 page id and word 2 control id (host changes only; `page_set` sends no event). Control descriptor is now 9 words with the page word last (`CONTROL_SET_PAGE_WORD`); kernel copies 36 bytes, checks page <= 32 and forwards it. Control kind 13 `TAB` lists window pages and selects the page; it has no own state. Settings uses a shared anchored tab strip (id 100) plus four pages and creates all controls once; About still removes and recreates the bottom bar. The runner `PageWindow` helper wraps `&Window` with a page id so `window.control_set` in Settings places controls on that page. Xvfb/test commands: see `WINDOW-PAGES-DESIGN.md` and the runner `pages` tests.
 - Kernel boot stack: `BOOT_STACK` is 16 KiB; the trap stack is 16 KiB too.
   In `kernel_main` do not build large values as stack temporaries:
   `window::init()` once did `*table = Table::new()`; `Table` is
